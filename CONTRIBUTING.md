@@ -17,7 +17,7 @@ Search [issues](https://github.com/LAMDA-Tabular/TabKit/issues) and [pull reques
 | [Benchmark integration](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=benchmark-integration.yml) | Describe the suite, data access, split protocol and scoring. See [Add a benchmark](#add-a-benchmark). |
 | [Bug report or proposal](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=project-proposal.yml) | Include a minimal reproduction and environment for a bug, or a use case and verification plan for a feature. |
 
-To contribute code or documentation, [fork TabKit](https://github.com/LAMDA-Tabular/TabKit/fork), clone your fork and create a branch from `main`. Make one focused change, run the relevant checks below and open a PR from your branch to `LAMDA-Tabular/TabKit:main`.
+External contributors should [fork TabKit](https://github.com/LAMDA-Tabular/TabKit/fork), clone the fork and create a branch from `main`. Make one focused change, run the relevant checks below and open a PR from your branch to `LAMDA-Tabular/TabKit:main`.
 
 ## Local checks
 
@@ -58,6 +58,14 @@ The [Documentation workflow](.github/workflows/docs.yml) builds documentation ch
 - Write documentation and comments in English. Update relevant examples. For an extension, add a runnable guide with inputs, outputs and limitations to the [extension index](docs/extensions/README.md).
 - Keep private data, weight files, credentials, fitted snapshots and local paths out of Git. Review logs before sharing.
 - Check CI and respond to review comments. To help review another PR, try its reproduction steps and share specific findings, including any unexpected output.
+
+### Maintainer workflow
+
+Keep `main` ready for release. Maintainers use short-lived branches based on the latest `main` and open PRs for their own changes too. Use a descriptive branch name such as `feat/mixture-prior` or `fix/cache-replay`.
+
+Review the latest diff, resolve feedback and wait for [CPU tests](.github/workflows/tests.yml) and any applicable [TabArena](.github/workflows/tabarena.yml) and [documentation](.github/workflows/docs.yml) checks to pass. Maintainers may then merge their own PRs. Use **Squash and merge** by default and delete the project branch after merging. Periodically [publish a release](#publish-a-release) from a tested commit on `main`.
+
+Maintainers may push a tiny, self-contained correction directly to `main` after checking it locally. Examples include fixing a typo, repairing a documentation link or updating a badge. Use a PR for changes to behavior, public APIs, dependencies, benchmark results, CI or publishing, even if the diff is a single line.
 
 ## Licensing and attribution
 

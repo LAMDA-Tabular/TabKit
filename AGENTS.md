@@ -65,5 +65,8 @@ Trace a prediction from `tk.AutoModel.from_name` through the estimator's `fit` a
 ## Contributions and review
 
 - Write docs and comments in English. Use `import tabkit as tk` and public APIs in [examples](examples/README.md). Follow [Contributing](CONTRIBUTING.md) and keep changes scoped to the task.
+- Follow the [maintainer workflow](CONTRIBUTING.md#maintainer-workflow). Start each new change on a short-lived branch from the latest `main` and target `main` with a PR. Continue related work on its existing branch.
+- Reserve direct pushes to `main` for tiny, self-contained corrections such as a typo, a broken documentation link or a badge. Check the diff and verify the correction locally. Use a PR for any behavior change, even a one-line fix.
 - Review the latest PR commit in a separate worktree. Check the diff, tests and evidence for the affected paths. Keep private data, weights, fitted snapshots, credentials and machine-specific paths out of commits and logs.
-- Post comments, open PRs, push or merge only when the user explicitly requests those actions. Verify the repository and active account before publishing.
+- Before merging, verify that applicable CI checks pass on the latest revision and review feedback is resolved. Default to **Squash and merge**. Keep `main` ready for release.
+- Post comments, open PRs, push or merge only when the user explicitly requests those actions. A request to commit ends with a local commit. Verify the repository and active account before publishing.
