@@ -57,6 +57,8 @@ For the [Quickstart](quickstart.md), include the Kumo and Lattice [extras](model
 python -m pip install 'tfmkit[kumo,lattice]'
 ```
 
+You can also install [`tabkit-tfm`](https://pypi.org/project/tabkit-tfm/) with the same extras. This metapackage installs the matching version of `tfmkit`. Use `import tabkit as tk` with either name.
+
 ## Install from source
 
 An editable install lets you change the Python code and rerun the examples without reinstalling.

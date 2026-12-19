@@ -103,10 +103,22 @@ Use [TALENT](benchmarks/talent/README.md) as an example for fixed splits or [Tab
 
 ## Publish a release
 
-TabKit ships on PyPI as `tfmkit` and imports as `tabkit`. Keep Git dependencies in `[dependency-groups]` so Python package indexes can accept the release metadata.
+TabKit ships on PyPI as `tfmkit` and imports as `tabkit`. The `tabkit-tfm` metapackage depends on the matching `tfmkit` release. Its [builder](scripts/build_alias.py) reads the version, Python requirement and extras from the tested wheel. Only `tfmkit` provides Python code.
 
-1. Before the first release, create the GitHub environment `pypi` and [add a pending publisher on PyPI](https://pypi.org/manage/account/publishing/). Use project `tfmkit`, owner `LAMDA-Tabular`, repository `TabKit`, workflow `publish.yml` and environment `pypi`.
-2. Run [Publish to PyPI](.github/workflows/publish.yml) manually with `publish_tag` empty to build and test without uploading. To check locally, install `build` and `twine`, run `python -m build` in a clean checkout and run `python -m twine check --strict dist/*`.
-3. Publish a GitHub Release at the tested commit with a tag such as `v0.1.0`. `setuptools-scm` derives the package version from the tag. The workflow checks the version, tests the installed wheel and uploads the tested wheel and source distribution through PyPI Trusted Publishing. Drafts, pre-releases and tag pushes alone do not publish packages.
+1. Before each project's first release, [add a pending publisher on PyPI](https://pypi.org/manage/account/publishing/) for that name. Both projects use owner `LAMDA-Tabular`, repository `TabKit`, workflow `publish.yml` and GitHub environment `pypi`.
+2. Run [Publish to PyPI](.github/workflows/publish.yml) with `publish_tag` empty to build and test without uploading. Keep Git dependencies in `[dependency-groups]` so Python package indexes can accept the release metadata.
+3. Publish a stable GitHub Release at the tested commit. `setuptools-scm` derives the version from the tag. The workflow tests the installed wheel, then publishes `tfmkit` followed by `tabkit-tfm` through PyPI Trusted Publishing. Drafts, pre-releases and tag pushes alone do not publish packages.
 
-If a stable GitHub Release already exists and its version is missing from PyPI, run **Publish to PyPI** from `main` with `publish_tag` set to the exact tag, such as `v0.1.0`. This uploads to PyPI. The workflow checks out the tag and verifies the SHA-256 digests of the attached wheel and source distribution. If neither is attached, it builds both from the tag.
+To check both packages locally, run these commands in a clean checkout.
+
+```bash
+python -m pip install build tomli-w twine
+python -m build
+python scripts/build_alias.py dist/*.whl build/alias
+python -m twine check --strict dist/* build/alias/*
+```
+
+To publish an existing stable GitHub Release, run **Publish to PyPI** from `main` with `publish_tag` set to the exact tag, such as `v0.1.0`. This uploads to PyPI.
+
+- If both packages are missing, leave `alias_only` unchecked. The workflow verifies the SHA-256 digests of the attached wheel and source distribution or builds both from the tag if neither is attached.
+- If only `tabkit-tfm` is missing, check `alias_only`. The workflow downloads the published `tfmkit` wheel from PyPI, tests it against the tag and uploads only the metapackage.
