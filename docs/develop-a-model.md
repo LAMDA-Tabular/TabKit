@@ -6,7 +6,7 @@ If you already have a checkpoint or an upstream implementation, see [Add a model
 
 ## Train a first model
 
-Use Python 3.12+ and a BF16-capable GPU. Run these commands from the root of your [TabKit checkout](quickstart.md#install-tabkit).
+Use Python 3.12+ and a BF16-capable GPU. Run these commands from the root of your [TabKit checkout](installation.md#install-from-source).
 
 ```bash
 python -m pip install -e '.[kumo-prior,trackio]'

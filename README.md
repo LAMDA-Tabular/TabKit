@@ -161,7 +161,7 @@ Support varies by model and layer. FP8 attention requires compatible CUDA hardwa
 
 TabKit requires **Python 3.12+** and **PyTorch 2.9+**. Install `tfmkit` from [PyPI](https://pypi.org/project/tfmkit/) and import it as `tabkit`.
 
-For the example below, include the [extras](docs/models.md) for Kumo-Small and Lattice-tiny.
+For the example below, include the [extras](docs/models.md) for Kumo-Small and Lattice-tiny. See [Installation](docs/installation.md) for virtual environments and CPU or CUDA builds.
 
 ```bash
 python -m pip install 'tfmkit[kumo,lattice]'

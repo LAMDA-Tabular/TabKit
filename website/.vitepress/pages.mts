@@ -19,6 +19,7 @@ export const sidebar = [
   {
     text: 'Get started',
     items: [
+      page('Installation', 'installation'),
       page('Quickstart', 'quickstart'),
       page('Guide overview', 'guides', 'docs/README.md'),
       page('Model catalog', 'models'),

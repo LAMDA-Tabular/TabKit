@@ -2,7 +2,7 @@
 
 TabKit supports **36 variants across 30 model families**. Choose a model for your task, install its extra and pass the name to `tk.AutoModel.from_name`. Check [weight requirements](#checkpoint-notes) before your first fit.
 
-For Kumo-Small, run `python -m pip install 'tfmkit[kumo]'`. If you [installed from source](quickstart.md#install-tabkit), run `python -m pip install -e '.[kumo]'` from the repository root.
+For Kumo-Small, run `python -m pip install 'tfmkit[kumo]'`. If you [installed from source](installation.md#install-from-source), run `python -m pip install -e '.[kumo]'` from the repository root.
 
 [Find a model](#find-a-model) · [Cell-level ICL](#cell-level-icl) · [Row-level ICL (single-stage)](#row-level-icl-single-stage) · [Row-level ICL (two-stage)](#row-level-icl-two-stage)
 
@@ -140,7 +140,7 @@ See [weights and inputs](inference.md#weights-and-inputs) for local files and Hu
 
 ## Check a local installation
 
-After installing a model's extra, run the [smoke test](../scripts/check_model.py) from the [repository root](quickstart.md#install-tabkit). Use `regression` for the other task and supply paths in `--options` for local weights.
+After installing a model's extra, run the [smoke test](../scripts/check_model.py) from the [repository root](installation.md#install-from-source). Use `regression` for the other task and supply paths in `--options` for local weights.
 
 ```bash
 python scripts/check_model.py TabICLv2 classification --options '{"n_estimators":1,"device":"cpu"}'

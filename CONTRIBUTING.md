@@ -21,7 +21,7 @@ External contributors should [fork TabKit](https://github.com/LAMDA-Tabular/TabK
 
 ## Local checks
 
-Use Python 3.12+ and run from the repository root. The package lives in [src/tabkit](src/tabkit/).
+[Create an environment](docs/installation.md#create-an-environment) with Python 3.12+ and run from the repository root. The package lives in [src/tabkit](src/tabkit/).
 
 ```bash
 python -m pip install -e '.[test]'

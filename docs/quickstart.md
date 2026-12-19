@@ -6,7 +6,7 @@ Predict a flower species with a pretrained classifier, switch to regression, or 
 
 ## Install TabKit
 
-TabKit requires **Python 3.12+** and **PyTorch 2.9+**. Install `tfmkit` from [PyPI](https://pypi.org/project/tfmkit/) and import it as `tabkit`.
+Use **Python 3.12+** and **PyTorch 2.9+**. See [Installation](installation.md) to set up a virtual environment, choose a PyTorch build or [install from source](installation.md#install-from-source).
 
 For the prediction examples, include the [extras](models.md) for Kumo-Small and Lattice-tiny. TabKit downloads the pretrained weights on first use.
 
@@ -15,19 +15,6 @@ python -m pip install 'tfmkit[kumo,lattice]'
 ```
 
 To run just the [CPU training example](#train-from-scratch), install the base package with `python -m pip install tfmkit`.
-
-<details>
-<summary><strong>For developers · Install from source</strong></summary>
-
-Use an editable install to try changes to the Python code without reinstalling TabKit.
-
-```bash
-git clone https://github.com/LAMDA-Tabular/TabKit.git
-cd TabKit
-python -m pip install -e '.[kumo,lattice]'
-```
-
-</details>
 
 ## Predict a class
 
