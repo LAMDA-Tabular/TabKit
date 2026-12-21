@@ -284,14 +284,13 @@ class InferenceManager(ActivationManager):
         if batch_size >= total_bs:
             try:
                 out = self._run_forward(forward_fn, self._prepare_inputs(inputs))
-            except torch.OutOfMemoryError as e:
-                if total_bs <= self.min_batch_size:
-                    raise RuntimeError(
-                        f"Failed to execute even with minimum batch size {self.min_batch_size}. Error: {e}"
-                    )
-                # Retry in the batched loop below with half the batch size.
+            except torch.OutOfMemoryError:
                 for cache_key in store_cache_keys:
                     inputs[cache_key].kv.clear()
+                if total_bs <= self.min_batch_size:
+                    # The table runtime can still reduce independent query rows.
+                    raise
+                # Retry in the batched loop below with half the batch size.
                 self._empty_backend_cache()
                 batch_size = max(self.min_batch_size, total_bs // 2)
             else:
@@ -396,7 +395,7 @@ class InferenceManager(ActivationManager):
 
                 return outputs
 
-            except torch.OutOfMemoryError as e:
+            except torch.OutOfMemoryError:
                 if async_copy is not None:
                     async_copy.clear()
 
@@ -405,9 +404,7 @@ class InferenceManager(ActivationManager):
                     inputs[cache_key].kv.clear()
 
                 if batch_size <= self.min_batch_size:
-                    raise RuntimeError(
-                        f"Failed to execute even with minimum batch size {self.min_batch_size}. Error: {e}"
-                    )
+                    raise
 
                 if self.verbose:
                     print(

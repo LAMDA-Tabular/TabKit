@@ -246,17 +246,17 @@ class TabInference:
     def _predict(self, frame, *, levels=None, point=False):
         limit = self.fitted.query_limit()
         # A member-first recipe handles the row windows inside the prediction.
-        with self.fitted.query_batches(limit, len(frame)) as internal:
+        with self.fitted.query_batches(limit, len(frame)) as request:
             parts = [
                 self.fitted.predict_batch(
                     query,
                     self.params,
                     phase="refit" if self.params["cache_context"] else "validation",
                     point=point,
-                    query_batch_size=internal,
+                    request=request,
                     levels=levels,
                 )
-                for query in _query_parts(frame, None if internal is not None else limit)
+                for query in _query_parts(frame, None if request.internal_batch_size is not None else limit)
             ]
         return concatenate_predictions(parts)
 
@@ -280,7 +280,7 @@ class TabInference:
             ):
                 self.fitted.predict_batch(
                     query, {**self.params, "compile_config": None, "output_transform": None},
-                    phase="readout", point=self.task == "regression", query_batch_size=None,
+                    phase="readout", point=self.task == "regression",
                 )
             if not parts or (expected is not None and sum(map(len, parts)) != expected):
                 raise NotImplementedError("Expected one attention readout per member")
@@ -316,7 +316,7 @@ class TabInference:
                         return_members=False, tensor=True,
                     ))
                 out = self.fitted.predict_batch(
-                    query, self.params, phase="tensor", point=True, query_batch_size=None
+                    query, self.params, phase="tensor", point=True
                 )
                 if logits or members:
                     out = request.attach(out, len(query), expected)

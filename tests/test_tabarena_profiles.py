@@ -288,17 +288,17 @@ def test_only_timed_queries_contribute_to_test_work(monkeypatch):
     from tabkit.integrations._tabarena_measure import MeasuredBagWrapper
 
     with record_inference() as trace:
-        def deliver(rows):
-            trace.batches.append({"query_rows": rows})
+        def deliver(rows, retries=0):
+            trace.batches.append({"query_rows": rows, "query_oom_retries": retries})
             trace.transfers.groups += 1
             trace.transfers.nbytes += 256
             trace.transfers.reads += 3
             trace.transfers.staging_reuses += 2
 
         def run(wrapper):
-            deliver(11)  # validation
+            deliver(11, retries=1)  # validation
             wrapper.pre_predict()
-            deliver(3)
+            deliver(3, retries=2)
             deliver(2)
             wrapper.post_predict()
             return {}
@@ -308,7 +308,7 @@ def test_only_timed_queries_contribute_to_test_work(monkeypatch):
         monkeypatch.setattr(AGSingleBagWrapper, "post_predict", lambda self: deliver(9))
         wrapper = object.__new__(MeasuredBagWrapper)
         assert wrapper.fit_custom()["test_prediction_work"] == {
-            "test_query_batches": 2, "test_query_rows": 5,
+            "test_query_batches": 2, "test_query_rows": 5, "test_query_oom_retries": 2,
             "test_member_cache_reads": 6, "test_member_staging_reuses": 4,
             "test_member_h2d_groups": 2, "test_member_h2d_bytes": 512,
         }

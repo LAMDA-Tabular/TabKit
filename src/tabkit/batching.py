@@ -1,5 +1,6 @@
 """Workspace estimates and batch plans shared by table inference and benchmarks."""
 
+import gc
 import os
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -38,6 +39,94 @@ def query_batch_limit(rows):
 
 def request_batch_rows():
     return _request_batch_rows.get()
+
+
+def run_with_oom_backoff(run, size, *, device, retry_if=None, on_retry=None):
+    """Retry the same work at half width, returning its result and successful width.
+
+    The caller owns the row offset. Only explicit allocation failures are recoverable.
+    Families with host-side work can opt in to their own allocation error check.
+    """
+    if size < 1:
+        raise ValueError("Batch size must be positive")
+    while True:
+        try:
+            return run(size), size
+        except (RuntimeError, MemoryError) as error:
+            if retry_if is None:
+                retry = device.type == "cuda" and isinstance(error, torch.cuda.OutOfMemoryError)
+            else:
+                retry = retry_if(error)
+            if not retry or size <= 1:
+                raise
+        # Leave the exception scope first so the traceback releases its tensors.
+        gc.collect()
+        if device.type == "cuda":
+            with torch.cuda.device(device):
+                torch.cuda.empty_cache()
+        size //= 2
+        if on_retry is not None:
+            on_retry(size)
+
+
+def predict_chunks(predict_chunk, *, rows, batch_size, device, retry_if=None, on_retry=None):
+    """Keep completed slices and use the reduced width for the remaining rows."""
+    start = 0
+    while start < rows:
+        result, batch_size = run_with_oom_backoff(
+            lambda size: predict_chunk(slice(start, start + size)),
+            min(batch_size, rows - start),
+            device=device,
+            retry_if=retry_if,
+            on_retry=on_retry,
+        )
+        yield result
+        del result
+        start += batch_size
+
+
+@dataclass
+class QueryRequest:
+    """Share a smaller forward limit across outer batches of one prediction only."""
+
+    internal_batch_size: int | None = None
+    retry_limit: int | None = None
+
+    def predict(self, forward, query, *, internal, device, record):
+        from .task import concatenate_predictions
+
+        def record_retry(size):
+            self.retry_limit = size
+            if record is not None:
+                record["query_oom_retries"] = record.get("query_oom_retries", 0) + 1
+                record["retry_query_batch_size"] = size
+
+        rows = len(query)
+        limit = self.retry_limit or internal or rows
+        if self.retry_limit is not None and record is not None:
+            record["retry_query_batch_size"] = self.retry_limit
+        if internal is not None:
+            # A member-first forward owns the loop. Reduce its actual batch
+            # width while keeping all rows available for one cache traversal.
+            def predict_window(size):
+                return forward(query, size if self.retry_limit else self.internal_batch_size)
+
+            result, _ = run_with_oom_backoff(
+                predict_window, min(limit, rows),
+                device=device, on_retry=record_retry,
+            )
+            return result
+
+        def predict_part(section):
+            part = query
+            if section.stop - section.start < rows:
+                part = getattr(query, "iloc", query)[section]
+            return forward(part, None)
+
+        parts = predict_chunks(
+            predict_part, rows=rows, batch_size=limit, device=device, on_retry=record_retry,
+        )
+        return concatenate_predictions(list(parts))
 
 
 def query_window_size(batch_rows, bytes_per_row, *, max_bytes):

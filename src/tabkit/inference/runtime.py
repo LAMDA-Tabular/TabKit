@@ -7,8 +7,8 @@ import numpy as np
 import pandas as pd
 import torch
 
-from ..batching import BatchPlan, ServingBatchSizing, query_batch_plan
-from ..callbacks import emit, forward_phase
+from ..batching import BatchPlan, QueryRequest, ServingBatchSizing, query_batch_plan
+from ..callbacks import emit, forward_phase, observing_members
 from ..compilation import compile_execution, compile_request, is_warmup
 from ..context import PreparedContext, offload_after_prediction, predict_with_context, prepare_table_context
 from ..diagnostics import fitted_inference_settings, record_prediction_batch
@@ -313,7 +313,6 @@ class TabInferenceState:
                 {**params, "compile_config": None, "output_transform": None},
                 phase="embeddings",
                 point=self.head.task == "regression",
-                query_batch_size=None,
             )
         return trace.result(self.summary.get("effective_members"))
 
@@ -336,7 +335,7 @@ class TabInferenceState:
         *,
         phase,
         point,
-        query_batch_size,
+        request=None,
         levels=None,
         validation=False,
     ):
@@ -357,17 +356,17 @@ class TabInferenceState:
                 compiled=compile_config is not None,
             ),
             forward_phase(phase, head=self.head, target=self.target),
-            inference_mode(self.head, params, self.threads, tensor=tensor),
+            inference_mode(self.head, params, self.threads, tensor=tensor) as device,
             compile_execution(compile_config, phase=phase, family=type(self.head).__module__) as report,
         ):
-            record = self._record_batch(query, phase, query_batch_size)
+            request = request or QueryRequest()
+            record = self._record_batch(query, phase, request.internal_batch_size)
             if tensor:
                 with offload_after_prediction(self.context, self.cache_device):
                     result = self.context.predict_tensor(query)
             else:
-                result = predict_with_context(
-                    self.head, self.context, self.support, self.categorical, query,
-                    self.cache_device, point=point, query_batch_size=query_batch_size, levels=levels,
+                result = self._predict_rows(
+                    query, request, device=device, phase=phase, point=point, levels=levels, record=record
                 )
 
         if not tensor:
@@ -383,24 +382,47 @@ class TabInferenceState:
         emit("output", result, phase=phase)
         return result
 
+    def _predict_rows(self, query, request, *, device, phase, point, levels, record):
+        def forward(part, limit):
+            return predict_with_context(
+                self.head, self.context, self.support, self.categorical, part,
+                self.cache_device, point=point, query_batch_size=limit, levels=levels,
+            )
+
+        # A failed forward may have already published some members or captured
+        # intermediate activations. Replaying it would duplicate those observations.
+        if (
+            device.type != "cuda" or not self.summary.get("independent_queries")
+            or phase not in ("validation", "refit", "warmup") or observing_members()
+            or len(query) <= 1
+        ):
+            return forward(query, request.internal_batch_size)
+        # An initially unsplit request may need member-first execution only
+        # after an OOM. Leave the successful single-pass call unchanged.
+        internal = request.internal_batch_size
+        if internal is None and self.context is not None:
+            internal = self.context.internal_query_limit(len(query), **self._batch_options())
+        return request.predict(forward, query, internal=internal, device=device, record=record)
+
+    def _batch_options(self):
+        config = getattr(self.head, "config", None)
+        return dict(
+            traversal=getattr(config, "cache_traversal", None),
+            member_limit=(
+                config.query_chunk_size
+                if getattr(self.head, "batches_queries_within_member", False)
+                else None
+            ),
+        )
+
     @contextmanager
     def query_batches(self, limit, rows):
         """Share the same request policy with the estimator and the benchmark."""
         batches = nullcontext(None)
         if self.context is not None:
-            config = self.head.config
-            batches = self.context.query_batches(
-                limit,
-                rows,
-                traversal=getattr(config, "cache_traversal", None),
-                member_limit=(
-                    config.query_chunk_size
-                    if getattr(self.head, "batches_queries_within_member", False)
-                    else None
-                ),
-            )
+            batches = self.context.query_batches(limit, rows, **self._batch_options())
         with batches as size, compile_request() as summary:
-            yield size
+            yield QueryRequest(size)
             self.last_compilation = summary or None
 
 
@@ -441,4 +463,4 @@ def inference_mode(head, params, threads, *, tensor=False):
             and not getattr(head, "manages_autocast", False),
         ),
     ):
-        yield
+        yield device

@@ -7,7 +7,7 @@ import warnings
 import numpy as np
 import torch
 
-from ....batching import request_batch_rows
+from ....batching import predict_chunks, request_batch_rows
 from ....postprocessing import mean_members
 from .adaptive_batching import predict
 
@@ -91,22 +91,12 @@ def predict_lattice(estimator, X, keys, alphas, feature_mask=None):
         # Reserve space for all members plus sorting/concatenation temporaries.
         bytes_per_row = estimator.n_estimators * estimator.model_.num_quantiles * 4 * 8
         rows = max(1, min(rows, free // 4 // bytes_per_row))
-    results = {key: [] for key in keys}
-    start = 0
-    while start < len(X):
-        try:
-            out = _predict_chunk(estimator, X[start : start + rows], keys, alphas)
-            for key in keys:
-                results[key].append(out[key])
-            start += rows
-            continue
-        except torch.cuda.OutOfMemoryError:
-            if rows <= 1:
-                raise
-            rows = max(1, rows // 2)
-            warnings.warn(
-                f"Lattice quantile aggregation OOM: query_rows={rows}", RuntimeWarning
-            )
-        torch.cuda.empty_cache()
-    results = {key: np.concatenate(value, axis=0) for key, value in results.items()}
+    parts = list(predict_chunks(
+        lambda part: _predict_chunk(estimator, X[part], keys, alphas),
+        rows=len(X), batch_size=rows, device=estimator.device_,
+        on_retry=lambda size: warnings.warn(
+            f"Lattice quantile aggregation OOM: query_rows={size}", RuntimeWarning
+        ),
+    ))
+    results = {key: np.concatenate([part[key] for part in parts], axis=0) for key in keys}
     return results[keys[0]] if len(keys) == 1 else results

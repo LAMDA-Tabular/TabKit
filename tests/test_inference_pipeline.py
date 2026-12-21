@@ -672,6 +672,80 @@ def test_cache_info_reports_one_member_traversal(table):
     assert cache.cache_info().transfer_bytes == info.transfer_bytes
 
 
+@pytest.mark.parametrize("cached,limit", [(True, 4), (True, 16), (False, 5)])
+def test_query_oom_retries_only_independent_rows(table, monkeypatch, cached, limit):
+    from contextlib import nullcontext
+
+    from tabkit.inference import runtime
+
+    make, x, q = table
+    q = q.iloc[[4, 0, 3, 2, 1]]
+    if not cached:
+        q = pd.concat([q, q.iloc[::-1]])
+    task = "classification" if cached else "regression"
+    model = make(
+        task, cache_context=cached, cache_device="cpu_members" if cached else "device",
+        query_batch_size=limit, target_transform=None if cached else "standard",
+    ).fit(x, np.arange(len(x)) % 3 if cached else x.n)
+    predict = model.predict_proba if cached else model.predict
+    if cached:
+        q = model.prepare_query(q, stage="members")
+    expected = predict(q)
+
+    calls, retries = [], []
+    forward = runtime.predict_with_context
+
+    def limited(head, context, support, categorical, query, *args, **kwargs):
+        size = kwargs["query_batch_size"] or len(query)
+        calls.append((len(query), size))
+        if size > 2:
+            raise torch.cuda.OutOfMemoryError("injected query OOM")
+        return forward(head, context, support, categorical, query, *args, **kwargs)
+
+    monkeypatch.setattr(runtime, "predict_with_context", limited)
+    # Simulate the CUDA execution policy, keeping the actual model and tensors on CPU.
+    monkeypatch.setattr(runtime, "inference_mode", lambda *a, **kw: nullcontext(torch.device("cuda")))
+    monkeypatch.setattr(torch.cuda, "device", lambda _: nullcontext())
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: retries.append(True))
+    with torch.no_grad(), tk.record_inference() as trace:
+        np.testing.assert_allclose(predict(q), expected, atol=1e-6)
+    if cached:
+        assert calls == [(5, min(limit, 5)), (5, 2)]
+    else:
+        assert calls == [(5, 5)] + [(2, 2), (2, 2), (1, 1)] * 2
+    assert len(retries) == trace.metrics()["query_oom_retries"] == 1
+    assert all(b["retry_query_batch_size"] == 2 for b in trace.batches)
+    assert trace.metrics()["query_rows"] == len(q)
+    model.backend_.fitted.summary["independent_queries"] = False
+    with pytest.raises(torch.cuda.OutOfMemoryError, match="injected query OOM"):
+        predict(q)
+    assert calls[-1] == calls[0] and len(retries) == 1
+
+
+def test_query_backoff_stops_at_one_row_and_propagates_unrelated_errors(monkeypatch):
+    from contextlib import nullcontext
+
+    from tabkit.batching import run_with_oom_backoff
+
+    device = torch.device("cuda")
+    monkeypatch.setattr(torch.cuda, "device", lambda _: nullcontext())
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    for error, expected in (
+        (torch.cuda.OutOfMemoryError, [7, 3, 1]),
+        (RuntimeError, [7]),
+        (MemoryError, [7]),
+    ):
+        attempts = []
+
+        def fail(width):
+            attempts.append(width)
+            raise error("unrecoverable")
+
+        with pytest.raises(error, match="unrecoverable"):
+            run_with_oom_backoff(fail, 7, device=device)
+        assert attempts == expected
+
+
 def test_compilation_is_scoped_to_query_and_strict_after_warmup(table):
     make, x, q = table
     model = make("classification").fit(x, np.arange(len(x)) % 3)

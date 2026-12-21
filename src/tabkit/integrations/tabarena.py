@@ -233,13 +233,13 @@ class NativeTabArenaModel(AbstractTorchModel):
             self.model.context.prepare_network_for_inference()
 
     def _predict_proba_batch(self, X, max_batch_size, *, normalize=None, **kwargs):
-        with self.model.query_batches(max_batch_size, len(X)) as chunk:
-            if chunk is None:
+        with self.model.query_batches(max_batch_size, len(X)) as request:
+            if request.internal_batch_size is None:
                 return super()._predict_proba_batch(
-                    X, max_batch_size, normalize=normalize, **kwargs
+                    X, max_batch_size, query_request=request, normalize=normalize, **kwargs
                 )
             proba = self._predict_proba_internal(
-                X, cached_query_batch_size=chunk, normalize=False, **kwargs
+                X, query_request=request, normalize=False, **kwargs
             )
         if normalize is None:
             normalize = self.normalize_pred_probas
@@ -250,7 +250,7 @@ class NativeTabArenaModel(AbstractTorchModel):
                 proba[rows] = normalize_pred_probas(proba[rows], self.problem_type)
         return proba
 
-    def _predict_proba(self, X, *, cached_query_batch_size=None, **kwargs):
+    def _predict_proba(self, X, *, query_request=None, **kwargs):
         fitted = self.model
         phase = (
             "validation"
@@ -266,7 +266,7 @@ class NativeTabArenaModel(AbstractTorchModel):
             phase=phase,
             validation=phase == "validation",
             point=point,
-            query_batch_size=cached_query_batch_size,
+            request=query_request,
         )
         return prediction if point else self.prediction_values(prediction)
 

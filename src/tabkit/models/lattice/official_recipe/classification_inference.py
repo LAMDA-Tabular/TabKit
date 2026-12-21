@@ -7,6 +7,7 @@ import warnings
 import numpy as np
 import torch
 
+from ....batching import predict_chunks
 from ....callbacks import observe_members
 from ....postprocessing import align_class_logits, decode_class_mean, mean_members, normalize_member_probabilities
 from .adaptive_batching import predict
@@ -81,22 +82,12 @@ def predict_lattice(estimator, X, feature_mask=None, *, return_logits=False):
             + min(2 * X.shape[1], 500) * (estimator.n_estimators + 8) * 8
         )
         rows = max(1, min(rows, free // 4 // max(1, bytes_per_row)))
-    results = []
-    start = 0
-    while start < len(X):
-        try:
-            results.append(
-                _predict_chunk(estimator, X[start : start + rows], return_logits=return_logits)
-            )
-            start += rows
-            continue
-        except torch.cuda.OutOfMemoryError:
-            if rows <= 1:
-                raise
-            rows = max(1, rows // 2)
-            warnings.warn(
-                f"Lattice probability aggregation OOM: query_rows={rows}", RuntimeWarning
-            )
-        torch.cuda.empty_cache()
+    results = list(predict_chunks(
+        lambda part: _predict_chunk(estimator, X[part], return_logits=return_logits),
+        rows=len(X), batch_size=rows, device=estimator.device_,
+        on_retry=lambda size: warnings.warn(
+            f"Lattice probability aggregation OOM: query_rows={size}", RuntimeWarning
+        ),
+    ))
     return results[0] if len(results) == 1 else np.concatenate(results, axis=0)
 

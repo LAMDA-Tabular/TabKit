@@ -108,6 +108,14 @@ The reported size covers the largest single host workspace. Allow extra RAM for 
 
 Check `independent_queries` before splitting a request. EXAONE-Tabular, Nori, OrionMSP, SAP-RPT-OSS, TabAbax, TabH2O, TabSwift and Xiaomi-TabLDM manage their own batches. Xiaomi-TabLDM detects missing columns across a batch and some EXAONE transforms depend on its length. Custom steps must also preserve row independence.
 
+### CUDA memory recovery
+
+For models with independent query rows, the table estimator and the native TabArena adapter retry a failed prediction forward at half the query batch size after a CUDA out-of-memory error. The smaller limit lasts for the rest of that request. A new request starts with its normal plan. If one row still fails, the error propagates.
+
+Caller-managed batches keep completed rows. A model that owns the inner loop replays the current forward with a smaller row limit, so it can still share each staged member group across query chunks. The shared retry keeps the fitted context and ensemble intact. Smaller batches can change floating-point rounding.
+
+The shared retry excludes fitting, differentiable prediction, member observations, embeddings and attention readout. In `tk.record_inference()`, `trace.metrics()["query_oom_retries"]` counts table-level retries and `trace.batches` reports `retry_query_batch_size` on affected batches. Models can also recover internally before an error reaches the table runtime. These internal retries are outside the counter.
+
 ### Planned versus actual transfers
 
 | Source | Meaning |

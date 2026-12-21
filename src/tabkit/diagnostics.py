@@ -33,6 +33,7 @@ def _prediction_counts(batches, transfers):
         "member_staging_reuses": transfers.staging_reuses,
         "query_batches": len(batches),
         "query_rows": sum(batch["query_rows"] for batch in batches),
+        "query_oom_retries": sum(batch.get("query_oom_retries", 0) for batch in batches),
     }
 
 

@@ -501,6 +501,18 @@ class PreparedContext:
     def _fixed_groups(self):
         return self._has_reusable_groups and not getattr(self._state, "keep_support_for_query_mask", False)
 
+    def internal_query_limit(self, limit, *, traversal=None, member_limit=None):
+        """Use the same query loop for a planned split and an OOM retry."""
+        if not self._has_reusable_groups:
+            return None
+        if self.uses_query_windows:
+            return limit
+        if member_limit is not None:
+            return min(limit, member_limit)
+        if traversal == "member_first":
+            return limit
+        return None
+
     @contextmanager
     def query_batches(self, limit, rows, *, traversal=None, member_limit=None):
         """Select one owner of the query loop and scope staging to this request.
@@ -513,16 +525,10 @@ class PreparedContext:
             if not limit or rows <= limit:
                 yield None
                 return
-            if self._has_reusable_groups:
-                if self.uses_query_windows:
-                    yield limit
-                    return
-                if member_limit is not None:
-                    yield min(limit, member_limit)
-                    return
-                if traversal == "member_first":
-                    yield limit
-                    return
+            internal = self.internal_query_limit(limit, traversal=traversal, member_limit=member_limit)
+            if internal is not None:
+                yield internal
+                return
             caches = self.staging_caches() if traversal != "query_first" else None
             with reuse_staging_slots(caches):
                 yield None
