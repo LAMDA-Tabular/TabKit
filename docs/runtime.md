@@ -127,6 +127,12 @@ A shared `context_selector` runs first. `context_indices_` describes that shared
 
 Check `independent_queries` before splitting a request. EXAONE-Tabular, Nori, OrionMSP, SAP-RPT-OSS, TabAbax, TabH2O, TabSwift and Xiaomi-TabLDM manage their own batches. Xiaomi-TabLDM detects missing columns across a batch and some EXAONE transforms depend on its length. Custom steps must also preserve row independence.
 
+#### TabICL stage memory
+
+TabICL and TabICLv2 also split work inside the column encoder, row encoder and ICL transformer. Each stage targets the CUDA operation budget (`SDM_CHUNK_MEMORY_FRACTION`, default 5% of the process allowance) or 1,024 MiB on other devices. Set `context_options={"memory_budget_mb": 2048}` to change this target. A stage-specific value in `context_options["inference_config"]` takes precedence. These estimates cover temporary activations. Stage outputs, model weights and fitted caches use additional memory.
+
+Column outputs stay on the execution device by default. Set `context_options={"offload_mode": "cpu"}` or specify `"disk"` with `disk_offload_dir`. For fit-only placement, use `fit(..., offload="cpu")`. Stages keep the requested placement and pass allocation errors to the table runtime for [query recovery](#cuda-memory-recovery).
+
 #### Reusing a member group
 
 With `cache_traversal="member_first"`, a staged group serves several query batches before the next group loads. `query_first` processes all members for each batch. Both preserve query order. Reuse ends with the prediction request.

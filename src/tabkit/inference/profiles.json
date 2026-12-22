@@ -338,14 +338,6 @@
         "at_or_above": 1
       },
       "validation_context": "support",
-      "context_options": {
-        "use_temp_offload": true,
-        "inference_config": {
-          "COL_CONFIG": {
-            "cpu_safety_factor": 0.75
-          }
-        }
-      },
       "member_batch_size": null,
       "cache_mode": "auto"
     },
@@ -357,14 +349,6 @@
         "regression": 8,
         "min_rows": 700000,
         "at_or_above": 1
-      },
-      "context_options": {
-        "use_temp_offload": true,
-        "inference_config": {
-          "COL_CONFIG": {
-            "cpu_safety_factor": 0.75
-          }
-        }
       },
       "validation_context": "support",
       "cache_mode": "auto"

@@ -1,266 +1,122 @@
 # Copyright (c) 2025, Soda team @ Inria. BSD-3-Clause. See models/tabicl_v2/LICENSE-TabICL.txt.
+"""Explicit activation budgets and output placement for the three TabICL stages."""
+
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Dict
+import math
+import warnings
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 
 import torch
 
+from ....batching import chunk_memory_limit
 
-class MgrConfig:
-    """Config class for ``InferenceManager``."""
 
-    _ALLOWED_KEYS = {
-        # General
-        "device",
-        "use_amp",
-        "use_fa3",
-        "verbose",
-        # Batching
-        "min_batch_size",
-        "safety_factor",
-        "unified_memory_safety_factor",
-        # Offloading
-        "offload",
-        "auto_offload_threshold",
-        # CPU offloading
-        "cpu_safety_factor",
-        "max_pinned_memory_mb",
-        # Disk offloading
-        "disk_offload_dir",
-        "disk_min_free_mb",
-        "disk_flush_mb",
-        "disk_cleanup",
-        "disk_file_prefix",
-        "disk_dtype",
-        "disk_safety_factor",
-        # Async transfer
-        "use_async",
-        "async_depth",
-    }
-    _TYPE_SPECS = {
-        # General
-        "device": {
-            "expected_type": (type(None), str, torch.device),
-            "validator": None,
-            "error_msg": "device must be a string or torch.device",
-        },
-        "use_amp": {
-            "expected_type": bool,
-            "validator": None,
-            "error_msg": "use_amp must be a boolean",
-        },
-        "use_fa3": {
-            "expected_type": bool,
-            "validator": None,
-            "error_msg": "use_fa3 must be a boolean",
-        },
-        "verbose": {
-            "expected_type": bool,
-            "validator": None,
-            "error_msg": "verbose must be a boolean",
-        },
-        # Batching
-        "min_batch_size": {
-            "expected_type": int,
-            "validator": lambda x: x >= 1,
-            "error_msg": "min_batch_size must be an integer >= 1",
-        },
-        "safety_factor": {
-            "expected_type": float,
-            "validator": lambda x: 0.0 <= x <= 1.0,
-            "error_msg": "safety_factor must be a float between 0 and 1",
-        },
-        "unified_memory_safety_factor": {
-            "expected_type": float,
-            "validator": lambda x: 0.0 <= x <= 1.0,
-            "error_msg": "unified_memory_safety_factor must be a float between 0 and 1",
-        },
-        # Offloading
-        "offload": {
-            "expected_type": (bool, str),
-            "validator": lambda x: (
-                isinstance(x, bool) or x in ("auto", "gpu", "cpu", "disk")
-            ),
-            "error_msg": "offload must be a boolean or one of 'auto', 'gpu', 'cpu', 'disk'",
-        },
-        "auto_offload_threshold": {
-            "expected_type": float,
-            "validator": lambda x: 0.0 <= x <= 1.0,
-            "error_msg": "auto_offload_threshold must be a float between 0 and 1",
-        },
-        # CPU offloading
-        "cpu_safety_factor": {
-            "expected_type": float,
-            "validator": lambda x: 0.0 <= x <= 1.0,
-            "error_msg": "cpu_safety_factor must be a float between 0 and 1",
-        },
-        "max_pinned_memory_mb": {
-            "expected_type": (int, float),
-            "validator": lambda x: x >= 0,
-            "error_msg": "max_pinned_memory_mb must be a non-negative number",
-        },
-        # Disk offloading
-        "disk_offload_dir": {
-            "expected_type": (type(None), str),
-            "validator": None,
-            "error_msg": "disk_offload_dir must be a string path or None",
-        },
-        "disk_min_free_mb": {
-            "expected_type": (int, float),
-            "validator": lambda x: x >= 0,
-            "error_msg": "disk_min_free_mb must be a non-negative number",
-        },
-        "disk_flush_mb": {
-            "expected_type": (int, float),
-            "validator": lambda x: x >= 0,
-            "error_msg": "disk_flush_mb must be a non-negative number",
-        },
-        "disk_cleanup": {
-            "expected_type": bool,
-            "validator": None,
-            "error_msg": "disk_cleanup must be a boolean",
-        },
-        "disk_file_prefix": {
-            "expected_type": str,
-            "validator": None,
-            "error_msg": "disk_file_prefix must be a string",
-        },
-        "disk_dtype": {
-            "expected_type": (type(None), torch.dtype),
-            "validator": None,
-            "error_msg": "disk_dtype must be a torch.dtype or None",
-        },
-        "disk_safety_factor": {
-            "expected_type": float,
-            "validator": lambda x: 0.0 <= x <= 1.0,
-            "error_msg": "disk_safety_factor must be a float between 0 and 1",
-        },
-        # Async transfer
-        "use_async": {
-            "expected_type": bool,
-            "validator": None,
-            "error_msg": "use_async must be a boolean",
-        },
-        "async_depth": {
-            "expected_type": int,
-            "validator": lambda x: x >= 1,
-            "error_msg": "async_depth must be an integer >= 1",
-        },
-    }
+def stage_budget_mb(device):
+    """Use TabKit's operation limit on CUDA and the release default elsewhere."""
+    return chunk_memory_limit(device) / (1 << 20) if device.type == "cuda" else 1024.0
 
-    def __init__(self, **kwargs):
-        for key, value in kwargs.items():
-            self._validate_and_set(key, value)
 
-    def keys(self):
-        """Return set of keys that have values set."""
-        return {k for k in self._ALLOWED_KEYS if hasattr(self, k)}
+# Saved estimator options may still contain the former memory heuristics.
+_RETIRED = {
+    "min_batch_size", "safety_factor", "unified_memory_safety_factor",
+    "auto_offload_threshold", "cpu_safety_factor", "disk_min_free_mb", "disk_safety_factor",
+}
 
-    def items(self):
-        """Return items as dict.items()."""
-        return {k: getattr(self, k) for k in self.keys()}.items()
 
-    def _validate_and_set(self, key, value):
-        """Validate parameter type and value before setting."""
-        if key not in self._ALLOWED_KEYS:
-            raise KeyError(
-                f"Invalid config key: {key}. Allowed keys: {self._ALLOWED_KEYS}"
+def _settings(options):
+    values = dict(options)
+    retired = _RETIRED.intersection(values)
+    if retired:
+        warnings.warn(
+            f"TabICL ignores obsolete memory settings {sorted(retired)}. Use memory_budget_mb.",
+            DeprecationWarning, stacklevel=3,
+        )
+        for key in retired:
+            del values[key]
+    return values
+
+
+@dataclass
+class MgrConfig(Mapping):
+    """Settings for one encoder. The budget excludes the stage output and fitted cache."""
+
+    device: str | torch.device | None = None
+    use_amp: bool = True
+    use_fa3: bool = True
+    verbose: bool = False
+    memory_budget_mb: float | None = None
+    offload: str | None = None
+    max_pinned_memory_mb: float = 32768.0
+    disk_offload_dir: str | None = None
+    disk_flush_mb: float = 8192.0
+    disk_cleanup: bool = True
+    disk_file_prefix: str = ""
+    disk_dtype: torch.dtype | None = None
+    use_async: bool = True
+    async_depth: int = 4
+
+    def __post_init__(self):
+        if self.device is not None and not isinstance(self.device, (str, torch.device)):
+            raise TypeError("device must be a string or torch.device")
+        for key in ("use_amp", "use_fa3", "verbose", "disk_cleanup", "use_async"):
+            if not isinstance(self[key], bool):
+                raise TypeError(f"{key} must be a boolean")
+        for key in ("memory_budget_mb", "max_pinned_memory_mb", "disk_flush_mb"):
+            value = self[key]
+            if key == "memory_budget_mb" and value is None:
+                continue
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{key} must be a finite non-negative number")
+            if key == "memory_budget_mb" and value == 0:
+                raise ValueError("memory_budget_mb must be positive")
+        if type(self.async_depth) is not int or self.async_depth < 1:
+            raise ValueError("async_depth must be a positive integer")
+        if self.disk_offload_dir is not None and not isinstance(self.disk_offload_dir, str):
+            raise TypeError("disk_offload_dir must be a path string")
+        if not isinstance(self.disk_file_prefix, str):
+            raise TypeError("disk_file_prefix must be a string")
+        if self.disk_dtype is not None and not isinstance(self.disk_dtype, torch.dtype):
+            raise TypeError("disk_dtype must be a torch.dtype")
+
+        if isinstance(self.offload, bool) or self.offload in ("auto", "gpu"):
+            mode = "cpu" if self.offload is True else None
+            warnings.warn(
+                f"TabICL offload={self.offload!r} is deprecated. Use {mode!r}.",
+                DeprecationWarning, stacklevel=3,
             )
-
-        type_spec = self._TYPE_SPECS.get(key)
-        expected_type = type_spec["expected_type"]
-        validator = type_spec["validator"]
-        error_msg = type_spec["error_msg"]
-
-        if not isinstance(value, expected_type):
-            raise TypeError(f"{error_msg}. Got {type(value).__name__}")
-
-        if validator and not validator(value):
-            raise ValueError(error_msg)
-
-        setattr(self, key, value)
+            self.offload = mode
+        if self.offload not in (None, "cpu", "disk"):
+            raise ValueError("offload must be None, 'cpu' or 'disk'")
+        if self.offload == "disk" and not self.disk_offload_dir:
+            raise ValueError("TabICL disk offload requires disk_offload_dir")
 
     def __iter__(self):
-        """Return iterator over allowed keys that have values set."""
-        return iter(k for k in self._ALLOWED_KEYS if hasattr(self, k))
+        return iter(vars(self))
+
+    def __len__(self):
+        return len(vars(self))
 
     def __getitem__(self, key):
-        if key not in self._ALLOWED_KEYS:
-            raise KeyError(
-                f"Invalid config key: {key}. Allowed keys: {self._ALLOWED_KEYS}"
-            )
-        return getattr(self, key, None)
-
-    def get(self, key, default=None):
-        """Get value for key or raise KeyError if key doesn't exist."""
-        try:
-            value = self[key]
-            return default if value is None else value
-        except KeyError:
-            raise KeyError(
-                f"Invalid config key: {key}. Allowed keys: {self._ALLOWED_KEYS}"
-            )
-
-    def update(self, other):
-        """Update configuration with values from another dict-like object."""
-        if not isinstance(other, (dict, MgrConfig)):
-            raise TypeError(f"Expected dict or MgrConfig, got {type(other)}")
-
-        for key, value in (
-            other.items() if isinstance(other, dict) else vars(other).items()
-        ):
-            self._validate_and_set(key, value)
-        return self
+        return vars(self)[key]
 
 
 @dataclass
 class InferenceConfig:
-    """Configuration class for inference."""
-
-    COL_CONFIG: MgrConfig = None
-    ROW_CONFIG: MgrConfig = None
-    ICL_CONFIG: MgrConfig = None
+    COL_CONFIG: MgrConfig = field(default_factory=MgrConfig)
+    ROW_CONFIG: MgrConfig = field(default_factory=MgrConfig)
+    ICL_CONFIG: MgrConfig = field(default_factory=MgrConfig)
 
     def __post_init__(self):
-        for name in ("COL_CONFIG", "ROW_CONFIG", "ICL_CONFIG"):
-            cfg = getattr(self, name)
-            if cfg is None:
-                cfg = dict(
-                    device=None,
-                    use_amp=True,
-                    use_fa3=True,
-                    verbose=False,
-                    min_batch_size=1,
-                    safety_factor=0.8,
-                    unified_memory_safety_factor=0.5,
-                    offload="auto" if name == "COL_CONFIG" else False,
-                    auto_offload_threshold=0.5,
-                    cpu_safety_factor=0.85,
-                    max_pinned_memory_mb=32768.0,
-                    disk_offload_dir=None,
-                    disk_min_free_mb=1024.0,
-                    disk_flush_mb=8192.0,
-                    disk_cleanup=True,
-                    disk_file_prefix="",
-                    disk_dtype=None,
-                    disk_safety_factor=0.95,
-                    use_async=True,
-                    async_depth=4,
-                )
-            if isinstance(cfg, dict):
-                cfg = MgrConfig(**cfg)
-            if not isinstance(cfg, MgrConfig):
-                raise TypeError(f"{name} must be a dict or MgrConfig")
-            setattr(self, name, cfg)
+        for name, options in vars(self).items():
+            if options is None:
+                setattr(self, name, MgrConfig())
+            elif not isinstance(options, MgrConfig):
+                setattr(self, name, MgrConfig(**_settings(options)))
 
-    def update_from_dict(self, config_dict: Dict[str, Dict]):
-        """Update configurations from a dictionary."""
-        allowed_keys = {"COL_CONFIG", "ROW_CONFIG", "ICL_CONFIG"}
-        for key in config_dict:
-            if key not in allowed_keys:
-                raise KeyError(
-                    f"Invalid config key: {key}. Allowed keys: {allowed_keys}"
-                )
-
-            getattr(self, key).update(config_dict[key])
+    def update_from_dict(self, config_dict):
+        for name, options in config_dict.items():
+            if name not in vars(self):
+                raise KeyError(f"Unknown TabICL inference stage {name!r}")
+            setattr(self, name, replace(getattr(self, name), **_settings(options)))

@@ -44,6 +44,7 @@ def stage_config(
     offload_mode="auto",
     disk_offload_dir=None,
     use_temp_offload=False,
+    memory_budget_mb=None,
     verbose=False,
     inference_config=None,
 ):
@@ -58,6 +59,8 @@ def stage_config(
             device.type == "cuda" and not small and (not use_amp or rows >= 10_240)
         )
     defaults = dict(device=device, use_amp=use_amp, use_fa3=use_fa3, verbose=verbose)
+    if memory_budget_mb is not None:
+        defaults["memory_budget_mb"] = memory_budget_mb
     stages = {
         name: dict(defaults) for name in ("COL_CONFIG", "ROW_CONFIG", "ICL_CONFIG")
     }

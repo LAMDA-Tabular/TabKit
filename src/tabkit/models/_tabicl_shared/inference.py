@@ -89,8 +89,14 @@ def member_batch(rows, columns, members):
     return 1
 
 
-def stage_config(device, shape, **options):
+def stage_config(device, shape, *, offload_mode=None, memory_budget_mb=None, **options):
     from .._quantile_icl import stage_config as make_stage_config
-    from .layers.inference_config import InferenceConfig
+    from .layers.inference_config import InferenceConfig, stage_budget_mb
 
-    return make_stage_config(InferenceConfig, device, shape, **options)
+    # Resolve once per fitted device. The forward loop can reuse this budget.
+    if memory_budget_mb is None:
+        memory_budget_mb = stage_budget_mb(device)
+    return make_stage_config(
+        InferenceConfig, device, shape, offload_mode=offload_mode,
+        memory_budget_mb=memory_budget_mb, **options,
+    )

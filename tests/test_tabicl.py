@@ -29,37 +29,58 @@ def test_layer_inputs_survive_member_splitting():
         torch.testing.assert_close(batch["context"].kv[0]["rows"], rows[indices])
 
 
-def test_activation_offload_on_shared_and_discrete_memory(tmp_path, monkeypatch):
-    from types import SimpleNamespace
+def test_stage_budget_and_explicit_output_placement(tmp_path):
+    from tabkit.activation_offload import MemoryEstimator
+    from tabkit.models._tabicl_shared.inference import stage_config
+    from tabkit.models._tabicl_shared.layers.inference import InferenceManager
 
-    from tabkit.models._tabicl_shared.layers.inference import (
-        InferenceManager,
-        OffloadMode,
+    values = torch.randn(5, 7, 4)
+    # A budget between two and three columns forces an uneven last batch.
+    budget = np.mean([
+        MemoryEstimator.estimate_peak_mem(n, 7, "tf_col", include_inputs=False)
+        for n in (2, 3)
+    ]).item()
+    config = stage_config(
+        values.device, (7, 5), memory_budget_mb=512,
+        offload_mode="disk", disk_offload_dir=str(tmp_path),
+        inference_config={"COL_CONFIG": {"memory_budget_mb": budget, "disk_cleanup": False}},
     )
+    assert config.ROW_CONFIG.memory_budget_mb == config.ICL_CONFIG.memory_budget_mb == 512
+    assert config.ROW_CONFIG.offload is config.ICL_CONFIG.offload is None
+    manager = InferenceManager("tf_col", out_dim=4)
+    manager.configure(**config.COL_CONFIG)
+    calls = []
+
+    def project(x):
+        calls.append(len(x))
+        return x.half()
+
+    result = manager(project, inputs={"x": values})
+    assert calls == [2, 2, 1]
+    torch.testing.assert_close(result, values.half())
+    assert next(tmp_path.glob("*.mmap")).stat().st_size == result.nbytes
+    with pytest.raises(ValueError, match="disk_offload_dir"):
+        manager.configure(device="cpu", offload="disk")
+    with pytest.raises(ValueError, match="memory_budget_mb"):
+        manager.configure(device="cpu", memory_budget_mb=0)
+
+
+def test_stage_propagates_allocation_failure_without_retry(monkeypatch):
+    from tabkit.models._tabicl_shared.layers.inference import InferenceManager
 
     manager = InferenceManager("tf_col", out_dim=4)
-    free = dict(output_mb=600, gpu_free_mb=500, cpu_free_mb=8000, disk_free_mb=10000)
-    monkeypatch.setattr(
-        torch.cuda, "get_device_properties", lambda _: SimpleNamespace()
-    )
-    with pytest.warns(RuntimeWarning, match="shares memory"):
-        manager.configure(device="cuda", disk_offload_dir=str(tmp_path))
-    assert manager._resolve_offload_mode(**free)[0] == OffloadMode.DISK
-    assert (
-        manager._resolve_offload_mode(**{**free, "disk_free_mb": 0})[0]
-        == OffloadMode.GPU
-    )
-    manager.offload_mode = OffloadMode.CPU
-    assert manager._resolve_offload_mode(**free)[0] == OffloadMode.CPU
-    out, _ = manager._allocate_output_buffer(OffloadMode.CPU, (2, 3), torch.float32)
-    assert not out.is_pinned()
-    monkeypatch.setattr(
-        torch.cuda,
-        "get_device_properties",
-        lambda _: SimpleNamespace(is_integrated=False),
-    )
-    manager.configure(device="cuda", disk_offload_dir=str(tmp_path))
-    assert manager._resolve_offload_mode(**free)[0] == OffloadMode.CPU
+    manager.configure(device="cpu", use_amp=False, memory_budget_mb=144)
+    values = torch.randn(20, 10, 4)
+    calls = []
+
+    def allocate(*args, **kwargs):
+        calls.append(kwargs["device"])
+        raise torch.OutOfMemoryError("stage allocation")
+
+    monkeypatch.setattr(torch, "empty", allocate)
+    with pytest.raises(torch.OutOfMemoryError, match="stage allocation"):
+        manager(lambda x: x, inputs={"x": values})
+    assert calls == [values.device]
 
 
 def test_fit_offload_keeps_stage_output_precision_on_cuda(monkeypatch):
@@ -320,9 +341,15 @@ def test_cached_tabicl_windows_reuse_groups_and_preserve_row_order(tmp_path, tas
         num_estimators=5, member_batch_size=2, query_batch_size=3, cache_device="cpu_members",
     )
     model = tk.AutoModel.from_name("TabICLv2", **options).fit(x, y)
+    reference = (model.predict_proba if task == "classification" else model.predict)(query)
+    # Split the column and ICL stages inside each member group, including during cache writes.
+    model = tk.AutoModel.from_name(
+        "TabICLv2", context_options={"memory_budget_mb": 144}, **options,
+    ).fit(x, y)
     model = pickle.loads(pickle.dumps(model))
     predict = model.predict_proba if task == "classification" else model.predict
     expected = np.concatenate([predict(query.iloc[i:i + 3]) for i in range(0, len(query), 3)])
+    np.testing.assert_allclose(expected, reference, rtol=1e-5, atol=1e-5)
     for width, passes in ((6, 3), (15, 1)):
         monkeypatch.setattr("tabkit.batching.query_window_size", lambda *a, **kw: width)
         with record_member_transfers() as stats:

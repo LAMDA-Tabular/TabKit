@@ -536,7 +536,14 @@ class ActivationManager:
         """Estimate safe batch size based on available GPU memory."""
         available_mem = self.get_available_gpu_memory()
         target_mem = available_mem * self.safety_factor
+        return available_mem, self._batch_size_for_budget(
+            target_mem, seq_len, include_inputs, in_dim, max_bs, self.min_batch_size
+        )
 
+    def _batch_size_for_budget(
+        self, target_mem, seq_len, include_inputs, in_dim, max_bs=50_000, min_bs=1
+    ):
+        """Estimate one stage's batch size in a fixed activation budget (MiB)."""
         estimated_bs = MemoryEstimator.estimate_batch_size(
             seq_len, target_mem, self.enc_name, include_inputs, in_dim
         )
@@ -547,13 +554,13 @@ class ActivationManager:
                 f"Capping batch size to {max_bs}."
             )
 
-        safe_bs = min(max(self.min_batch_size, estimated_bs), max_bs)
+        safe_bs = min(max(min_bs, estimated_bs), max_bs)
         if offloading_fit() and self.enc_name in ("tf_col", "tf_row"):
             # A column batch writes the host workspace. A row batch reads it.
             width = self.out_dim if self.enc_name == "tf_col" else in_dim
             tile = fit_chunk_bytes(self.exe_device) // max(1, seq_len * (width or 1) * 4)
             safe_bs = min(safe_bs, max(1, tile))
-        return available_mem, safe_bs
+        return safe_bs
 
     def _resolve_offload_mode(
         self,
@@ -677,6 +684,8 @@ class ActivationManager:
         mode: OffloadMode,
         shape: Tuple[int, ...],
         dtype: torch.dtype,
+        *,
+        allow_fallback: bool = True,
     ) -> Tuple[Union[Tensor, DiskTensor], Dict[str, Any]]:
         """Allocate output buffer according to mode."""
         info: Dict[str, Any] = {"mode": mode.name, "shape": shape, "dtype": str(dtype)}
@@ -687,6 +696,8 @@ class ActivationManager:
                 out = torch.empty(shape, dtype=dtype, device=self.exe_device)
                 return out, info
             except RuntimeError as e:
+                if not allow_fallback:
+                    raise
                 info["alloc_error"] = str(e)
                 if not self._unified_host:
                     mode = OffloadMode.CPU
@@ -712,6 +723,8 @@ class ActivationManager:
                 info["pinned"] = out.is_pinned()
                 return out, info
             except RuntimeError as e:
+                if not allow_fallback:
+                    raise
                 info["alloc_error"] = str(e)
                 if self.disk_offload_dir is None:
                     raise RuntimeError(
