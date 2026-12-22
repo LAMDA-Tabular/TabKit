@@ -6,7 +6,7 @@ from types import MethodType
 import torch
 import torch.nn.functional as F
 
-from ....nn.layernorm import try_layer_norm
+from ....nn.layernorm import LayerNorm, try_layer_norm
 from ....nn.rmsnorm import HAS_FUSED_RMS_NORM, rms_norm
 from ....nn.swiglu import packed_swiglu, silu_mul, try_silu_mul
 
@@ -132,6 +132,8 @@ def install_fused(model, encoder, row_norms, replace) -> bool:
     use_rms = _enabled("rms")
     for module in model.modules():
         if isinstance(module, torch.nn.LayerNorm) and use_ln:
+            if HAS_FUSED_RMS_NORM and isinstance(module, LayerNorm):
+                continue  # The shared normalization backend also fuses the residual.
             replace(module, "forward", MethodType(fused_layer_norm_forward, module))
             norm_modules.append(module)
         elif isinstance(module, SwiGLU) and use_swiglu:

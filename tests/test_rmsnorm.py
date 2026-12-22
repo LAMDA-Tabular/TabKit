@@ -3,6 +3,7 @@ import torch
 from torch.nn import functional as F
 
 import tabkit as tk
+from tabkit.nn import apply_rotary, rotary_rms_norm
 from tabkit.nn.rmsnorm import record_rmsnorm_backends, rms_norm
 
 
@@ -21,6 +22,76 @@ def test_cpu_default_and_auto_preserve_gradients():
         assert used == {"torch"}
     with pytest.raises(RuntimeError, match="Triton RMSNorm"):
         rms_norm(x, w, backend="triton")
+
+
+@pytest.mark.parametrize("norm_first", [False, True])
+def test_rotary_rms_norm_preserves_gradients_on_cpu(norm_first):
+    x = torch.randn(2, 3, 7, 16, requires_grad=True)
+    w = torch.randn(16, requires_grad=True)
+    phase = torch.randn(7, 8, requires_grad=True)
+    tables = phase.cos(), phase.sin()
+    if norm_first:
+        expected = apply_rotary(F.rms_norm(x, (16,), w, 1e-6), tables, sequence_dim=-2)
+    else:
+        expected = F.rms_norm(apply_rotary(x, tables, sequence_dim=-2), (16,), w, 1e-6)
+    result = rotary_rms_norm(x, tables, w, 1e-6, sequence_dim=-2, backend="auto", norm_first=norm_first)
+    torch.testing.assert_close(result, expected)
+    inputs = x, w, phase
+    torch.testing.assert_close(
+        torch.autograd.grad(result.sum(), inputs, retain_graph=True),
+        torch.autograd.grad(expected.sum(), inputs),
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@torch.inference_mode()
+def test_rotary_rms_norm_reads_packed_projections():
+    pytest.importorskip("triton")
+    if torch.version.cuda is None or torch.cuda.get_device_capability() < (8, 0):
+        pytest.skip("requires supported NVIDIA hardware")
+    from tabkit.nn.rmsnorm import HAS_FUSED_RMS_NORM
+
+    for dtype in (torch.float16, torch.bfloat16, torch.float32):
+        for axis, width, interleaved, fp32 in (
+            (-3, 32, False, True), (-3, 64, False, False),
+            (-2, 16, False, False), (-2, 128, True, False),
+        ):
+            if width != 16 and not HAS_FUSED_RMS_NORM:
+                continue
+            packed = torch.randn(2, 3, 17, 2, 5, width, device="cuda", dtype=dtype)
+            key, value = packed.unbind(-3)
+            original = value.clone()
+            x = key if axis == -3 else key.transpose(-2, -3)
+            phase = torch.randn(17, width // 2, device=x.device)
+            if not fp32 and not interleaved:
+                phase = phase.to(dtype)
+            tables = phase.cos(), phase.sin()
+            gain = torch.randn(width, device=x.device) if axis == -2 else None
+            rotated = apply_rotary(
+                x.float() if fp32 else x, tables, sequence_dim=axis, interleaved=interleaved,
+            )
+            expected = F.rms_norm(rotated.float(), (width,), gain, 1e-6)
+            output_dtype = torch.float32 if fp32 else dtype
+            with tk.record_inference() as trace:
+                actual = rotary_rms_norm(
+                    x, tables, gain, 1e-6, sequence_dim=axis, interleaved=interleaved,
+                    fp32_rotation=fp32, output_dtype=output_dtype, backend="auto",
+                )
+            assert trace.operator_backends["rotary_rmsnorm"] == {"triton"}
+            torch.testing.assert_close(actual, expected.to(output_dtype))
+            direct = rms_norm(x, gain, 1e-6, backend="auto", output_dtype=dtype)
+            torch.testing.assert_close(direct, F.rms_norm(x.float(), (width,), gain, 1e-6).to(dtype))
+            if axis == -2 and not interleaved:
+                expected = apply_rotary(
+                    F.rms_norm(x.float(), (width,), gain, 1e-6).to(dtype), tables, sequence_dim=axis,
+                )
+                with tk.record_inference() as trace:
+                    actual = rotary_rms_norm(
+                        x, tables, gain, 1e-6, sequence_dim=axis, norm_first=True, backend="auto",
+                    )
+                assert trace.operator_backends["rmsnorm_rotary"] == {"triton"}
+                torch.testing.assert_close(actual, expected)
+            assert torch.equal(value, original)
 
 
 def test_instance_backend_and_checkpoint(tmp_path, monkeypatch):

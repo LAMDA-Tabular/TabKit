@@ -11,11 +11,15 @@ from ..kernels.triton import can_fuse
 from ._backends import configure_operators, observe, record_operator_backends
 from .rotary import apply_rotary
 
-
 # ATen uses a different per-head reduction when the fused operator is present.
 HAS_FUSED_RMS_NORM = torch.version.cuda is not None and hasattr(torch.ops.aten, "_fused_rms_norm")
 
 _DTYPES = (torch.float16, torch.bfloat16, torch.float32)
+
+
+def large_norm_batch(x):
+    """Heuristic for layers with a cheap native path. Count independent vectors, not table rows."""
+    return x.numel() >= 32_768 * x.size(-1)
 
 
 @contextmanager
@@ -45,22 +49,51 @@ def _triton_kernels():
     return rmsnorm
 
 
-def try_head_rms_norm(x, weight, eps, *, rope=None):
-    """Fuse optional split-half RoPE and RMSNorm on strided [..., S, D] FP16 heads."""
+def try_unit_rms_(packed, *, keys_only=False):
+    """Normalize private [..., heads, D] or [..., 2, heads, D] projections in place.
+
+    This convention clamps mean squares to FP32 epsilon before the square root.
+    In a packed K/V projection, leave all value heads untouched.
+    """
     if (
-        not can_fuse(x) or x.dtype != torch.float16 or not 1 <= x.ndim <= 5
+        not can_fuse(packed) or packed.dtype != torch.float16
+        or not packed.is_contiguous() or not packed.numel() or packed.ndim < 2
+        or packed.size(-1) not in (8, 16, 32, 64, 128)
+        or (keys_only and (packed.ndim < 3 or packed.size(-3) != 2))
+    ):
+        return False
+    try:
+        from ..kernels.triton.head_normalization import normalize_packed_heads_
+    except ImportError:
+        return False
+    normalize_packed_heads_(packed, keys_only=keys_only)
+    observe("packed_k_norm" if keys_only else "unit_rms", "triton")
+    return True
+
+
+def try_head_rms_norm(
+    x, weight, eps, *, rope=None, sequence_dim=-2, interleaved=False,
+    fp32_rotation=False, output_dtype=None, norm_first=False,
+):
+    """Read strided projected heads directly, including K views of packed K/V."""
+    output_dtype = x.dtype if output_dtype is None else output_dtype
+    if (
+        not can_fuse(x) or x.dtype not in _DTYPES or output_dtype not in _DTYPES
+        or not 1 <= x.ndim <= 5
         or x.size(-1) not in ((16, 32, 64, 128) if HAS_FUSED_RMS_NORM else (16,))
-        or weight is None or weight.device != x.device or weight.shape != (x.size(-1),)
-        or not weight.is_contiguous() or weight.dtype not in _DTYPES
+        or (weight is not None and (
+            weight.device != x.device or weight.shape != (x.size(-1),)
+            or not weight.is_contiguous() or weight.dtype not in _DTYPES
+        ))
         # The strided kernel uses 32-bit offsets.
         or not 0 < x.numel() < 2**31
         or x.untyped_storage().nbytes() // x.element_size() >= 2**31
     ):
         return None
     if rope is not None and (
-        x.ndim < 2 or len(rope) != 2 or any(
-            t.device != x.device or t.dtype not in (x.dtype, torch.float32)
-            or not t.is_contiguous() or t.shape != (x.size(-2), x.size(-1) // 2)
+        sequence_dim not in (-2, -3) or x.ndim < -sequence_dim or len(rope) != 2 or any(
+            t.device != x.device or t.dtype not in (output_dtype if norm_first else x.dtype, torch.float32)
+            or not t.is_contiguous() or t.shape != (x.size(sequence_dim), x.size(-1) // 2)
             for t in rope
         ) or rope[0].dtype != rope[1].dtype
     ):
@@ -70,10 +103,16 @@ def try_head_rms_norm(x, weight, eps, *, rope=None):
         return None
     if eps is None:
         eps = torch.finfo(torch.float32).eps
+    result = kernels.head_norm(
+        x, weight, eps, rope=rope, vectorized=HAS_FUSED_RMS_NORM,
+        sequence_dim=sequence_dim, interleaved=interleaved,
+        fp32_rotation=fp32_rotation, output_dtype=output_dtype, norm_first=norm_first,
+    )
     observe("rmsnorm", "triton")
     if rope is not None:
         observe("rotary", "triton")
-    return kernels.head_norm(x, weight, eps, rope=rope, vectorized=HAS_FUSED_RMS_NORM)
+        observe("rmsnorm_rotary" if norm_first else "rotary_rmsnorm", "triton")
+    return result
 
 
 @lru_cache(maxsize=32)
@@ -84,6 +123,15 @@ def _autocast_output_dtype(device, dtype, weight_dtype, amp_dtype):
     weight = None if weight_dtype is None else probe.to(weight_dtype)
     with torch.autocast("cuda", dtype=amp_dtype):
         return F.rms_norm(probe, (4,), weight, 1e-6).dtype
+
+
+def rmsnorm_output_dtype(x, weight):
+    """Follow the installed PyTorch's CUDA autocast policy for native RMSNorm."""
+    if x.is_cuda and x.dtype != torch.float32 and torch.is_autocast_enabled("cuda"):
+        return _autocast_output_dtype(
+            x.device, x.dtype, None if weight is None else weight.dtype, torch.get_autocast_dtype("cuda")
+        )
+    return x.dtype
 
 
 def _can_use_triton(x, weight, rope):
@@ -143,6 +191,13 @@ def rms_norm(
 ):
     """Normalize the last axis. None as output dtype requests PyTorch's native behavior."""
     if backend in ("auto", "triton"):
+        if output_dtype is not None and x.ndim >= 3 and not x.is_contiguous():
+            # Packed Q/K views can be normalized directly, with or without RoPE.
+            result = try_head_rms_norm(
+                x, weight, eps, rope=rope, sequence_dim=-3, output_dtype=output_dtype,
+            )
+            if result is not None:
+                return result
         if _can_use_triton(x, weight, rope):
             backend = "triton"
         elif backend == "auto":
@@ -159,14 +214,7 @@ def rms_norm(
     elif backend == "triton":
         fn = _triton_kernels().rmsnorm_cast
         if output_dtype is None:
-            output_dtype = x.dtype
-            if x.dtype != torch.float32 and torch.is_autocast_enabled("cuda"):
-                output_dtype = _autocast_output_dtype(
-                    x.device,
-                    x.dtype,
-                    None if weight is None else weight.dtype,
-                    torch.get_autocast_dtype("cuda"),
-                )
+            output_dtype = rmsnorm_output_dtype(x, weight)
         # Context-only Kumo passes have no query rows. A zero-sized launch is invalid.
         if x.numel() == 0:
             return torch.empty_like(x, dtype=output_dtype)
@@ -178,7 +226,51 @@ def rms_norm(
     observe("rmsnorm", backend)
     if rope is not None and backend == "triton":
         observe("rotary", "triton")
+        observe("rotary_rmsnorm", "triton")
     return result
+
+
+def rotary_rms_norm(
+    x, tables, weight=None, eps=None, *, sequence_dim=-3, interleaved=False,
+    fp32_rotation=False, output_dtype=None, backend="torch", rotary_backend=None, norm_first=False,
+):
+    """Apply RoPE and per-head RMSNorm in the order specified by the checkpoint.
+
+    Use axis -3 for [..., tokens, heads, width] and -2 for [..., heads, tokens, width].
+    By default the rotated head and output have the projection dtype. Set
+    fp32_rotation=True to keep the intermediate in FP32. With norm_first=True
+    the norm writes output_dtype before rotation. Tables have half head width.
+    """
+    if sequence_dim not in (-3, -2) or x.ndim < -sequence_dim:
+        raise ValueError("Expected a token axis at -3 or -2")
+    if norm_first and fp32_rotation:
+        raise ValueError("For norm_first use output_dtype=torch.float32 to rotate in FP32")
+    if rotary_backend is None:
+        rotary_backend = backend if backend in ("auto", "triton") else "torch"
+    output_dtype = x.dtype if output_dtype is None else output_dtype
+    if backend in ("auto", "triton") and rotary_backend in ("auto", "triton"):
+        if (
+            not norm_first and backend == rotary_backend and sequence_dim == -3
+            and not interleaved and not fp32_rotation and all(t.dtype == x.dtype for t in tables)
+        ):
+            # Token-major models can use the standard RMSNorm dispatch.
+            return rms_norm(x, weight, eps, backend=backend, output_dtype=output_dtype, rope=tables)
+        result = try_head_rms_norm(
+            x, weight, eps, rope=tables, sequence_dim=sequence_dim, interleaved=interleaved,
+            fp32_rotation=fp32_rotation, output_dtype=output_dtype, norm_first=norm_first,
+        )
+        if result is not None:
+            return result
+    if norm_first:
+        normalized = rms_norm(x, weight, eps, backend=backend, output_dtype=output_dtype)
+        return apply_rotary(
+            normalized, tables, interleaved=interleaved, sequence_dim=sequence_dim, backend=rotary_backend,
+        )
+    rotated = apply_rotary(
+        x.float() if fp32_rotation else x, tables,
+        interleaved=interleaved, sequence_dim=sequence_dim, backend=rotary_backend,
+    )
+    return rms_norm(rotated, weight, eps, backend=backend, output_dtype=output_dtype)
 
 
 class RMSNorm(nn.RMSNorm):

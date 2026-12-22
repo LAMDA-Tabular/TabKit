@@ -5,7 +5,7 @@ from contextvars import ContextVar
 from functools import wraps
 
 import torch
-
+from torch.nn.modules import module as torch_module
 
 FUSION_BACKENDS = ("torch", "auto", "triton")
 FUSION_OPTIONS = {
@@ -25,6 +25,23 @@ _fused_enabled = ContextVar("model_fused_kernels", default=False)
 
 def fused_kernels_enabled():
     return not torch.compiler.is_compiling() and _fused_enabled.get()
+
+
+def has_forward_hooks(module):
+    """A fused call must not skip an observed module's pre- or post-forward hooks."""
+    return bool(
+        module._forward_hooks or module._forward_pre_hooks
+        or torch_module._global_forward_hooks or torch_module._global_forward_pre_hooks
+    )
+
+
+def aligned_residual(x, update):
+    """Fused normalization reads both tensors with the same flat offsets."""
+    return (
+        x.is_cuda and x.device == update.device and x.shape == update.shape
+        and x.ndim > 0 and x.numel() > 0 and x.is_contiguous() and update.is_contiguous()
+        and update.dtype in (torch.float32, torch.float16, torch.bfloat16)
+    )
 
 
 @contextmanager
@@ -90,4 +107,6 @@ def record_operator_backends():
 
 def observe(operator, backend):
     if not torch.compiler.is_compiling() and (observed := _observed.get()) is not None:
+        if operator not in observed:
+            observed[operator] = set()
         observed[operator].add(backend)

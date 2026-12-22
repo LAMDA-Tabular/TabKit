@@ -15,19 +15,21 @@ import torch
 from torch import nn
 
 from ..._projection import project_once
+from ...batching import batch_capacity, chunk_memory_limit, transformer_workspace_per_token
 from ...compilation import compile_region
 from ...fit_offload import FitBuffer, offloading_fit
 from ...modeling_outputs import record_query_layer
+from ...nn._backends import has_forward_hooks
 from ...nn.attention import (
+    calibrated_queries,
     configured_group_backend,
     group_setting,
-    calibrated_queries,
 )
-from ...nn.kv_cache import context_projections, map_projection, prepare_context_kv
 from ...nn.fourier import FourierCellEmbedding
+from ...nn.kv_cache import context_projections, map_projection, prepare_context_kv
+from ...nn.residual import try_add_autocast_rms_norm
 from ...nn.rmsnorm import AutocastRMSNorm
 from .attention import Attention, QueryScaling, Rotary
-from ...batching import batch_capacity, chunk_memory_limit, transformer_workspace_per_token
 
 
 def _block_batch_limit(inputs, length):
@@ -111,12 +113,12 @@ class Block(nn.Module):
         return self.attn.key_value(self.key_value_norm(rows))
 
     def query_projection(self, rows, length):
-        return self.attn.sdpa.scale_query(
-            self.attn.query(self.query_norm(rows)), length
-        )
+        return self.attn.scaled_query(self.query_norm(rows), length)
 
     @compile_region
-    def feed_forward(self, rows):
+    def feed_forward(self, rows, *, normalized=False):
+        if normalized:
+            return self.mlp[3](self.mlp[2](self.mlp[1](rows)))
         return self.mlp(rows)
 
     def forward(
@@ -127,6 +129,14 @@ class Block(nn.Module):
         if projected_query is None:
             projected_query = self.query_projection(rows, kv[0].shape[-3])
         update = self.attn(projected_query, kv, query_scale=query_scale)
+        if (
+            rows.is_cuda and (out is None or out is rows) and type(self.mlp) is nn.Sequential
+            and len(self.mlp) == 4 and not has_forward_hooks(self.mlp)
+        ):
+            fused = try_add_autocast_rms_norm(rows, update, self.mlp[0], inplace=out is rows)
+            if fused is not None:
+                rows, normalized = fused
+                return torch.add(rows, self.feed_forward(normalized, normalized=True), out=out)
         rows = torch.add(rows, update, out=out)
         return torch.add(rows, self.feed_forward(rows), out=out)
 

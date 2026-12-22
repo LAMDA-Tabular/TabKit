@@ -5,6 +5,15 @@ import triton.language as tl
 
 
 @triton.jit
+def add_residual(value, update, residual, offset, valid):
+    """Round the sum to its stored dtype before feeding the normalization."""
+    branch = tl.load(update + offset, valid, 0.).to(tl.float32)
+    summed = (value + branch).to(residual.dtype.element_ty)
+    tl.store(residual + offset, summed, valid)
+    return summed.to(tl.float32)
+
+
+@triton.jit
 def four_values(x, R: tl.constexpr, D: tl.constexpr):
     even, odd = tl.split(tl.reshape(x, (R, D // 2, 2)))
     a, c = tl.split(tl.reshape(even, (R, D // 4, 2)))

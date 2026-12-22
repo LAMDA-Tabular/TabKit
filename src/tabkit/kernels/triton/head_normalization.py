@@ -1,4 +1,5 @@
-"""Unit-RMS normalization of packed FP16 attention heads."""
+# Adapted from nums-ai/causilo (df37b36), Apache-2.0. See models/causilo_1_5/NOTICE.
+"""Unit-RMS normalization of packed FP16 attention heads, optionally skipping V."""
 
 from __future__ import annotations
 
@@ -6,7 +7,7 @@ import torch
 import triton
 import triton.language as tl
 
-from .....kernels.triton._reductions import four_values
+from ._reductions import four_values
 
 
 @triton.jit
@@ -37,11 +38,16 @@ def _mean_squares(values, HEADS: tl.constexpr, WIDTH: tl.constexpr):
 @triton.jit(do_not_specialize=["head_count"])
 def _normalize(
     PACKED, head_count, WIDTH: tl.constexpr, BLOCK_HEADS: tl.constexpr, EPS: tl.constexpr,
+    KV_HEADS: tl.constexpr,
 ):
     # The flattened head grid can exceed two billion elements.
     heads = tl.program_id(0).to(tl.int64) * BLOCK_HEADS + tl.arange(0, BLOCK_HEADS)
     columns = tl.arange(0, WIDTH)
-    offsets = heads[:, None] * WIDTH + columns[None, :]
+    # In [..., rows, 2, heads, width] each K group is followed by a V group.
+    source = heads
+    if KV_HEADS:
+        source = heads + (heads // KV_HEADS) * KV_HEADS
+    offsets = source[:, None] * WIDTH + columns[None, :]
     active = heads[:, None] < head_count
     values = tl.load(PACKED + offsets, active, other=0).to(tl.float32)
     squares = _mean_squares(values, BLOCK_HEADS, WIDTH)
@@ -49,16 +55,13 @@ def _normalize(
     tl.store(PACKED + offsets, tl.div_rn(values, rms[:, None]), active)
 
 
-@torch.library.custom_op("tabkit_causilo15::normalize_packed_heads_", mutates_args={"packed"})
-def normalize_packed_heads_(packed: torch.Tensor) -> None:
-    """Normalize a fresh Q or K projection in its own storage."""
+def normalize_packed_heads_(packed: torch.Tensor, *, keys_only=False) -> None:
+    """Normalize a fresh contiguous projection in place, with a clamped RMS denominator."""
     width = packed.shape[-1]
-    head_count = packed.numel() // width
-    _normalize[(triton.cdiv(head_count, 32),)](
-        packed, head_count, width, 32, torch.finfo(torch.float32).eps, enable_fp_fusion=False,
-    )
-
-
-@normalize_packed_heads_.register_fake
-def _normalize_inplace_fake(packed):
-    return None
+    heads = packed.shape[-2] if keys_only else 0
+    count = packed.numel() // (2 * width if keys_only else width)
+    with torch.cuda.device(packed.device):
+        _normalize[(triton.cdiv(count, 32),)](
+            packed, count, width, 32, torch.finfo(torch.float32).eps, heads, enable_fp_fusion=False,
+        )
+    torch.autograd.graph.increment_version(packed)

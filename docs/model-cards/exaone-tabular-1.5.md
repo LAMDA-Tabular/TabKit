@@ -36,6 +36,8 @@ print(model.predict_proba(X_test.head()).shape)  # (5, 3)
 - Refit stores column summaries and normalized layer inputs. If the full cache exceeds the memory budget, refit stores the input to the context transformer. Prediction then reconstructs the support one layer at a time.
 - With `cpu_members` and [member-first execution](../runtime.md#reusing-a-member-group), TabKit stages large stacks of support representations one layer ahead. The threshold is an estimated 64 MiB per group. Each layer shares its K/V across the query batches in one window. Small stacks travel with the group.
 - Inference reuses two workspaces for the column and row encoders. Differentiable forwards keep separate activations for backward.
+- With CUDA FP16 autocast, `fused_backend="auto"` can compute imputation, empirical ranks, periodic features, projection and label injection in one cell kernel. Projection order and FP16 rounding can slightly change predictions. Set `fused_backend="torch"` to use the reference cell encoder. Residual RMSNorm and rotary embeddings have separate backend settings.
+- With both `rmsnorm_backend="auto"` and `rotary_backend="auto"`, row attention can fuse RoPE, per-head RMSNorm and gated query scaling. Rotation, normalization and the final gain use FP32. The two gate projections use the autocast dtype and can introduce small rounding differences. Keys are stored in the attention dtype.
 - TabKit uses released weights without additional pretraining. The upstream repository links a technical report for version 1.0. Training data overlap with evaluation suites has not been independently verified for 1.5.
 
 ## Evaluation

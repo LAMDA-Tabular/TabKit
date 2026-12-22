@@ -1,4 +1,5 @@
 Adapted from nums-ai/causilo v1.5 at commit 8b290ca (Apache License 2.0).
 Source: https://github.com/nums-ai/causilo
 Changes: native model registration, weight loading, fitted-table prediction and grouped host cache staging in TabKit.
+Packed K/V normalization adapts nums-ai/causilo df37b36 for the shared Triton backend.
 Checkpoints are downloaded separately and are subject to the terms in their respective model repositories.

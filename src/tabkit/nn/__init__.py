@@ -2,7 +2,8 @@ from ._backends import configure_operators
 from .layernorm import LayerNorm, layer_norm
 from .multihead import TabMultiheadAttention
 from .readout import GatedRowReadout, MLPReadout
-from .rmsnorm import RMSNorm, folded_rms_norm, rms_norm
+from .residual import add_layer_norm, add_rms_norm, add_rms_norm_layer
+from .rmsnorm import RMSNorm, folded_rms_norm, rms_norm, rotary_rms_norm
 from .rotary import RotaryEmbedding, apply_rotary, rotary_tables
 from .ssmax import create_ssmax_layer
 from .swiglu import packed_swiglu, silu_mul
@@ -18,6 +19,9 @@ __all__ = [
     "RMSNorm",
     "RotaryEmbedding",
     "TabMultiheadAttention",
+    "add_layer_norm",
+    "add_rms_norm",
+    "add_rms_norm_layer",
     "apply_rotary",
     "configure_operators",
     "create_ssmax_layer",
@@ -25,6 +29,7 @@ __all__ = [
     "layer_norm",
     "packed_swiglu",
     "rms_norm",
+    "rotary_rms_norm",
     "rotary_tables",
     "silu_mul",
 ]

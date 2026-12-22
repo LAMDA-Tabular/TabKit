@@ -4,6 +4,7 @@ import torch
 from torch import Tensor
 from torch.nn import functional as F
 
+from .....nn.rmsnorm import try_unit_rms_
 from ...kernels import triton_enabled
 
 # Bound unrolled code size and per-program register use. Larger CLS sets keep
@@ -70,22 +71,8 @@ def _can_use_cls_readout_kernel(
 def unit_rms(tensor: Tensor) -> Tensor:
     """Normalize fresh Q/K heads in float32, reusing contiguous FP16 projections on CUDA."""
     dtype = tensor.dtype
-    if (
-        triton_enabled()
-        and tensor.is_cuda
-        and torch.version.hip is None
-        and not torch.is_grad_enabled()
-        and dtype == torch.float16
-        and tensor.ndim >= 3
-        and tensor.shape[-1] in (8, 16, 32, 64, 128)
-        and tensor.numel()
-    ):
-        packed = tensor.transpose(-3, -2)
-        if packed.is_contiguous():
-            from ...kernels.triton.head_normalization import normalize_packed_heads_
-
-            normalize_packed_heads_(packed)
-            return tensor
+    if triton_enabled() and tensor.ndim >= 3 and try_unit_rms_(tensor.transpose(-3, -2)):
+        return tensor
     tensor_float = tensor.float()
     rms = tensor_float.square().mean(dim=-1, keepdim=True).clamp_min(torch.finfo(torch.float32).eps).sqrt()
     return (tensor_float / rms).to(dtype=dtype)

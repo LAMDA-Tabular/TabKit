@@ -8,13 +8,15 @@ import triton
 import triton.language as tl
 from torch import Tensor
 
-from ._reductions import four_values, inverse_rms, lane_squares, peer, split_channels
+from ._reductions import add_residual, four_values, inverse_rms, lane_squares, peer, split_channels
 from .rotary import rotate_half, rotate_pair
 
 
 @triton.jit
-def _load_channel(x, cos, sin, offsets, col, mask, position, channels: tl.constexpr):
+def _load_channel(x, cos, sin, update, offsets, col, mask, position, channels: tl.constexpr):
     value = tl.load(x + offsets + col, mask, 0).to(tl.float32)
+    if update is not None:
+        value += tl.load(update + offsets + col, mask, 0.).to(tl.float32)
     if cos is not None:
         other = tl.load(x + offsets + (col ^ (channels // 2)), mask, 0).to(tl.float32)
         value = rotate_pair(value, other, cos, sin, position, col, channels,
@@ -29,6 +31,8 @@ def _rmsnorm_cast_kernel(
     cos_ptr,
     sin_ptr,
     out_ptr,
+    update_ptr,
+    residual_ptr,
     rows,
     seq_len,
     num_heads,
@@ -45,16 +49,21 @@ def _rmsnorm_cast_kernel(
         # Keep one four-channel group per lane, matching the reduction order
         # of the strided reference. Reassemble the loaded channels for output.
         group = tl.arange(0, channels // 4)[None, :] * 4
-        a = _load_channel(x_ptr, cos_ptr, sin_ptr, offsets, group, mask, position, channels)
-        b = _load_channel(x_ptr, cos_ptr, sin_ptr, offsets, group + 1, mask, position, channels)
-        c2 = _load_channel(x_ptr, cos_ptr, sin_ptr, offsets, group + 2, mask, position, channels)
-        d = _load_channel(x_ptr, cos_ptr, sin_ptr, offsets, group + 3, mask, position, channels)
+        a = _load_channel(x_ptr, cos_ptr, sin_ptr, update_ptr, offsets, group, mask, position, channels)
+        b = _load_channel(x_ptr, cos_ptr, sin_ptr, update_ptr, offsets, group + 1, mask, position, channels)
+        c2 = _load_channel(x_ptr, cos_ptr, sin_ptr, update_ptr, offsets, group + 2, mask, position, channels)
+        d = _load_channel(x_ptr, cos_ptr, sin_ptr, update_ptr, offsets, group + 3, mask, position, channels)
         value = tl.reshape(tl.join(tl.join(a, c2), tl.join(b, d)), (block_rows, channels))
     else:
         value = tl.load(x_ptr + offsets + c, mask=mask, other=0).to(tl.float32)
+        if update_ptr is not None:
+            value = add_residual(value, update_ptr, residual_ptr, offsets + c, mask)
         if cos_ptr is not None:
             value = rotate_half(value, cos_ptr, sin_ptr, position, block_rows, channels,
                                 x_ptr.dtype.element_ty, True)
+    if update_ptr is not None and channels >= 128:
+        value = value.to(residual_ptr.dtype.element_ty).to(tl.float32)
+        tl.store(residual_ptr + offsets + c, value, mask)
     if channels == 1024:
         left, right = split_channels(value, block_rows, channels)
         total = lane_squares(left, block_rows, channels // 2)
@@ -80,6 +89,8 @@ def rmsnorm_cast(
     *,
     output_dtype: torch.dtype,
     rope: tuple[Tensor, Tensor] | None,
+    update=None,
+    residual=None,
 ) -> Tensor:
     x = x.contiguous()
     if weight is not None:
@@ -97,6 +108,8 @@ def rmsnorm_cast(
             cos,
             sin,
             out,
+            update,
+            residual,
             rows,
             x.size(-3) if rope is not None else 1,
             x.size(-2) if rope is not None else 1,
@@ -128,7 +141,8 @@ def _head_scale(value, eps: tl.constexpr, width: tl.constexpr, vectorized: tl.co
 @triton.jit
 def _head_norm(x, weight, cos, sin, out, rows, width: tl.constexpr, n1, n2, n3,
                s0, s1, s2, s3, s4: tl.constexpr, o0, o1, o2, o3, o4: tl.constexpr,
-               eps: tl.constexpr, vectorized: tl.constexpr, round_products: tl.constexpr):
+               eps: tl.constexpr, vectorized: tl.constexpr, sequence_dim: tl.constexpr,
+               interleaved: tl.constexpr, fp32_rotation: tl.constexpr, norm_first: tl.constexpr):
     # Up to five dimensions. Read transposed heads directly, no contiguous copy.
     row = tl.program_id(0) * 16 + tl.arange(0, 16)
     i3 = row % n3
@@ -139,18 +153,33 @@ def _head_norm(x, weight, cos, sin, out, rows, width: tl.constexpr, n1, n2, n3,
     valid = row[:, None] < rows
     src = (i0 * s0 + i1 * s1 + i2 * s2 + i3 * s3)[:, None] + col * s4
     value = tl.load(x + src, valid, 0.).to(tl.float32)
-    if cos is not None:
-        value = rotate_half(value, cos, sin, i3, 16, width, x.dtype.element_ty, round_products)
+    if cos is not None and not norm_first:
+        pos = i2 if sequence_dim == -3 else i3
+        # EXAONE rotates in FP32. Other families round the rotated head back
+        # to the projection dtype before normalizing it in FP32.
+        dtype: tl.constexpr = tl.float32 if fp32_rotation else x.dtype.element_ty
+        value = rotate_half(value, cos, sin, pos, 16, width, dtype,
+                            cos.dtype.element_ty == dtype, interleaved)
     inv = _head_scale(value, eps, width, vectorized)
-    gain = tl.load(weight + col).to(tl.float32)
+    value *= inv[:, None]
+    if weight is not None:
+        value *= tl.load(weight + col).to(tl.float32)
+    if cos is not None and norm_first:
+        pos = i2 if sequence_dim == -3 else i3
+        # Keep the gain on the original channels and round at the norm boundary.
+        norm_dtype: tl.constexpr = out.dtype.element_ty
+        value = value.to(norm_dtype).to(tl.float32)
+        value = rotate_half(value, cos, sin, pos, 16, width, norm_dtype,
+                            cos.dtype.element_ty == norm_dtype, interleaved)
     dst = (i0 * o0 + i1 * o1 + i2 * o2 + i3 * o3)[:, None] + col * o4
-    tl.store(out + dst, value * inv[:, None] * gain, valid)
+    tl.store(out + dst, value, valid)
 
 
-def head_norm(x, weight, eps, *, rope, vectorized):
+def head_norm(x, weight, eps, *, rope, vectorized, sequence_dim, interleaved, fp32_rotation,
+              output_dtype, norm_first):
     cos, sin = (None, None) if rope is None else rope
     layout = torch.contiguous_format if vectorized or rope is not None else torch.preserve_format
-    out = torch.empty_like(x, memory_format=layout)
+    out = torch.empty_like(x, memory_format=layout, dtype=output_dtype)
     shape = (1,) * (5 - x.ndim) + x.shape
     pad = (0,) * (5 - x.ndim)
     rows = x.numel() // x.size(-1)
@@ -158,7 +187,7 @@ def head_norm(x, weight, eps, *, rope, vectorized):
         _head_norm[(triton.cdiv(rows, 16),)](
             x, weight, cos, sin, out, rows, x.size(-1), *shape[1:4],
             *pad, *x.stride(), *pad, *out.stride(), eps, vectorized,
-            cos is None or not vectorized or cos.dtype == x.dtype,
+            sequence_dim, interleaved, fp32_rotation, norm_first,
             enable_fp_fusion=False, num_warps=4,
         )
     return out

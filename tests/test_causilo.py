@@ -5,10 +5,37 @@ import pickle
 import numpy as np
 import pandas as pd
 import pytest
+import torch
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@torch.inference_mode()
+def test_packed_key_normalization_keeps_values_and_replay_layout():
+    pytest.importorskip("triton")
+    if torch.version.cuda is None or torch.cuda.get_device_capability() < (8, 0):
+        pytest.skip("requires NVIDIA compute capability 8.0+")
+    from tabkit import record_inference
+    from tabkit.models.causilo_1_5.nn.layers.attention import Attention
+    from tabkit.nn._backends import fused_kernels
+
+    with torch.autocast("cuda"), record_inference() as trace:
+        for width in (8, 16, 32, 64, 128):
+            layer = Attention(4 * width, 4, scale_query=False).cuda().eval()
+            rows = torch.randn(2, 19, 4 * width, device="cuda")
+            query = rows[:, :3]
+            ref_q, ref = layer.project(query, rows)
+            with fused_kernels("auto"):
+                q, pair = layer.project(query, rows)
+                replay = layer.prepare_context(rows, contiguous=True)
+            torch.testing.assert_close(q, ref_q)
+            for result in (pair, replay):
+                assert result.key.untyped_storage().data_ptr() == result.value.untyped_storage().data_ptr()
+                torch.testing.assert_close(result.key, ref.key)
+                assert torch.equal(result.value, ref.value)
+    assert trace.operator_backends["packed_k_norm"] == {"triton"}
 
 
 def test_recompute_retries_only_the_failed_tile(monkeypatch):
-    import torch
     from tabkit.models.causilo_1_5.execution.recompute import RecomputeRunner
 
     runner = RecomputeRunner(torch.nn.Linear(1, 1))
@@ -28,7 +55,6 @@ def test_recompute_retries_only_the_failed_tile(monkeypatch):
 
 
 def test_bf16_output_projections_rebuild_when_unpickled():
-    import torch
     from tabkit.models.causilo_1_5.nn.layers.feedforward import FeedForward
 
     layer = FeedForward(32, 2).eval()
@@ -73,7 +99,6 @@ def tables(task):
 @pytest.mark.parametrize("version", ["1.0", "1.5"])
 def test_native_checkpoint_roundtrip_and_cached_context(version, tmp_path, monkeypatch):
     """Exercise raw forward, a grouped cache and persisted configuration without downloads."""
-    import torch
     from tabkit import AutoConfig, AutoModelForTabClassification as Auto
 
     name = "Causilo" if version == "1.0" else "Causilo-1.5"
@@ -176,8 +201,6 @@ def test_native_checkpoint_roundtrip_and_cached_context(version, tmp_path, monke
 
 def _check_tiled_support_calibration(network, version, monkeypatch):
     """Q scales use the full context length and a per-head maximum across all tiles."""
-    import torch
-
     block = network.prediction.layers[0]
     support = torch.randn(1, 13, block.attention.width)
     expected = block.prepare(support).query_scale

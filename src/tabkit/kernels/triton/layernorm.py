@@ -3,7 +3,7 @@ import torch
 import triton
 import triton.language as tl
 
-from ._reductions import four_values, peer, split_channels
+from ._reductions import add_residual, four_values, peer, split_channels
 
 
 @triton.jit
@@ -25,13 +25,15 @@ def _merge(mean, variance, offset: tl.constexpr, count: tl.constexpr,
 
 
 @triton.jit
-def _layer_norm(x, w, bias, out, rows, D: tl.constexpr, eps: tl.constexpr,
+def _layer_norm(x, w, bias, out, update, residual, rows, D: tl.constexpr, eps: tl.constexpr,
                 R: tl.constexpr, HAS_BIAS: tl.constexpr):
     row = tl.program_id(0) * R + tl.arange(0, R)
     col = tl.arange(0, D)
     valid = row[:, None] < rows
     offset = row.to(tl.int64)[:, None] * D + col[None, :]
     value = tl.load(x + offset, valid, 0.).to(tl.float32)
+    if update is not None:
+        value = add_residual(value, update, residual, offset, valid)
     # ATen's 128 lanes each process two groups of four for width 1024.
     lanes: tl.constexpr = 128 if D == 1024 else D // 4
     if D == 1024:
@@ -84,7 +86,7 @@ def _layer_norm_kernel(x, w, b, out, rows, D: tl.constexpr, eps: tl.constexpr,
     tl.store(out + offset, value, mask=valid)
 
 
-def layer_norm(x, weight, bias, eps, *, half_output=False):
+def layer_norm(x, weight, bias, eps, *, half_output=False, update=None, residual=None):
     dim = x.size(-1)
     rows = x.numel() // dim
     out = torch.empty_like(x, dtype=x.dtype if half_output else torch.float32)
@@ -95,7 +97,7 @@ def layer_norm(x, weight, bias, eps, *, half_output=False):
             )
         else:
             _layer_norm[(triton.cdiv(rows, 4),)](
-                x, weight, bias, out, rows, dim, eps, 4, bias is not None,
+                x, weight, bias, out, update, residual, rows, dim, eps, 4, bias is not None,
                 enable_fp_fusion=False, num_warps=4,
             )
     return out

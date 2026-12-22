@@ -13,6 +13,20 @@ import tabkit as tk
 from tiny_models import small_tabpfn3_architecture
 
 
+def test_tabpfn35_rmsnorm_keeps_half_output_without_overflow():
+    from tabkit.models.tabpfn_v3_5.layers import _DtypeMatchingRMSNorm
+
+    assert tk.resolve_inference_profile("TabPFN-3.5")["rmsnorm_backend"] == "torch"
+    assert tk.resolve_inference_profile("TabPFN-3.5-Fast", benchmark=True)["rmsnorm_backend"] == "auto"
+    layer = _DtypeMatchingRMSNorm(16)
+    layer.rmsnorm_backend = "auto"
+    x = torch.linspace(-2048, 2048, 48).view(3, 16).half().requires_grad_()
+    actual = layer(x)
+    torch.testing.assert_close(actual, torch.nn.functional.rms_norm(x.float(), (16,)).half())
+    actual[:, 0].sum().backward()
+    assert torch.isfinite(x.grad).all() and x.grad.abs().sum() > 0
+
+
 @pytest.fixture
 def table():
     rng = np.random.default_rng(31415)

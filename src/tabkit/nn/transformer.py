@@ -22,10 +22,13 @@ class PackedAttention(nn.Module):
         self.query_transform = nn.Identity()
         self.key_transform = nn.Identity()
 
-    def query(self, rows):
+    def project_query(self, rows):
         width = rows.size(-1)
         q = F.linear(rows, self.qkv_lin.weight[:width], self.qkv_lin.bias[:width])
-        return self.query_transform(q.unflatten(-1, (self.heads, -1)))
+        return q.unflatten(-1, (self.heads, -1))
+
+    def query(self, rows):
+        return self.query_transform(self.project_query(rows))
 
     def key_value(self, rows):
         width = rows.size(-1)

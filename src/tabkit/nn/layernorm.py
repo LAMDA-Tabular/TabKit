@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..kernels.triton import can_fuse
-from ._backends import observe
+from ._backends import aligned_residual, observe
 
 
 @cache
@@ -19,9 +19,11 @@ def _kernel():
     return layer_norm
 
 
-def try_layer_norm(x, weight, bias, eps, *, half_output=False):
+def try_layer_norm(x, weight, bias, eps, *, half_output=False, update=None):
     """Return a fused result or None. Explicit half output is for FP16 residual paths."""
     if not can_fuse(x) or weight is None or not x.ndim or not x.numel():
+        return None
+    if update is not None and (half_output or not aligned_residual(x, update)):
         return None
     dim = x.size(-1)
     if half_output:
@@ -48,6 +50,11 @@ def try_layer_norm(x, weight, bias, eps, *, half_output=False):
     if x.dtype == torch.float32 and x.storage_offset() % 4:
         return None
     observe("layernorm", "triton")
+    if update is not None:
+        residual = torch.empty_like(x, dtype=torch.promote_types(x.dtype, update.dtype))
+        normalized = kernel(x, weight, bias, float(eps), update=update, residual=residual)
+        observe("add_layernorm", "triton")
+        return residual, normalized
     return kernel(x, weight, bias, float(eps), half_output=half_output)
 
 

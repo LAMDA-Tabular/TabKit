@@ -9,9 +9,10 @@ import torch
 from torch import nn
 
 from ....nn.attention import batched_sdpa as sdpa
-from ....nn.rmsnorm import RMSNorm
 from ....nn.kv_cache import KVCacheEntry
-from ..._lightpfn_shared.layers import SoftmaxScaling
+from ....nn.residual import add_rms_norm_layer
+from ....nn.rmsnorm import RMSNorm
+from ..._lightpfn_shared.layers import SoftmaxScaling, fuse_enabled
 from ..._lightpfn_shared.mlp import MLP as MLP
 
 
@@ -98,8 +99,12 @@ class Block(nn.Module):
         return self.attn.keys_values(self.norm_kv(kv_input))
 
     def forward(self, x, k, v, mask=None, q_rope=None, kv_heads=None, scale_cache=None):
-        x = x + self.attn.attend(self.norm_q(x), k, v, mask, q_rope, kv_heads, scale_cache)
-        return x + self.mlp(self.norm_ff(x))
+        update = self.attn.attend(self.norm_q(x), k, v, mask, q_rope, kv_heads, scale_cache)
+        return self._finish(x, update)
+
+    def _finish(self, x, update):
+        x, normalized = add_rms_norm_layer(x, update, self.norm_ff, enabled=fuse_enabled("rms"))
+        return x + self.mlp(normalized)
 
     def forward_split(self, x, split, k, v, kv_heads):
         """Inference: forward(x[:, :split], k, v) and forward(x[:, split:], k, v, kv_heads=kv_heads) in one
@@ -116,5 +121,4 @@ class Block(nn.Module):
             a.attend_projected(q[:, :, split:], k, v, kv_heads=kv_heads, scale_cache=scale),
         ], 2)
         B, H, L, D = o.shape
-        x = x + a.out(o.transpose(1, 2).reshape(B, L, H * D))
-        return x + self.mlp(self.norm_ff(x))
+        return self._finish(x, a.out(o.transpose(1, 2).reshape(B, L, H * D)))

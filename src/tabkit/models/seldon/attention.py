@@ -15,14 +15,16 @@ from typing import Literal
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
-
 from torch.backends.cuda import SDPAParams, can_use_flash_attention, flash_sdp_enabled
 
-from ...modeling_outputs import record_attention_heads
 from ...compilation import compile_region
+from ...modeling_outputs import record_attention_heads
 from ...nn.attention import CUDA_GRID_LIMIT, DEFAULT_FP8_MIN_CONTEXT, attend_context_heads, batched_sdpa
 from ...nn.kv_cache import QuantizedProjection
-from . import kernels
+from ...nn.query import scale_query, try_scaled_query
+from ...nn.residual import try_add_autocast_rms_norm
+from ...nn.rmsnorm import AutocastRMSNorm, autocast_rms_norm
+from ...nn.rotary import rotary_tables
 from .architecture import BlockConfig
 
 ROPE_THETA = 100_000
@@ -36,7 +38,7 @@ Scaling = Literal["none", "log", "gated"]
 def make_norm(d_model: int, use_rmsnorm: bool, bias_free_ln: bool) -> nn.Module:
     """RMSNorm, else a LayerNorm without bias under ``bias_free_ln``."""
     if use_rmsnorm:
-        return kernels.RMSNorm(d_model)
+        return AutocastRMSNorm(d_model)
     return nn.LayerNorm(d_model, bias=not bias_free_ln)
 
 
@@ -126,11 +128,9 @@ class MultiheadAttention(nn.MultiheadAttention):
             self.in_proj_weight,
             self.in_proj_bias,
         )
-        q = self._heads(q, norm=True)
-        if shared is not None:
-            q = q.expand(*query.shape[:-2], *q.shape)
-        k, v = self._heads(k, norm=True), self._heads(v, norm=False)
-        q = self._scale_q(q, key.shape[-2])
+        batch_shape = query.shape[:-2] if shared is not None else ()
+        q = self._normalized_heads(q, num_keys=key.shape[-2], batch_shape=batch_shape)
+        k, v = self._key_value_heads(k, v)
         return self._project_out(self._core(q, k, v))
 
     def key_value(
@@ -151,7 +151,7 @@ class MultiheadAttention(nn.MultiheadAttention):
             .squeeze(-2)
             .contiguous()
         )
-        k, v = self._heads(kv[0], norm=True), self._heads(kv[1], norm=False)
+        k, v = self._key_value_heads(kv[0], kv[1])
         if kv_heads is not None:
             k, v = k[..., :kv_heads, :, :], v[..., :kv_heads, :, :]
         if torch.is_autocast_enabled(k.device.type):
@@ -165,8 +165,7 @@ class MultiheadAttention(nn.MultiheadAttention):
         k, v = key_value
         E = self.embed_dim
         bias = None if self.in_proj_bias is None else self.in_proj_bias[:E]
-        q = self._heads(F.linear(query, self.in_proj_weight[:E], bias), norm=True)
-        q = self._scale_q(q, k.shape[-2])
+        q = self._normalized_heads(F.linear(query, self.in_proj_weight[:E], bias), num_keys=k.shape[-2])
         if torch.is_autocast_enabled(q.device.type):
             q = q.to(torch.get_autocast_dtype(q.device.type))
         backend = self.backend
@@ -184,24 +183,32 @@ class MultiheadAttention(nn.MultiheadAttention):
         )
         return self._project_out(out)
 
-    def _heads(self, x: Tensor, norm: bool) -> Tensor:
-        """``(..., len, embed_dim)`` -> ``(..., num_heads, len, head_dim)``; a query or key RoPE-rotated (row blocks) then RMS-normed per head."""
-        x = x.view(*x.shape[:-1], self.num_heads, self.head_dim)
-        if norm:
-            x = kernels.head_norm(
-                x, HEAD_NORM_EPS, self.inv_freq, backend=self.rmsnorm_backend
-            )
-        return x.transpose(-3, -2)
+    def _key_value_heads(self, k: Tensor, v: Tensor) -> tuple[Tensor, Tensor]:
+        v = v.unflatten(-1, (self.num_heads, self.head_dim))
+        return self._normalized_heads(k), v.transpose(-3, -2)
 
-    def _scale_q(self, q: Tensor, n: int) -> Tensor:
-        """``q`` scaled for ``n`` attended keys."""
-        if self.scaling == "none":
-            return q
-        log_n = q.new_full((), n, dtype=torch.float32).clamp(min=1.0).log().to(q.dtype)
-        scaled = q * log_n * self.head_scale.to(q.dtype).view(-1, 1, 1)
-        if self.scaling == "gated":
-            scaled = scaled * (1 + self.gate(q).tanh())
-        return scaled
+    def _normalized_heads(self, projection: Tensor, *, num_keys=None, batch_shape=()) -> Tensor:
+        """Rotate and normalize Q/K. Only queries receive the log-length gain."""
+        x = projection.unflatten(-1, (self.num_heads, self.head_dim))
+        tables = None
+        if self.inv_freq is not None:
+            tables = rotary_tables(x, self.inv_freq, position_dtype=torch.float32)
+        scaled = num_keys is not None and self.scaling != "none"
+        gate = self.gate if scaled and self.scaling == "gated" else None
+        fused = None
+        if scaled:
+            fused = try_scaled_query(
+                x, self.head_scale, num_keys, backend=self.rmsnorm_backend, rope=tables, gate=gate,
+            )
+        heads = fused if fused is not None else autocast_rms_norm(
+            x, None, HEAD_NORM_EPS, backend=self.rmsnorm_backend, rope=tables,
+        )
+        heads = heads.transpose(-3, -2)
+        if batch_shape:
+            heads = heads.expand(*batch_shape, *heads.shape)
+        if scaled and fused is None:
+            return scale_query(heads, num_keys, self.head_scale, gate, heads_first=True)
+        return heads
 
     def _core(self, q: Tensor, k: Tensor, v: Tensor) -> Tensor:
         """SDPA over the flattened batch dims, in slices FlashAttention takes: ``(..., nh, tgt_len, hs)``."""
@@ -300,8 +307,13 @@ class MultiheadAttentionBlock(nn.Module):
     @compile_region
     def _finish(self, q: Tensor, attn: Tensor) -> Tensor:
         """The residual around attention, then the feedforward with its residual."""
-        x = _add(attn, q)
-        return _add(self.linear2(F.gelu(self.linear1(self.norm2(x)))), x)
+        fused = try_add_autocast_rms_norm(attn, q, self.norm2, inplace=attn.dtype == q.dtype)
+        if fused is None:
+            x = _add(attn, q)
+            normalized = self.norm2(x)
+        else:
+            x, normalized = fused
+        return _add(self.linear2(F.gelu(self.linear1(normalized))), x)
 
     def _prenorm(self, x: Tensor) -> Tensor:
         """The query's norm, computed once for rows shared over the batch dims (the inducing points)."""

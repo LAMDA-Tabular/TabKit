@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import math
 
+import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from .....nn.rmsnorm import try_unit_rms_
 from ...._causilo.cache import prediction_scale
+from ...kernels import triton_enabled
 from ..cache import KVPair
 from ..frequency import FrequencyWeights
 from .feedforward import FeedForward
@@ -47,11 +50,23 @@ class Attention(nn.Module):
         query = F.linear(rows, self.projection.weight[:self.width], self.projection.bias[:self.width])
         return self._normalized_heads(query)
 
+    def _can_interleave(self, rows):
+        return (
+            triton_enabled() and rows.is_cuda and not torch.is_grad_enabled()
+            and torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") == torch.float16
+            and self.width // self.heads in (8, 16, 32, 64, 128)
+        )
+
     def prepare_context(self, rows: Tensor, *, contiguous: bool = False) -> KVPair:
         """Project context into reusable K/V without computing queries."""
         packed = F.linear(
             rows, self.projection.weight[self.width:], self.projection.bias[self.width:],
         )
+        if self._can_interleave(rows) and try_unit_rms_(
+            packed.unflatten(-1, (2, self.heads, self.width // self.heads)), keys_only=True,
+        ):
+            key, value = packed.split(self.width, dim=-1)
+            return KVPair(self._heads(key), self._heads(value))
         if contiguous:
             # Match the K/V packing used by the joint projection in prefill.
             key, value = packed.unflatten(-1, (2, self.width)).movedim(-2, 0).contiguous().unbind(0)
@@ -67,6 +82,8 @@ class Attention(nn.Module):
         separate_kv: bool = False,
     ) -> tuple[Tensor, KVPair]:
         """Project Q/K/V together for a direct or prefill attention step."""
+        if not separate_kv and query is not context and self._can_interleave(context):
+            return self.prepare_query(query), self.prepare_context(context, contiguous=True)
         # Column prefill uses separate K and V projections of the same normalized context.
         # A distinct view selects those projections by identity and shares the context storage.
         values = context.view_as(context) if separate_kv else context

@@ -9,6 +9,7 @@ from ...._projection import project_once, projection_enabled
 from ....nn.kv_cache import KVCacheEntry, ReplayedQueryScale
 from ....nn.layernorm import LayerNorm
 from ....nn.multihead import TabMultiheadAttention, split_heads
+from ....nn.residual import add_layer_norm
 from ....nn.rotary import RotaryEmbedding
 from ....nn.transformer import encoder_feed_forward, zero_residual_projections
 from .attention import project_qkv, project_support
@@ -128,11 +129,12 @@ class MultiheadAttentionBlock(nn.TransformerEncoderLayer):
             need_kv=need_kv and not replay,
         )
         attn = result[0] if isinstance(result, tuple) else result
-        x = q + self.dropout1(attn)
+        update = self.dropout1(attn)
         if self.norm_first:
-            x = x + encoder_feed_forward(self, self.norm2(x))
+            x, normalized = add_layer_norm(q, update, self.norm2)
+            x = x + encoder_feed_forward(self, normalized)
         else:
-            x = self.norm1(x)
+            x = self.norm1(q + update)
             x = self.norm2(x + encoder_feed_forward(self, x))
         if isinstance(result, tuple):
             return x, result[1], result[2]

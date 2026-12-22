@@ -9,13 +9,13 @@ from collections.abc import Callable
 from functools import partial
 
 import torch
-import torch.nn.functional as F
 from torch import nn
 from typing_extensions import override
 
 from ...compilation import compile_region
 from ...nn.embeddings import InputDtypeLinear
 from ...nn.layernorm import LayerNorm
+from ...nn.rmsnorm import RMSNorm, large_norm_batch, rms_norm
 from .._tabpfn_shared.layers import (
     MLP,
     ICLAttentionBase,
@@ -28,30 +28,25 @@ from .._tabpfn_shared.runtime import (
 )
 
 
-class _DtypeMatchingRMSNorm(nn.RMSNorm):
-    """RMSNorm that casts weight to match the input dtype.
-
-    Fused CUDA kernels require matching dtypes; casting the tiny weight/bias per-call
-    avoids unfused fallbacks under autocast.
-    """
+class _DtypeMatchingRMSNorm(RMSNorm):
+    """Preserve the released gain precision and FP16 output under autocast."""
 
     @override
     def forward(self, input: torch.Tensor) -> torch.Tensor:
-        if input.dtype == torch.float16:
-            # The squares of the residual stream exceed the fp16 range, and the
-            # kernels of torch releases before 2.14 take the mean in fp16, on CPU
-            # and on CUDA alike, so the variance is inf and the output all zeros.
-            return F.rms_norm(
-                input.float(), self.normalized_shape, self.weight.float(), self.eps
-            ).to(input.dtype)
-        if self.weight.dtype != input.dtype:
-            return F.rms_norm(
-                input,
-                self.normalized_shape,
-                self.weight.to(input.dtype),
-                self.eps,
-            )
-        return super().forward(input)
+        half = input.dtype == torch.float16
+        backend = self.rmsnorm_backend
+        # The many short ICL calls rarely amortize the Triton dispatch cost.
+        if backend == "auto" and not large_norm_batch(input):
+            backend = "torch"
+        # The FP16 residual can overflow before reduction. The shared explicit
+        # output path accumulates in FP32 even when Triton is unavailable.
+        weight = self.weight
+        if not half and weight.dtype != input.dtype:
+            weight = weight.to(input.dtype)
+        return rms_norm(
+            input, weight, self.eps,
+            backend=backend, output_dtype=input.dtype if half else None,
+        )
 
 
 def _at_least_fp32(dtype: torch.dtype) -> torch.dtype:

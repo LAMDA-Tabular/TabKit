@@ -1,19 +1,18 @@
 from __future__ import annotations
 
-import os
-import sys
-import copy
-import pickle
-import warnings
 import contextlib
+import copy
+import os
+import pickle
+import sys
+import warnings
+from collections import OrderedDict
 from pathlib import Path
 from typing import Optional
-from collections import OrderedDict
 
 import numpy as np
-import torch
-
 import sklearn
+import torch
 from sklearn.base import BaseEstimator
 from sklearn.utils.validation import check_is_fitted
 
@@ -98,7 +97,7 @@ class LatticeBaseEstimator(BaseEstimator):
         self.model_ = head.network
 
     def _maybe_install_fastpath(self, n_rows: int) -> bool:
-        """Select QK + ICL under AMP and ICL alone for FP32.
+        """Select row QK and ICL kernels independently of the fit's AMP policy.
 
         The fastpath is independent of how members are batched: ``"auto"`` and
         a fixed integer batch (or ``None``) both use it when the KV cache is
@@ -142,7 +141,7 @@ class LatticeBaseEstimator(BaseEstimator):
         try:
             with torch.no_grad():
                 self.fastpath_enabled_ = fastpath.install(
-                    model, fuse_qk=use_amp, allow_kv_cache=kv,
+                    model, use_amp=use_amp, allow_kv_cache=kv,
                 )
         except RuntimeError:
             return False
@@ -205,8 +204,8 @@ class LatticeBaseEstimator(BaseEstimator):
         if self._use_lattice_preprocessing():
             return self._fit_lattice_ensemble(X, y, classification)
         self.preprocessing_ = "legacy"
-        from .preprocessing import EnsembleGenerator, TransformToNumerical
         from .multiview import DiverseEnsembleGenerator, resolve_norm_methods
+        from .preprocessing import EnsembleGenerator, TransformToNumerical
 
         methods = resolve_norm_methods(self.norm_methods)
         if self.ensemble_mode not in ("global", "legacy"):

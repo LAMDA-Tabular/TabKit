@@ -32,6 +32,7 @@ class EXAONETabular15Config(MemberwiseConfig):
     estimator_batch_size: int = 1
     rmsnorm_backend: str = "torch"
     rotary_backend: str = "torch"
+    fused_backend: str = "torch"
 
     @property
     def context_width(self):

@@ -11,10 +11,12 @@ from torch import nn
 from torch.nn import functional as F
 
 from ...modeling_outputs import record_attention_heads
+from ...nn._backends import has_forward_hooks
 from ...nn.attention import batched_sdpa
-from ...nn.layernorm import LayerNorm
-from ...nn.rmsnorm import RMSNorm
 from ...nn.kv_cache import KVCacheEntry, prepare_context_kv
+from ...nn.layernorm import LayerNorm
+from ...nn.residual import add_rms_norm_layer
+from ...nn.rmsnorm import RMSNorm, rmsnorm_output_dtype, rotary_rms_norm
 from ...nn.rotary import apply_rotary, rotary_tables
 from ...nn.transformer import GELUFeedForward
 
@@ -111,12 +113,26 @@ class Attention(nn.Module):
         n, length, dim = t.shape
         return t.view(n, length, self.nhead, dim // self.nhead).transpose(1, 2)
 
+    def _positioned(self, x, norm, tables):
+        if (
+            x.is_cuda and not torch.is_grad_enabled() and not torch.compiler.is_compiling()
+            and self.rotary_backend in ("auto", "triton") and type(norm) is RMSNorm
+            and norm.rmsnorm_backend in ("auto", "triton")
+            and not has_forward_hooks(norm)
+        ):
+            return rotary_rms_norm(
+                x, tables, norm.weight, norm.eps, sequence_dim=-2, norm_first=True,
+                backend=norm.rmsnorm_backend, rotary_backend=self.rotary_backend,
+                output_dtype=tables[0].dtype,
+            )
+        return apply_rotary(norm(x), tables, sequence_dim=-2, backend=self.rotary_backend)
+
     def forward(self, x, context=None):
         b, rows, dim = x.shape
         source = x if context is None else context
         qw, kw, vw = self.qkv.weight.chunk(3)
-        q = self.q_norm(self._heads(F.linear(x, qw)))
-        k = self.k_norm(self._heads(F.linear(source, kw)))
+        q = self._heads(F.linear(x, qw))
+        k = self._heads(F.linear(source, kw))
         v = self._heads(F.linear(source, vw))
         if self.rope_base is not None:
             d = q.size(-1)
@@ -124,10 +140,13 @@ class Attention(nn.Module):
                 -torch.arange(0, d, 2, device=x.device, dtype=torch.float32) / d
             )
             tables = rotary_tables(
-                k, inv, sequence_dim=-2, position_dtype=torch.float32
+                k, inv, sequence_dim=-2, position_dtype=torch.float32,
+                table_dtype=rmsnorm_output_dtype(k, self.k_norm.weight),
             )
-            q = apply_rotary(q, tuple(t[:rows] for t in tables), sequence_dim=-2, backend=self.rotary_backend)
-            k = apply_rotary(k, tables, sequence_dim=-2, backend=self.rotary_backend)
+            q = self._positioned(q, self.q_norm, tuple(t[:rows] for t in tables))
+            k = self._positioned(k, self.k_norm, tables)
+        else:
+            q, k = self.q_norm(q), self.k_norm(k)
         out = batched_sdpa(
             _scale_query(self, q, k.size(2)), k, v, max_batch=SDPA_MAX_BATCH
         )
@@ -182,13 +201,14 @@ class Block(nn.Module):
 
     def forward(self, h, n_queries=None):
         normed = self.attention_norm(h)
-        h = h[:, :n_queries] + self.attention(normed[:, :n_queries], context=normed)
-        return h + self.mlp(self.mlp_norm(h))
+        update = self.attention(normed[:, :n_queries], context=normed)
+        h, normalized = add_rms_norm_layer(h[:, :n_queries], update, self.mlp_norm)
+        return h + self.mlp(normalized)
 
     def context_rows(self, h, *args, **kwargs):
         delta, kv = self.attention.context_rows(self.attention_norm(h), *args, **kwargs)
-        h = h + delta
-        return h + self.mlp(self.mlp_norm(h)), kv
+        h, normalized = add_rms_norm_layer(h, delta, self.mlp_norm)
+        return h + self.mlp(normalized), kv
 
 
 class InducedBlock(nn.Module):
@@ -220,8 +240,9 @@ class InducedBlock(nn.Module):
 
     def spread(self, h: torch.Tensor, ind: torch.Tensor) -> torch.Tensor:
         nm = self.norms
-        h = h + self.broadcast(nm["h"](h), context=nm["hidden"](ind))
-        return h + self.broadcast_mlp(nm["h_mlp"](h))
+        update = self.broadcast(nm["h"](h), context=nm["hidden"](ind))
+        h, normalized = add_rms_norm_layer(h, update, nm["h_mlp"])
+        return h + self.broadcast_mlp(normalized)
 
 
 class FourierCellEncoder(nn.Module):

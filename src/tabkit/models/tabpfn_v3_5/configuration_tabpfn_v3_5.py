@@ -4,9 +4,9 @@
 
 from dataclasses import dataclass, field, fields
 
-from .._tabpfn_shared.configuration import TabPFNProcessingConfig
 from ...nn.attention import FP8ICLConfigMixin
 from .._tabpfn_shared.cache import TABPFN_KV_CACHE_DTYPES
+from .._tabpfn_shared.configuration import TabPFNProcessingConfig
 
 
 @dataclass
@@ -187,6 +187,7 @@ class TabPFN35Config(FP8ICLConfigMixin, TabPFNProcessingConfig):
     kv_cache_dtypes = TABPFN_KV_CACHE_DTYPES
     model_type = "tabpfn_v3_5"
     size: str = "standard"
+    rmsnorm_backend: str = "torch"
     layernorm_backend: str = "torch"
     rotary_backend: str = "torch"
     architecture: dict = field(default_factory=dict)
@@ -195,8 +196,8 @@ class TabPFN35Config(FP8ICLConfigMixin, TabPFNProcessingConfig):
 
     def __post_init__(self):
         # Programmatically constructed heads use the released table recipe too.
-        from importlib.resources import files
         import json
+        from importlib.resources import files
 
         defaults = json.loads(files(__package__).joinpath("inference_config.json").read_text())
         defaults["N_ESTIMATORS"] = 4 if self.size == "fast" else 8

@@ -241,15 +241,13 @@ class SoftmaxScaling(nn.Module):
         return q * base * (1 + torch.tanh(modulation))
 
 
-class FoldedRMSNorm(nn.Module):
+class FoldedRMSNorm(nn.RMSNorm):
     """Inference RMSNorm with scale already folded into all consuming projections."""
 
     rmsnorm_backend = "torch"
 
     def __init__(self, dim, eps, max_cuda_elements):
-        super().__init__()
-        self.dim = dim
-        self.eps = eps
+        super().__init__(dim, eps=eps, elementwise_affine=False)
         self.max_cuda_elements = max_cuda_elements
 
     def forward(self, x):
@@ -272,11 +270,11 @@ class FoldedRMSNorm(nn.Module):
         ):
             # Native RMSNorm already accumulates in FP32. Keep its output dtype.
             with torch.autocast("cuda", enabled=False):
-                return F.rms_norm(x, (self.dim,), None, eps)
+                return F.rms_norm(x, self.normalized_shape, None, eps)
         ms = (
             torch.linalg.vector_norm(x, dim=-1, keepdim=True, dtype=acc)
             .square()
-            .div_(self.dim)
+            .div_(self.normalized_shape[0])
         )
         return x * ms.add_(eps).rsqrt_().to(x.dtype)
 

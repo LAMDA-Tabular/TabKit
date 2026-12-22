@@ -12,6 +12,7 @@ from tabkit import (
     AutoModelForTabClassification,
     AutoModelForTabRegression,
     TabTensor,
+    record_inference,
 )
 
 
@@ -76,7 +77,7 @@ def test_uncached_fastpath_preserves_column_attention():
         joint = block(x, train_size=5)
         support = block(x)
 
-    if not fastpath.install(model, fuse_qk=True, allow_kv_cache=False):
+    if not fastpath.install(model, use_amp=True, allow_kv_cache=False):
         pytest.skip("Lattice kernel self-checks declined this device")
     assert block.forward != original
     with torch.autocast("cuda", dtype=torch.float16):
@@ -84,6 +85,21 @@ def test_uncached_fastpath_preserves_column_attention():
         torch.testing.assert_close(block(x), support)
     fastpath.uninstall(model)
     assert block.forward == original
+
+    # A fit on a small table uses FP32. Reinstall for cache replay without
+    # enabling AMP-only shortcuts or applying RoPE twice.
+    row = model.row_interactor
+    layer = row.row_blocks[0]
+    tokens = torch.randn(1, 3, 7, model.embed_dim, device="cuda")
+    expected = layer(tokens, rope=row.rope)
+    assert fastpath.install(model, use_amp=False, allow_kv_cache=True)
+    with record_inference() as trace:
+        actual = layer(tokens, rope=row._attention_rope)
+    torch.testing.assert_close(actual, expected)
+    assert actual.dtype == torch.float32 and block.forward == original
+    assert trace.operator_backends["rotary_rmsnorm"] == {"triton"}
+    fastpath.uninstall(model)
+    assert row._attention_rope is row.rope
 
 
 @pytest.mark.parametrize("task", ["classification", "regression"])

@@ -58,6 +58,23 @@ def test_half_precision_member_logits_are_averaged_in_float32():
     np.testing.assert_array_equal(actual, expected.numpy())
 
 
+def test_query_fusion_respects_rotary_and_norm_hooks():
+    from tabkit.models.kumo.attention import Attention, QueryScaling, Rotary
+    from tabkit.nn import configure_operators
+
+    scaling = QueryScaling(2)
+    rotary = Rotary(16)
+    attn = Attention(32, 2, scaling, rotary, "sdpa", 256, "row")
+    configure_operators(attn, rmsnorm_backend="auto")
+    x = torch.randn(2, 7, 32)
+    rotated = rotary(attn.project_query(x))
+    norm = attn.query_transform[-1]
+    with norm.register_forward_pre_hook(lambda _, args: torch.testing.assert_close(args[0], rotated)):
+        attn.scaled_query(x, 7)
+    with rotary.register_forward_hook(lambda _, args, output: torch.zeros_like(output)):
+        assert torch.count_nonzero(attn.scaled_query(x, 7)) == 0
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize("backend", ["torch", "triton"])
 def test_kumo_norm_returns_autocast_dtype_during_inference(backend):

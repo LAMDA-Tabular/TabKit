@@ -11,10 +11,13 @@ from typing import Iterator, Optional
 import torch
 from torch import Tensor
 
-from ....modeling_outputs import record_attention_heads
 from ....compilation import compile_region
+from ....modeling_outputs import record_attention_heads
 from ....nn.attention import (
-    DEFAULT_FP8_MIN_CONTEXT, attend_context_heads, batched_sdpa, record_attention_call,
+    DEFAULT_FP8_MIN_CONTEXT,
+    attend_context_heads,
+    batched_sdpa,
+    record_attention_call,
 )
 from ....nn.kv_cache import QuantizedProjection
 from ....nn.rmsnorm import rms_norm as dispatch_rms_norm
@@ -37,7 +40,7 @@ def _sdpa(query: Tensor, key: Tensor, value: Tensor) -> Tensor:
     return batched_sdpa(query, key, value)
 
 
-def _disabled() -> bool:
+def triton_disabled() -> bool:
     return os.environ.get("INPRIORA_DISABLE_TRITON", "").lower() in (
         "1",
         "true",
@@ -53,7 +56,7 @@ def eligible_for_fusion(value):
         and value.dtype in (torch.float16, torch.bfloat16)
         and value.numel() > 0
         and value.size(-1) >= 16
-        and not _disabled()
+        and not triton_disabled()
     )
 
 
@@ -74,7 +77,7 @@ def rms_norm(
 
 def swiglu(packed: Tensor, *, backend="torch") -> Tensor:
     """Apply ``value * silu(gate)`` to a packed ``(..., 2H)`` tensor."""
-    if backend == "auto" and _disabled():
+    if backend == "auto" and triton_disabled():
         backend = "torch"
     return packed_swiglu(packed, gate_first=False, backend=backend)
 

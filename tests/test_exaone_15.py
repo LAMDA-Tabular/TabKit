@@ -11,6 +11,36 @@ from tabkit.member_cache import record_member_transfers
 from tabkit.models.exaone_tabular_1_5 import processing_exaone_tabular_1_5 as processing
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@torch.inference_mode()
+def test_fused_cells_match_mixed_columns_and_cached_ranks():
+    pytest.importorskip("triton")
+    if torch.version.cuda is None or torch.cuda.get_device_capability() < (8, 0):
+        pytest.skip("requires NVIDIA compute capability 8.0+")
+    from tabkit.models.exaone_tabular_1_5.layers import CellEncoder, column_statistics
+
+    torch.manual_seed(23)
+    config = tk.AutoConfig.for_model("exaone_tabular_1_5")
+    x = torch.randn(2, 7, 49, device="cuda").transpose(1, 2)
+    x[:, :, 1] = torch.nan
+    x[:, ::3, 2] = torch.inf
+    x[:, :, 3].round_()
+    x[:, 35:, 3] *= 4
+    flags = torch.tensor([[True, False, False, True, False, True, False]], device=x.device).expand(2, -1)
+    stats = column_statistics(x[:, :35])
+    with torch.autocast("cuda"), tk.record_inference() as trace:
+        for labels in (1, 10):
+            layer = CellEncoder(config, labels).cuda().eval()
+            y = torch.randn(2, 35, device=x.device) if labels == 1 else torch.randint(10, (2, 35), device=x.device)
+            for rows, target in ((x, y), (x[:, 35:], None)):
+                layer.fused_backend = "torch"
+                expected = layer(rows, target, flags, stats, 35)
+                layer.fused_backend = "auto"
+                actual = layer(rows, target, flags, stats, 35)
+                torch.testing.assert_close(actual, expected, atol=0.002, rtol=0.002)
+    assert trace.operator_backends["cell_embedding"] == {"triton", "torch"}
+
+
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_support_and_compact_cache_replay(monkeypatch, task):
     torch.manual_seed(17)
@@ -101,7 +131,7 @@ def test_tiled_inference_matches_differentiable_forward(monkeypatch):
     torch.manual_seed(44)
     name = "EXAONE-Tabular-1.5"
     net = tk.AutoModelForTabClassification.from_name(
-        name, interface="native", **small_config(name),
+        name, interface="native", fused_backend="auto", rmsnorm_backend="auto", **small_config(name),
     ).eval().network
     x = torch.randn(2, 17, 7, requires_grad=True)
     original = x.detach().clone()
