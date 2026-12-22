@@ -5,6 +5,7 @@ Use a [table estimator](inference.md) for preprocessing, ensembling and predicti
 | Goal | API |
 |---|---|
 | Run encoded tables through one ensemble member | [`forward_tables`](#run-a-single-member) |
+| Reuse one member's support across query batches | [`encode_support` and `decode_query`](#reuse-encoded-support) |
 | Process tasks with different shapes | [`forward_batch`](#batch-independent-tables) |
 | Inspect hidden states or feature embeddings | [`TabModelOutput`](#structured-outputs) |
 | Differentiate through a query or its context | [Input gradients](#input-gradients) |
@@ -54,6 +55,23 @@ Outputs can be class scores, bucket scores or quantiles. Inspect `tk.model_info(
 - `dense_tables` indicates support for this input layout. SAP-RPT-OSS accepts anonymous numeric episodes with zero text and column embeddings and up to 62 classes. Standardize features and regression labels before a dense forward. The semantic path uses the estimator or native `model(data)` interface for column names, dates and text.
 - `categorical_mask` indicates whether the network consumes a Boolean mask shaped `[batch, columns]`. Omitting it treats columns as numerical. Other networks consume encoded features.
 - `input_gradients` describes differentiation through encoded floats in evaluation mode. For weight updates check `trainable` and see [fine-tuning](finetuning.md).
+
+## Reuse encoded support
+
+Use `tk.list_models("classification", requires=["encoded_support"])` to find task heads that can encode a fixed support set once. With the tensors above, split the three query rows into two batches and reuse the same state.
+
+```python
+head = tk.AutoModelForTabClassification.from_native_checkpoint("Kumo-Small", device="cpu").eval()
+with torch.no_grad():
+    state = head.encode_support(x[:, :16], y_context)
+    first = head.decode_query(x[:, 16:18], state)
+    last = head.decode_query(x[:, 18:], state)
+    scores = torch.cat((first, last), dim=1)
+```
+
+Keep feature order and encoding fixed across batches. For heads that consume a `categorical_mask`, supply it at encoding time. The state belongs to this table and model. Rebuild it after changing weights, precision or device.
+
+This interface returns raw scores for one encoded member. Use `prepare_context` for fitted preprocessing, ensembles and outputs in the original units. Some table recipes select support rows or transform features based on the query, even when the underlying head supports a fixed encoded table.
 
 ## Batch independent tables
 

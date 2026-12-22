@@ -325,6 +325,21 @@ class _InprioraHead(SupportSetPredictionMixin, InprioraBackbone):
     def forward(self, x, y, ranks=None):
         return self.network(x, y.float(), ranks=ranks)
 
+    def _cache_mode(self, requested):
+        return icl_cache_mode(
+            requested, self.network.icl_stage.stack.layers[0].heads,
+            kv_dtype=group_setting(self.config.kv_cache_dtype, "icl"),
+        )
+
+    def encode_support(self, support, labels, *, ranks=None, cache_mode="auto"):
+        """Cache an encoded episode, optionally with precomputed column ranks."""
+        # The table runner may fall back to replaying the ICL stack under memory pressure.
+        mode = cache_mode if cache_mode == "row_representation" else self._cache_mode(cache_mode)
+        return self.network.build_cache(support, labels.float(), mode, ranks)
+
+    def decode_query(self, query, state, *, ranks=None):
+        return self.network.predict_query(query, state, ranks)
+
     def prepare_context(
         self,
         x_context,
@@ -343,11 +358,7 @@ class _InprioraHead(SupportSetPredictionMixin, InprioraBackbone):
                 if cache_mode != "auto":
                     raise ValueError("Specify only one Inpriora cache mode")
                 cache_mode = cache
-            cache = icl_cache_mode(
-                cache_mode,
-                self.network.icl_stage.stack.layers[0].heads,
-                kv_dtype=group_setting(self.config.kv_cache_dtype, "icl"),
-            )
+            cache = self._cache_mode(cache_mode)
         state = InprioraContext(
             self,
             x_context,

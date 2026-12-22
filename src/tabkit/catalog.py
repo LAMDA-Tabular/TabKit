@@ -81,7 +81,7 @@ _FLAGS = (
     "dense_tables", "tensor_input", "categorical_mask", "input_gradients", "trainable",
     "independent_queries", "member_batching", "fit_offload",
 )
-_BY_TASK = ("tensor_query", "row_embeddings", "row_hidden_states", "feature_embeddings")
+_BY_TASK = ("encoded_support", "tensor_query", "row_embeddings", "row_hidden_states", "feature_embeddings")
 _CAPABILITIES = frozenset({
     *_FLAGS, *_BY_TASK, "distribution", "attention_readout", "decoder_readout",
     "last_icl_readout", "fp8_attention", "sdpa", "kv_quantization", "cpu_members",
@@ -211,6 +211,10 @@ def _native_info(family):
             task: tuple(head.attention_readouts)
             for task, head in heads.items() if getattr(head, "attention_readouts", None)
         },
+        "encoded_support": tuple(
+            t for t, head in heads.items()
+            if callable(getattr(head, "encode_support", None)) and callable(getattr(head, "decode_query", None))
+        ),
         "tensor_query": tuple(
             t for t, head in heads.items() if getattr(head, "tensor_query_requires", None) is not None
         ),

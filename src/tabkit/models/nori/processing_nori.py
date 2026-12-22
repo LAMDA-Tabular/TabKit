@@ -11,7 +11,7 @@ from ...context import CacheBlock, ManagedCache, PreparedContext
 from ...postprocessing import QuantileDistribution
 from ...preprocessing.columns import column_series, encoded_feature_matrix
 from ...task import RegressionPrediction, TabSchema, quantile_levels, regression_targets
-from .._numerical_support import CachedNumericalSupport
+from .._numerical_support import EncodedNumericalSupport
 from .configs import inference_members
 from .layers.quantile_dist import quantile_dist_mean_numpy, quantile_dist_mean_simple
 
@@ -97,7 +97,8 @@ class NoriSupport(ManagedCache):
 
     @torch.inference_mode()
     def build_cache(self, sample, stream_from_cpu):
-        from .member_cache import NoriCacheExecution, QueryDependentFeatures
+        from .execution.features import QueryDependentFeatures
+        from .member_cache import NoriCacheExecution
 
         net = self.head.network
         predictor = self._predictor()
@@ -112,7 +113,7 @@ class NoriSupport(ManagedCache):
             self._run(sample, session=session)
         except QueryDependentFeatures:
             return "support"
-        if session.query_dependent or len(caches) != session.index or not caches:
+        if len(caches) != session.index or not caches:
             return "support"
         self.caches = caches
         self.member_features = tuple(session.member_features)
@@ -156,7 +157,7 @@ class NoriSupport(ManagedCache):
             if isinstance(output, torch.Tensor):
                 output = output.detach().cpu().numpy()
             values = np.asarray(output, dtype=np.float64) * self.scale + self.location
-            return values, predictor.regression_quantiles if distribution else None
+            return values, predictor.decoder.regression_quantiles if distribution else None
 
     def predict_point(self, x_query):
         values, _ = self._run(x_query)
@@ -188,33 +189,13 @@ def prepare_support(head, x, y, categorical_columns, recipe):
     return PreparedContext(state, kind="support", rows=len(frame), owner=head)
 
 
-class CommonNoriSupport(CachedNumericalSupport):
-    query_needs_support = False
-
+class CommonNoriSupport(EncodedNumericalSupport):
     def can_cache_support(self, support):
-        settings = self.head.network.preprocess_config_x
-        return settings.get("normalize_on_train_only", True) or not (
-            settings.get("normalize_x", False) or settings.get("remove_outliers", False)
-        )
+        return self.head.can_cache_support()
 
     def _member_forward(self, x, y):
         with feature_positions(self.device, self.head.config.seed):
             return self.head(x, y.float())
-
-    def encode_group(self, support, labels):
-        with feature_positions(self.device, self.head.config.seed):
-            context = self.head.network.build_context_cache(support, labels.float())
-        return vars(context)
-
-    def decode_group(self, support, labels, query, layers):
-        from .layers.transformer import ContextCache
-
-        return self.head.network.apply_context_cache(query, ContextCache(**layers))
-
-    def cache_blocks(self):
-        if self.cache is not None:
-            for group, tree in zip(self._groups(), self.cache.resident_batches(), strict=True):
-                yield CacheBlock("kv", tree, tuple(group))
 
     def _grid_point(self, grid):
         taus = grid.new_tensor(self.head.network.regression_quantiles)

@@ -7,7 +7,8 @@ import torch
 from torch.utils._pytree import tree_map_only
 from sklearn.preprocessing import StandardScaler
 
-from ..context import CacheBlock, MemberBatchContext
+from ..context import CacheBlock, MemberBatchContext, icl_cache_mode
+from ..nn.attention import group_setting
 from ..inference.threads import prediction_threads
 from ..tab_tensor import TabTensor, is_cuda_table
 from ..modeling_outputs import fitted_tensor_output
@@ -33,6 +34,34 @@ from ..task import (
     quantile_levels,
 )
 from ..preprocessing.grouped_views import EnsembleGenerator
+
+
+class QuantileSupportMixin:
+    """Tensor-level support/query split for column, row and ICL encoders."""
+
+    @staticmethod
+    def _support_stages(device, shape):
+        return EncoderStages.for_table(device, shape)
+
+    def _cache_mode(self, requested):
+        mode = icl_cache_mode(
+            requested, self.network.icl_nhead, kv_dtype=group_setting(self.config.kv_cache_dtype, "icl")
+        )
+        # These networks distinguish layer inputs from a single pre-ICL embedding.
+        return "layer_repr" if mode == "repr" else mode
+
+    def encode_support(self, support, labels, categorical_mask=None, *, cache_mode=None):
+        mode = self._cache_mode(cache_mode or self.default_cache_mode or "kv")
+        stages = self._support_stages(support.device, support.shape[1:])
+        options = {"cat_mask": categorical_mask} if self.uses_categorical_mask else {}
+        cache = self.network.encode_support(
+            support, labels, cache_mode=mode, inference_config=stages, **options
+        )
+        return cache, stages, options
+
+    def decode_query(self, query, state):
+        cache, stages, options = state
+        return self.network.decode_query(query, cache, inference_config=stages, **options)
 
 
 class QuantileICLContext(MemberBatchContext):
@@ -174,16 +203,11 @@ class QuantileICLContext(MemberBatchContext):
 
             def encode(batch):
                 members, xs, ys, shuffles, _ = batch
-                try:
-                    tree = self.encode_cache(xs, ys, shuffles, cache)
-                    if not stream_from_cpu:
-                        tree = tree_map_only(
-                            torch.Tensor, lambda t: t.to(self.device), tree
-                        )
-                    self.groups.append(members)
-                    return tree
-                finally:
-                    self.network.clear_cache()
+                tree = self.encode_cache(xs, ys, shuffles, cache)
+                if not stream_from_cpu:
+                    tree = tree_map_only(torch.Tensor, lambda t: t.to(self.device), tree)
+                self.groups.append(members)
+                return tree
 
             batches = self.recipe.batches(
                 None, mode="train", batch_size=self.batch_size
@@ -216,17 +240,16 @@ class QuantileICLContext(MemberBatchContext):
         return torch.as_tensor(array, dtype=torch.float32, device=self.device)
 
     def encode_cache(self, xs, ys, shuffles, cache):
-        self.network.forward_with_cache(
-            X_train=self.tensor(xs), y_train=self.tensor(ys), **self.cell_options(shuffles),
+        state = self.network.encode_support(
+            self.tensor(xs), self.tensor(ys), **self.cell_options(shuffles),
             cache_mode=cache if isinstance(cache, str) else "kv", inference_config=self.stage,
         )
-        return self.pack_cache(self.network._cache)
+        return self.pack_cache(state)
 
     def cached_output(self, xs, shuffles, tree, options):
-        predict = (self.network.forward_with_cache if self.classes is not None
-                   else self.network.predict_stats_with_cache)
-        return predict(
-            X_test=self.tensor(xs), cache=self.unpack_cache(tree),
+        decode = self.network.decode_query if self.classes is not None else self.network.decode_statistics
+        return decode(
+            self.tensor(xs), self.unpack_cache(tree),
             **self.cell_options(shuffles), **options, inference_config=self.stage,
         )
 
@@ -308,12 +331,9 @@ class QuantileICLContext(MemberBatchContext):
         )
         for (_, xs, ys, shuffles, patterns), tree in groups:
             if cached:
-                try:
-                    if not isinstance(frame, PreparedQuery):
-                        xs = self.query_columns(xs, shuffles)
-                    out = self.cached_output(xs, shuffles, tree, options)
-                finally:
-                    self.network.clear_cache()
+                if not isinstance(frame, PreparedQuery):
+                    xs = self.query_columns(xs, shuffles)
+                out = self.cached_output(xs, shuffles, tree, options)
             else:
                 x, y = self.tensor(xs), self.tensor(ys)
                 if self.classes is not None:

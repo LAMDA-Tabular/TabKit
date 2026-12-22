@@ -10,12 +10,13 @@ from ...modeling_outputs import FeatureSite
 from ...modeling_utils import TabModel, categorical_mask_for
 from ...nn import GatedRowReadout, MLPReadout
 from ...nn._backends import configure_operators
+from .._member_icl import MaskedSupportMixin, ProjectedCacheNetwork
 from .configuration_kumo import KumoConfig, checkpoint_size
 from .layers import ICLBlock, RowEmbedding
 from .processing_kumo import KumoContext
 
 
-class KumoNetwork(nn.Module):
+class KumoNetwork(ProjectedCacheNetwork):
     def __init__(self, config):
         super().__init__()
         self.row_embedding = RowEmbedding(config)
@@ -64,7 +65,7 @@ class KumoModel(TabModel):
         )
 
 
-class _KumoHead(KumoModel):
+class _KumoHead(MaskedSupportMixin, KumoModel):
     tensor_query_requires = {}
     row_embedding_site = ("network.head", 0)
     feature_embedding_site = FeatureSite(
@@ -99,6 +100,12 @@ class _KumoHead(KumoModel):
         }
         return cls._from_network_state(config, weights, assign=True)
 
+    def _cache_mode(self, requested):
+        return icl_cache_mode(
+            requested, self.config.num_icl_heads, self.config.preset.query_kv_heads,
+            kv_dtype=self.network.icl_block.kv_cache_dtype,
+        )
+
     @torch.no_grad()
     def prepare_context(
         self,
@@ -116,12 +123,7 @@ class _KumoHead(KumoModel):
             categorical_columns,
             stream_from_cpu=stream_from_cpu,
         )
-        state.cache_mode = icl_cache_mode(
-            cache_mode,
-            self.config.num_icl_heads,
-            self.config.preset.query_kv_heads,
-            kv_dtype=self.network.icl_block.kv_cache_dtype,
-        )
+        state.cache_mode = self._cache_mode(cache_mode)
         state.fit()
         return PreparedContext(
             state, kind=state.cache_mode, rows=len(x_context), owner=self

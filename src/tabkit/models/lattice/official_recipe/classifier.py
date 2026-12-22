@@ -532,9 +532,8 @@ class LatticeClassifier(ClassifierMixin, LatticeBaseEstimator):
                     X_batch[:, start : start + rows_per_chunk], dtype=torch.float32, device=self.device_
                 )
                 with torch.no_grad(), self._amp_context():
-                    out = self.model_.forward_with_cache(
-                        X_test=X_chunk,
-                        cache=cache_subset,
+                    out = self.model_.decode_query(
+                        X_chunk, cache_subset,
                         return_logits=True if self.average_logits else False,
                         softmax_temperature=getattr(self, "softmax_temperature_", self.softmax_temperature),
                         inference_config=self.inference_config_,

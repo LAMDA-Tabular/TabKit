@@ -150,7 +150,6 @@ def build_cache(estimator):
                         estimator, X[offset:end], y[offset:end], masks, offset, end, writer, len(X),
                     )
                 except torch.cuda.OutOfMemoryError:
-                    estimator.model_.clear_cache()
                     if writer is None or not writer.resident:
                         raise
                     # Keep completed members when the persistent output needs to spill.
@@ -180,28 +179,22 @@ def build_cache(estimator):
 @torch.inference_mode()
 def _cache_call(estimator, X, y, masks, start, end, writer, members):
     with estimator._amp_context():
-        estimator.model_.forward_with_cache(
-            X_train=torch.as_tensor(X, device=estimator.device_, dtype=torch.float32),
-            y_train=torch.as_tensor(y, device=estimator.device_, dtype=torch.float32),
-            use_cache=False,
-            store_cache=True,
+        source = estimator.model_.encode_support(
+            torch.as_tensor(X, device=estimator.device_, dtype=torch.float32),
+            torch.as_tensor(y, device=estimator.device_, dtype=torch.float32),
             cache_mode=estimator.cache_mode_,
             inference_config=estimator.inference_config_,
             **estimator._cat_kwargs(masks, start, end),
         )
+    if writer is None:
+        writer = CacheWriter.for_fit(estimator, source, members)
     try:
-        source = estimator.model_._cache
-        if writer is None:
-            writer = CacheWriter.for_fit(estimator, source, members)
-        try:
-            writer.append(source, start, end)
-        except torch.cuda.OutOfMemoryError:
-            if not writer.resident:
-                raise
-            writer = writer.spill() if writer.written else CacheWriter(source, members)
-            writer.append(source, start, end)
-    finally:
-        estimator.model_.clear_cache()
+        writer.append(source, start, end)
+    except torch.cuda.OutOfMemoryError:
+        if not writer.resident:
+            raise
+        writer = writer.spill() if writer.written else CacheWriter(source, members)
+        writer.append(source, start, end)
     return writer
 
 
@@ -277,11 +270,8 @@ def _predict_members(
                         X=features, y_train=target, **kwargs
                     )
                 elif return_tensor:
-                    output = estimator.model_.forward_with_cache(
-                        X_test=features,
-                        cache=staged,
-                        use_cache=True,
-                        store_cache=False,
+                    output = estimator.model_.decode_query(
+                        features, staged,
                         **kwargs,
                     )
                 elif staged is None:
@@ -292,11 +282,8 @@ def _predict_members(
                         **kwargs,
                     )
                 else:
-                    output = estimator.model_.predict_stats_with_cache(
-                        X_test=features,
-                        cache=staged,
-                        use_cache=True,
-                        store_cache=False,
+                    output = estimator.model_.decode_statistics(
+                        features, staged,
                         output_type="raw_quantiles",
                         **kwargs,
                     )
@@ -305,8 +292,8 @@ def _predict_members(
                     X=features, y_train=target, feature_shuffles=shuffles, **kwargs
                 )
             else:
-                output = estimator.model_.forward_with_cache(
-                    X_test=features, cache=staged, **kwargs
+                output = estimator.model_.decode_query(
+                    features, staged, **kwargs
                 )
         outputs.append(
             output.float() if return_tensor else output.float().cpu().numpy()

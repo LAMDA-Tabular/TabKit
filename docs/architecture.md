@@ -94,9 +94,9 @@ Keep dimensions in `configuration_<family>.py`, checkpoint sources and presets i
 | [Inpriora](../src/tabkit/models/inpriora/layers/stages.py) | Inspect the column, row, refinement and ICL stages. The [network](../src/tabkit/models/inpriora/modeling_inpriora.py) gates the refinement update. |
 | [Kumo](../src/tabkit/models/kumo/layers.py) | `Block` scales queries by context length and reuses projected support keys and values. |
 | [Lattice](../src/tabkit/models/lattice/layers/attention.py) | Change per-head normalization or the output gate while preserving the normalized keys used for replay. |
-| [LightPFN](../src/tabkit/models/lightpfn/layers/blocks.py) and [LightPFN-2](../src/tabkit/models/lightpfn_2/layers/blocks.py) | Each generation defines its attention and residual blocks. The second generation also defines hybrid attention heads. |
+| [LightPFN](../src/tabkit/models/lightpfn/layers/blocks.py) and [LightPFN-2](../src/tabkit/models/lightpfn_2/layers/network.py) | Both generations share [attention projections](../src/tabkit/models/_lightpfn_shared/layers.py). LightPFN-2 assembles its stages in the network and schedules [support encoding](../src/tabkit/models/lightpfn_2/layers/support.py) and [query batches](../src/tabkit/models/lightpfn_2/layers/query.py) separately. |
 | [LimiX-2](../src/tabkit/models/limix_2/layers.py) | Start with `FeatureEmbedding` and `LimiX2Layer`. The [backbone](../src/tabkit/models/limix_2/modeling_limix_2.py) assembles the target tokens. |
-| [Nori](../src/tabkit/models/nori/layers/transformer.py) | Follow `FeaturesTransformer` or the [two-phase encoder](../src/tabkit/models/nori/layers/two_phase.py) that switches from cell tokens to row tokens. |
+| [Nori](../src/tabkit/models/nori/layers/transformer.py) | The [two-phase encoder](../src/tabkit/models/nori/layers/two_phase.py) switches from cell tokens to row tokens. The [predictor](../src/tabkit/models/nori/execution/predictor.py) shares [member transforms](../src/tabkit/models/nori/execution/features.py) between single-member and grouped execution. |
 | [Orion-MSP](../src/tabkit/models/orionmsp/layers/attention.py) | Split support and query attention over the same labeled prefix. |
 | [SAP-RPT-OSS](../src/tabkit/models/sap_rpt_oss/layers/torch_model.py) | `RPT` combines cell embeddings with two-dimensional attention. |
 | [Seldon](../src/tabkit/models/seldon/attention.py) | Inspect query scaling and the output projection used by joint and cached attention. |
@@ -127,7 +127,7 @@ For tensor-only work, implement the [forward contract](native-model-adaptation.m
 |---|---|---|
 | Numerical classification logits or regression means | `NumericalICLConfig`, `NumericalICLModel` or `CachedNumericalICLModel` | `forward` for joint execution or `encode_support` and `decode_query` for cached execution. [Example](../examples/add_model.py) |
 | Numerical data with fixed support rows | [NumericalEnsembleSupport and CachedNumericalSupport](../src/tabkit/models/_numerical_support.py) | Output kind, optional `can_cache_support` and KV layout. See [TabDPT](../src/tabkit/models/_tabdpt_shared/context.py) and [TabPFN](../src/tabkit/models/_tabpfn_shared/processing.py). |
-| One member recipe for joint forward, prefill and cached queries | [MemberwiseKVContext](../src/tabkit/models/_member_icl.py) | Fitted recipe, group `_run` and `_pool`. See [Kumo](../src/tabkit/models/kumo/processing_kumo.py) and [TabFM](../src/tabkit/models/tabfm/processing_tabfm.py). |
+| One member recipe for joint forward, prefill and cached queries | [MemberwiseKVContext](../src/tabkit/models/_member_icl.py) | Fitted recipe, `_member_inputs` and any custom pooling. See [Kumo](../src/tabkit/models/kumo/processing_kumo.py) and [TabFM](../src/tabkit/models/tabfm/processing_tabfm.py). |
 | Independent column, row or ICL batches | [EncoderStages and StageRunner](../src/tabkit/stage_batching.py) | Resolve `EncoderStages.for_table` at fit or reload. Supply the stage forward, independent axes and cache writes. |
 | Column encoder, row encoder, ICL and quantile head | [QuantileICLContext](../src/tabkit/models/_quantile_icl.py) | Stage settings and cache packing. See [TabICLv2](../src/tabkit/models/_tabicl_shared/processing.py) and [Lattice](../src/tabkit/models/lattice/processing_lattice.py). |
 | Numerical views with cyclic label shifts | [ShiftedMemberContext](../src/tabkit/models/_member_icl.py) | Label schedule, group forward and cache. See [TabSwift](../src/tabkit/models/tabswift/processing_tabswift.py) and [OrionMSP](../src/tabkit/models/orionmsp/processing_orionmsp.py). |
@@ -135,7 +135,9 @@ For tensor-only work, implement the [forward contract](native-model-adaptation.m
 
 ### How cached execution works
 
-Kumo's [task head](../src/tabkit/models/kumo/modeling_kumo.py) uses one [recipe](../src/tabkit/models/kumo/recipe.py) for `predict` and `prepare_context`. A joint forward passes `state=None` to `_run`. Prefill supplies an empty dictionary. Cached prediction supplies the populated dictionary and `target=None`. The layers decide which tensors to store and read.
+Kumo and TabFM use `_member_inputs` to prepare features, labels and column masks for a group. For one-shot prediction, `MemberwiseKVContext` calls the network on support and query rows together. For repeated queries, it calls `encode_support` once per group and passes the returned state to `decode_query` for each query batch. The network determines the contents of the state. The context manages its lifetime, placement and reuse.
+
+For [encoded tensors](pytorch.md#reuse-encoded-support), the caller holds the state and can interleave queries from different tables on the same frozen task head. Keep per-table state out of shared network attributes.
 
 - `fit_groups` exposes a cache once all groups succeed. Check placement with `resident_groups`.
 - Consume a staged group inside `replay_groups`. With member-first traversal, `iter_group_queries` reuses it across chunks of the same request.

@@ -125,21 +125,20 @@ class TabFMContext(MemberwiseKVContext):
             for member, view in zip(members, views, strict=True)
         ]
 
-    def _run(self, group, inputs, target, state):
+    def _member_inputs(self, group, inputs, target):
         members = [self.recipe.members[i] for i in group]
         x = torch.stack(self._features(group, inputs))
         masks = torch.stack([m.categorical_mask for m in members])
         dtype = next(self.network.parameters()).dtype
         if target is None:
-            dtype_y = torch.long if self.recipe.classes is not None else dtype
-            y = torch.empty((len(members), 0), device=x.device, dtype=dtype_y)
+            y = None
         elif self.recipe.classes is not None:
             y = torch.stack(
                 [m.shift_targets(target, len(self.recipe.classes)) for m in members]
             )
         else:
             y = target.to(dtype).expand(len(members), -1)
-        return self.network(x.to(dtype), y, masks, cache=state).unbind(0)
+        return x.to(dtype), y, masks
 
 
 class TabFMRawSupport(HostTabSupport):

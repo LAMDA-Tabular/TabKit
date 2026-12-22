@@ -11,9 +11,7 @@ from .cache import (
     LayerRepr,
     QuantizedKVCacheEntry,
     TabPFNCache,
-    cache_precision_options,
 )
-from .runtime import PerformanceOptions
 from .model_input import copy_rows
 from .v2_preprocessing.pipeline_interface import SharedColumnsTable
 
@@ -97,7 +95,10 @@ class TabPFNContext(NumericalEnsembleSupport):
             self.members = [ArrayMember(i, *member) for i, member in enumerate(self.members)]
 
     def _build_cache(self, group):
-        _, cache = self.run(group, None, None, build=True)
+        support, labels = self._group_inputs(group, None, include_support=True)
+        _, cache = self.head.encode_support(
+            support.transpose(0, 1), labels.transpose(0, 1), cache_mode=self.cache_mode
+        )
         self.cache_type = type(cache)
         return _pack(cache)
 
@@ -107,12 +108,15 @@ class TabPFNContext(NumericalEnsembleSupport):
             yield query
 
     def forward_group(self, group, views, state):
-        return self.run(group, views, state).transpose(0, 1)
+        x, labels = self._group_inputs(group, views, include_support=state is None)
+        if state is None:
+            return self.head.network(x, labels, self.head.task_type).transpose(0, 1)
+        return self.head.decode_query(x.transpose(0, 1), (labels, _unpack(state, self.cache_type)))
 
-    def run(self, group, query, cache, *, build=False):
+    def _group_inputs(self, group, query, *, include_support):
         param = next(self.head.parameters())
         first = self.members[group[0]]
-        n = len(self.labels) if cache is None else 0
+        n = len(self.labels) if include_support else 0
         prepared = isinstance(query, PreparedQuery)
         m = 0 if query is None else len(query if prepared else query[first.view_id])
         x = torch.empty(
@@ -128,21 +132,7 @@ class TabPFNContext(NumericalEnsembleSupport):
             elif m:
                 _copy_columns(query[method], cols, x[n:, batch])
         y = self._group_labels(group).T.contiguous().to(param)
-        options = {}
-        if build and self.head.config.kv_cache_dtypes:
-            options["performance_options"] = PerformanceOptions(
-                store_icl_repr=self.cache_mode == "repr",
-                **cache_precision_options(self.head.config.kv_cache_dtype, param.device)
-            )
-        return self.head.network(
-            x,
-            y,
-            self.head.task_type,
-            return_kv_cache=build,
-            kv_cache=None if cache is None else _unpack(cache, self.cache_type),
-            x_is_test_only=cache is not None,
-            **options,
-        )
+        return x, y
 
     def cache_blocks(self):
         for group, tree in self.resident_groups(self._groups()):

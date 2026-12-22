@@ -4,12 +4,7 @@ import numpy as np
 import torch
 
 from ...member_cache import MemberBatchCache
-from .execution.preprocess import HighDimFeatureSelector
 from .layers.transformer import ContextCache
-
-
-class QueryDependentFeatures(Exception):
-    """The released selector fits a projection using the query rows."""
 
 
 class NoriCacheExecution:
@@ -19,7 +14,6 @@ class NoriCacheExecution:
         self.stream_from_cpu = stream_from_cpu
         self.index = 0
         self.member_features = []
-        self.query_dependent = False
 
     def run(self, predictor, model, *, x_train_base, x_test_base, y_train, categorical_idx,
             n_samples_train, budget_n_features, max_elements_budget, **options):
@@ -30,20 +24,12 @@ class NoriCacheExecution:
         else:
             staged = self.caches[self.index].iter_on(device)
         self.index += 1
-        chunk = predictor._chunk_size(max_elements_budget, budget_n_features, n_samples_train)
+        chunk = predictor.budget.query_chunk_size(max_elements_budget, budget_n_features, n_samples_train)
         outputs = []
-        for i, pipe in enumerate(predictor.preprocess_pipelines):
-            train, query, cats = x_train_base.copy(), x_test_base.copy(), categorical_idx.copy()
-            for j, step in enumerate(pipe):
-                if isinstance(step, HighDimFeatureSelector) and step.fit_on_test and (
-                    train.shape[1] > step.n_features_threshold or step.binary_threshold <= 1
-                ):
-                    self.query_dependent = True
-                    raise QueryDependentFeatures()
-                seed = predictor.seeds[i * predictor.preprocess_num + predictor._seed_step_index(pipe, j)]
-                train, query, cats = predictor._fit_transform_step_inductive(
-                    step, train, query, cats, seed, y_train=y_train
-                )
+        for i in range(len(predictor.features.pipelines)):
+            train, query = predictor.features.transform_member(
+                i, x_train_base, x_test_base, categorical_idx, y_train, require_independent=True
+            )
             with torch.autocast(device.type, enabled=predictor.mix_precision):
                 if self.building:
                     devices = [device] if device.type == "cuda" else []
@@ -63,7 +49,7 @@ class NoriCacheExecution:
                 else:
                     state = ContextCache(**next(staged))
                 x = torch.as_tensor(query, dtype=torch.float32)[None]
-                parts = [predictor._unwrap_model_output(
+                parts = [predictor.decoder.unwrap(
                     model.apply_context_cache(q.to(device), state, row_chunk_size=chunk), task_type="reg"
                 ) for q in x.split(chunk, dim=1)]
                 outputs.append(torch.cat(parts, dim=1)[0])

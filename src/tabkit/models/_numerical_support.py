@@ -474,7 +474,7 @@ class NumericalICLModel(SupportSetPredictionMixin, TabModel):
         return prepare_family_support(self, x, y, categorical_columns, self.support_class)
 
 
-class _EncodedSupport(CachedNumericalSupport):
+class EncodedNumericalSupport(CachedNumericalSupport):
     """Only the encoded state survives prefill. No support rows are staged at query time."""
 
     query_needs_support = False
@@ -514,7 +514,7 @@ class CachedNumericalICLModel(CachedSupportMixin, NumericalICLModel):
     def support_class(self):
         if hasattr(self, "encode_support") != hasattr(self, "decode_query"):
             raise TypeError("Implement both encode_support and decode_query")
-        return _EncodedSupport if hasattr(self, "encode_support") else CachedNumericalSupport
+        return EncodedNumericalSupport if hasattr(self, "encode_support") else CachedNumericalSupport
 
     def forward(self, x, y):
         boundary = y.size(1)

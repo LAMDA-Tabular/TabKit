@@ -12,41 +12,12 @@ from ....nn.attention import batched_sdpa as sdpa
 from ....nn.kv_cache import KVCacheEntry
 from ....nn.residual import add_rms_norm_layer
 from ....nn.rmsnorm import RMSNorm
-from ..._lightpfn_shared.layers import SoftmaxScaling, fuse_enabled
+from ..._lightpfn_shared.layers import AttentionProjections, fuse_enabled
 from ..._lightpfn_shared.mlp import MLP as MLP
 
 
-class Attention(nn.Module):
-    """Multi-head attention with separate query and key/value inputs.
-
-    kv_heads_query < n_heads lets a set of queries use only the first key/value heads (multi-query
-    attention for test rows, as in TabPFN-3.5): keys/values of the other heads never need to be
-    cached for prediction."""
-
-    def __init__(self, dim, n_heads, scaling=False, *, qk_norm=False):
-        super().__init__()
-        assert dim % n_heads == 0
-        self.n_heads, self.head_dim = n_heads, dim // n_heads
-        self.q = nn.Linear(dim, dim, bias=False)
-        self.kv = nn.Linear(dim, 2 * dim, bias=False)
-        self.out = nn.Linear(dim, dim, bias=False)
-        nn.init.zeros_(self.out.weight)
-        self.scaling = SoftmaxScaling(n_heads, self.head_dim) if scaling else None
-        if qk_norm:
-            self.q_norm = RMSNorm(self.head_dim, eps=1e-6, elementwise_affine=False)
-            self.k_norm = RMSNorm(self.head_dim, eps=1e-6, elementwise_affine=False)
-
-    def split(self, x):
-        B, L, _ = x.shape
-        return x.view(B, L, self.n_heads, self.head_dim).transpose(1, 2)  # (B, H, L, D)
-
-    def keys_values(self, x):
-        k, v = self.kv(x).chunk(2, dim=-1)
-        k = self.split(k)
-        if hasattr(self, "k_norm"):
-            k = self.k_norm(k)
-        return k, self.split(v)
-
+class Attention(AttentionProjections):
+    norm_class = RMSNorm
     # The ICL stage can override the kernel. Keep the feature stages and
     # task readout independent, including their native batch slicing.
     dispatch_heads = None
@@ -69,9 +40,7 @@ class Attention(nn.Module):
     def attend(self, x, k, v, mask=None, q_rope=None, kv_heads=None, scale_cache=None):
         """x: (B, Lq, dim) queries; k, v: (B, Hkv, Lk, D). kv_heads=h: all query heads use the
         first h key/value heads."""
-        q = self.split(self.q(x))
-        if hasattr(self, "q_norm"):
-            q = self.q_norm(q)
+        q = self.queries(x)
         if q_rope is not None:
             q = q_rope(q)
         if self.scaling is not None:

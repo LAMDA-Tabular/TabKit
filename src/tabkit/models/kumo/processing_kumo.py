@@ -7,7 +7,7 @@ from .recipe import KumoRecipe, SampledSupport
 
 
 class KumoContext(MemberwiseKVContext):
-    cache_mode = "kv"
+    squeeze_single_member = True
     recipe_class = KumoRecipe
     pool_in_first_member_order = True
     regression_score_width = 999
@@ -16,7 +16,7 @@ class KumoContext(MemberwiseKVContext):
     def _transform_members(members, inputs):
         return [member.features(*inputs) for member in members]
 
-    def _run(self, group, inputs, target, state):
+    def _member_inputs(self, group, inputs, target):
         features, labels, masks = [], [], []
         sampled = isinstance(target, SampledSupport)
         values = None if sampled else self._features(group, inputs)
@@ -27,28 +27,22 @@ class KumoContext(MemberwiseKVContext):
                 x = member.features(*blocks)
             else:
                 x, labels_in = values[position], target
-            y = (
-                member.offset.new_empty(0)
-                if labels_in is None
-                else self.recipe.targets(member, labels_in)
-            )
+            if labels_in is not None:
+                y = self.recipe.targets(member, labels_in)
+                labels.append(member.codebook[:, y] if member.codebook is not None else y)
             mask = member.categorical_mask
             if member.codebook is not None:
-                y = member.codebook[:, y]
                 tasks = member.codebook.size(0)
                 x = x.expand(tasks, *x.shape)
                 mask = mask.expand(tasks, -1)
             features.append(x)
-            labels.append(y)
             masks.append(mask)
 
         def combine(parts):
             return parts[0] if len(group) == 1 else torch.stack(parts)
 
-        x, y, mask = combine(features), combine(labels), combine(masks)
         dtype = next(self.network.parameters()).dtype
-        out = self.network(
-            x.to(dtype), y.to(dtype) if y.is_floating_point() else y, mask, cache=state,
-            cache_mode=self.cache_mode,
-        )
-        return (out,) if len(group) == 1 else out.unbind(0)
+        y = combine(labels) if labels else None
+        if y is not None and y.is_floating_point():
+            y = y.to(dtype)
+        return combine(features).to(dtype), y, combine(masks)

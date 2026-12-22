@@ -456,16 +456,16 @@ def test_chunked_cache_only_and_explicit_replay(lattice_checkpoint, device):
         "ROW_CONFIG": {"max_batch_cells": 22},
         "ICL_CONFIG": {"max_batch_cells": 22},
     })
-    model.forward_with_cache(X_train=x[:, :11], y_train=y, inference_config=config)
-    cache = model._cache
-    model.clear_cache()
+    cache = model.encode_support(x[:, :11], y, inference_config=config)
+    # Interleave a different table on the same weights before replaying the first.
+    other = model.encode_support(-x[:, :11], y, inference_config=config)
+    model.decode_query(-x[:, 11:], other, inference_config=config)
     for _ in range(2):
-        actual = model.forward_with_cache(X_test=x[:, 11:], cache=cache, inference_config=config)
-        assert model._cache is None
+        actual = model.decode_query(x[:, 11:], cache, inference_config=config)
         torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-5)
 
     # The final group and last query can both be singletons.
     tokens = model.row_interactor.cls_tokens.clone()
-    last = model.forward_with_cache(X_test=x[:1, -1:], cache=cache.slice_batch(0, 1), inference_config=config)
+    last = model.decode_query(x[:1, -1:], cache.slice_batch(0, 1), inference_config=config)
     torch.testing.assert_close(last, expected[:1, -1:], rtol=1e-4, atol=1e-5)
     torch.testing.assert_close(model.row_interactor.cls_tokens, tokens, rtol=0, atol=0)

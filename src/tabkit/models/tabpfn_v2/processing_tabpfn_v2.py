@@ -219,12 +219,7 @@ class CachedEnsemble:
                 x = x.to(self.precision)
             y = torch.as_tensor(member.y, device=self.device, dtype=x.dtype)
             with torch.autocast(self.device.type, enabled=auto):
-                _, cache = net(
-                    x[:, None],
-                    y[:, None],
-                    return_kv_cache=True,
-                    performance_options=options,
-                )
+                cache = net.encode_support(x[:, None], y[:, None], performance_options=options)
             if self.member_caches is None:
                 caches.append(cache)
             else:
@@ -262,13 +257,7 @@ class CachedEnsemble:
             if isinstance(self.precision, torch.dtype):
                 x = x.to(self.precision)
             with torch.autocast(self.device.type, enabled=autocast):
-                logits = net(
-                    x[:, None],
-                    None,
-                    kv_cache=cache,
-                    x_is_test_only=True,
-                    performance_options=option,
-                )
+                logits = net.decode_query(x[:, None], cache, performance_options=option)
             yield self._scores(logits[:, 0])
 
 

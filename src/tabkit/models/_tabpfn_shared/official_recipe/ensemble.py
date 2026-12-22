@@ -314,8 +314,8 @@ class ReleaseEnsemble:
         if isinstance(self.precision, torch.dtype):
             x = x.to(self.precision)
         with torch.autocast(self.device.type, enabled=autocast):
-            _, cache = model(
-                x, y.to(x.dtype), self.task, return_kv_cache=True,
+            cache = model.encode_support(
+                x, y.to(x.dtype), self.task,
                 performance_options=self._performance_options(0, autocast, len(indices)),
             )
         state = {"network": _pack(cache), "bounds": bounds, "targets": y}
@@ -347,9 +347,8 @@ class ReleaseEnsemble:
             if isinstance(self.precision, torch.dtype):
                 x = x.to(self.precision)
             with torch.autocast(self.device.type, enabled=autocast):
-                logits = model(
-                    x, y.to(x.dtype), self.task, kv_cache=cache,
-                    x_is_test_only=True, performance_options=option,
+                logits = model.decode_query(
+                    x, cache, labels=y.to(x.dtype), task_type=self.task, performance_options=option
                 )
             yield self._scores(logits)
 

@@ -5,7 +5,7 @@ from itertools import islice
 import torch
 
 from ...context import MemberBatchContext
-from .layers.network import Context
+from .layers.tables import Context
 
 
 class CachedMembers(MemberBatchContext):

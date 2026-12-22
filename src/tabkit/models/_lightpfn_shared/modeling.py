@@ -21,14 +21,21 @@ class LightPFNFamilyBackbone(ReleasedTabBackbone):
     read_checkpoint = staticmethod(read_lightpfn_checkpoint)
     restore_fp16 = True
 
-    def forward(self, x, y, categorical_mask=None):
-        """Encode the labeled prefix once, then score every query in input order."""
-        support, query = x[:, : y.size(1)], x[:, y.size(1) :]
+    def encode_support(self, support, labels, categorical_mask=None):
+        """Build the column, ICL and retrieval state for one encoded table batch."""
         if self.config.task == "regression":
-            context = self.network.encode(support, y, cat=categorical_mask, regression=True)
-            return self.network.predict_quantiles(context, query)
-        context = self.network.encode(support, y, cat=categorical_mask, n_classes=int(y.max()) + 1)
-        return self.network.predict_logits(context, query)
+            return self.network.encode(support, labels, cat=categorical_mask, regression=True)
+        return self.network.encode(support, labels, cat=categorical_mask, n_classes=int(labels.max()) + 1)
+
+    def decode_query(self, query, state):
+        if self.config.task == "regression":
+            return self.network.predict_quantiles(state, query)
+        return self.network.predict_logits(state, query)
+
+    def forward(self, x, y, categorical_mask=None):
+        boundary = y.size(1)
+        state = self.encode_support(x[:, :boundary], y, categorical_mask)
+        return self.decode_query(x[:, boundary:], state)
 
     def table_backend(self, **options):
         options.setdefault("device", str(self.device))

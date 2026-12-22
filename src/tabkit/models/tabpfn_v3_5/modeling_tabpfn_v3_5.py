@@ -198,6 +198,15 @@ class _TabPFN35Task(TabPFNTaskMixin):
 
     default_table_recipe = "official"
 
+    def _cache_mode(self, cache_mode):
+        attn = self.network.icl_blocks[0].icl_attention
+        return icl_cache_mode(
+            cache_mode,
+            attn.num_heads,
+            attn.num_kv_heads_test or attn.num_kv_heads,
+            kv_dtype=group_setting(self.config.kv_cache_dtype, "icl"),
+        )
+
     def prepare_context(
         self,
         x,
@@ -208,13 +217,7 @@ class _TabPFN35Task(TabPFNTaskMixin):
         cache_mode="auto",
         recipe=None,
     ):
-        attn = self.network.icl_blocks[0].icl_attention
-        mode = icl_cache_mode(
-            cache_mode,
-            attn.num_heads,
-            attn.num_kv_heads_test or attn.num_kv_heads,
-            kv_dtype=group_setting(self.config.kv_cache_dtype, "icl"),
-        )
+        mode = self._cache_mode(cache_mode)
         return self._prepare_table(
             x, y, categorical_columns, recipe, cache_mode=mode, stream_from_cpu=stream_from_cpu
         )

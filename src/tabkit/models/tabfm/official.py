@@ -27,7 +27,6 @@ from ...task import (
     TabSchema,
     context_labels,
 )
-from .official_forward import release_embeddings
 
 
 def _is_date(series):
@@ -222,10 +221,8 @@ class GoogleTabFMSupport(MemberBatchContext):
 
         def encode(member):
             train, y, mask = self._support_inputs(member)
-            state = {}
             with torch.autocast(y.device.type, enabled=False):
-                release_embeddings(self.head.network, self._features(train), y, mask, store=state, cache_mode=mode)
-            return state
+                return self.head.network.encode_support(self._features(train), y, mask, cache_mode=mode)
 
         self.fit_groups(self.members, encode, stream_from_cpu=stream_from_cpu)
         for view in self.views.values():
@@ -288,9 +285,7 @@ class GoogleTabFMSupport(MemberBatchContext):
                     values = query[None] if prepared else self._features(query)
 
                     def decode(batch):
-                        return net.icl_block.head(
-                            release_embeddings(net, batch, None, mask, cache=state, cache_mode=self.cache_mode)
-                        )
+                        return net.decode_query(batch, state, mask, cache_mode=self.cache_mode)
 
                     result = forward_query_batches(values, decode)
             result = result[0].float().cpu().numpy()

@@ -17,21 +17,8 @@ import math
 import torch
 import torch.nn.functional as F
 
-N_COUNT = 3  # log1p(rows the statistics use), log1p(other rows of the category), their fraction of the rows
-
-
-def _keys(x):
-    """Category keys: the values, with missing values as one key that sorts last."""
-    x = x.float()
-    return torch.where(torch.isnan(x), torch.full_like(x, math.inf), x)
-
-
-def _features(counts, n_used, n_freq, prior, n, smooth):
-    """counts (..., C) class counts of the rows used, n_used/n_freq (...) row counts, prior (B, C)
-    broadcastable to counts; returns (..., C + N_COUNT)."""
-    delta = (counts - n_used[..., None] * prior) / (n_used[..., None] + smooth)
-    cnt = torch.stack([torch.log1p(n_used) / 4, torch.log1p(n_freq) / 4, n_freq / n], -1)
-    return torch.cat([delta, cnt], -1)
+from ..._lightpfn_shared.layers import N_COUNT as N_COUNT
+from ..._lightpfn_shared.layers import category_features, category_keys
 
 
 def context_stats(x, y, cat, n_classes, smooth=1.0, perm=None, generator=None):
@@ -54,7 +41,7 @@ def context_stats(x, y, cat, n_classes, smooth=1.0, perm=None, generator=None):
     # the categorical columns of each task first, in order; the tail of a task with fewer is padding
     cols = torch.argsort((~cat).to(torch.int8), dim=1, stable=True)[:, :mc]  # (B, mc)
     valid = torch.gather(cat, 1, cols)
-    keys = _keys(torch.gather(x, 2, cols[:, None].expand(B, n, mc)))
+    keys = category_keys(torch.gather(x, 2, cols[:, None].expand(B, n, mc)))
     if perm is None:
         if generator is None:
             perm = torch.argsort(torch.rand(B, n, device=dev), 1)
@@ -101,7 +88,7 @@ def context_stats(x, y, cat, n_classes, smooth=1.0, perm=None, generator=None):
     prior = (torch.zeros(B, 1, 1, C, device=dev) if regression else
              F.one_hot(y.long(), C).float().mean(1)[:, None, None])  # (B, 1, 1, C)
     n_used = (ar - first).float()
-    feats = _features(prefix[..., :C], n_used, (last - first).float(), prior, n, smooth) * valid[:, None, :, None]
+    feats = category_features(prefix[..., :C], n_used, (last - first).float(), prior, n, smooth) * valid[:, None, :, None]
     out = torch.zeros(B, n, mc, feats.shape[-1], device=dev)
     out.scatter_(1, rows[..., None].expand_as(feats), feats)
     full = torch.zeros(B, n, m, feats.shape[-1], device=dev)
@@ -118,7 +105,7 @@ def query_stats(table, x):
     B, M, m = x.shape
     cols, valid, keys, total = table["cols"], table["valid"], table["keys"], table["total"]
     mc, n_keys, C = keys.shape[1], keys.shape[2], total.shape[-1]
-    q = _keys(torch.gather(x, 2, cols[:, None].expand(B, M, mc))).transpose(1, 2).contiguous()  # (B, mc, M)
+    q = category_keys(torch.gather(x, 2, cols[:, None].expand(B, M, mc))).transpose(1, 2).contiguous()  # (B, mc, M)
     pos = torch.searchsorted(keys, q).clamp(max=n_keys - 1)
     hit = torch.gather(keys, 2, pos) == q
     counts = torch.gather(total, 2, pos[..., None].expand(B, mc, M, C)) * hit[..., None]
@@ -126,7 +113,7 @@ def query_stats(table, x):
         counts, n_used = counts[..., :-1], counts[..., -1]
     else:
         n_used = counts.sum(-1)
-    feats = _features(counts, n_used, n_used, table["prior"], table["n"], table["smooth"])
+    feats = category_features(counts, n_used, n_used, table["prior"], table["n"], table["smooth"])
     feats = (feats * valid[:, :, None, None]).transpose(1, 2)  # (B, M, mc, F)
     full = torch.zeros(B, M, m, feats.shape[-1], device=x.device)
     full.scatter_(2, cols[:, None, :, None].expand_as(feats), feats)

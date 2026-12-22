@@ -13,13 +13,17 @@ import torch.nn.functional as F
 from torch import nn
 
 from ....batching import cuda_available_bytes
-from ....nn.attention import SDPA_MAX_BATCH, batched_sdpa as sdpa
+from ....nn.attention import SDPA_MAX_BATCH
+from ....nn.attention import batched_sdpa as sdpa
 from ....nn.kv_cache import KVCacheEntry, prepare_context_kv
 from ..._lightpfn_shared.layers import (
-    FoldedRMSNorm, SoftmaxScaling, apply_rope_tables, fuse_enabled,
+    AttentionProjections,
+    FoldedRMSNorm,
+    SoftmaxScaling,
+    apply_rope_tables,
+    fuse_enabled,
 )
 from ..._lightpfn_shared.mlp import MLP as MLP
-
 
 # Inference ICL context blocks on long contexts work on row chunks of about this many tokens (all tasks of a batch
 # together): their activations then stay O(chunk) instead of O(context) (Block.anchor_ctx_inplace,
@@ -82,42 +86,10 @@ def flash_sdpa_lse(q, k, v):
         return None
 
 
-class Attention(nn.Module):
-    """Multi-head attention with separate query and key/value inputs.
-
-    kv_heads_query < n_heads lets a set of queries use only the first key/value heads (multi-query
-    attention for test rows, as in TabPFN-3.5): keys/values of the other heads never need to be
-    cached for prediction."""
-
-    def __init__(self, dim, n_heads, scaling=False, *, qk_norm=False):
-        super().__init__()
-        assert dim % n_heads == 0
-        self.n_heads, self.head_dim = n_heads, dim // n_heads
-        self.q = nn.Linear(dim, dim, bias=False)
-        self.kv = nn.Linear(dim, 2 * dim, bias=False)
-        self.out = nn.Linear(dim, dim, bias=False)
-        nn.init.zeros_(self.out.weight)
-        self.scaling = SoftmaxScaling(n_heads, self.head_dim) if scaling else None
-        if qk_norm:
-            self.q_norm = nn.RMSNorm(self.head_dim, eps=1e-6, elementwise_affine=False)
-            self.k_norm = nn.RMSNorm(self.head_dim, eps=1e-6, elementwise_affine=False)
-
-    def split(self, x):
-        B, L, _ = x.shape
-        return x.view(B, L, self.n_heads, self.head_dim).transpose(1, 2)  # (B, H, L, D)
-
-    def keys_values(self, x):
-        k, v = self.kv(x).chunk(2, dim=-1)
-        k = self.split(k)
-        if hasattr(self, "k_norm"):
-            k = self.k_norm(k)
-        return k, self.split(v)
-
+class Attention(AttentionProjections):
     def _attend_o(self, x, k, v, mask=None, q_rope=None, kv_heads=None, q_rope_tables=None, n_keys=None):
         """Attention output before self.out: (B, Lq, dim)."""
-        q = self.split(self.q(x))
-        if hasattr(self, "q_norm"):
-            q = self.q_norm(q)
+        q = self.queries(x)
         if q_rope_tables is not None:
             tables, interleaved, skip = q_rope_tables
             q = apply_rope_tables(q, tables, interleaved, skip)

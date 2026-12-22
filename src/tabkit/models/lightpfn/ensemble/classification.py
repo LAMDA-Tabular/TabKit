@@ -8,9 +8,7 @@ estimator with stratification, so every class (even one with a single row) stays
 
 import copy
 import dataclasses
-import logging
 import warnings
-from contextlib import nullcontext
 from numbers import Integral
 
 import numpy as np
@@ -19,26 +17,37 @@ from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.utils.multiclass import check_classification_targets
 from sklearn.utils.validation import check_is_fitted, validate_data
 
-from ....inference.threads import estimator_threads
+from tabkit.models.lightpfn.device import kind, resolve_device
+
 from ....callbacks import grouped_members
-from ..._lightpfn_shared.classification import LightPFNClassPooling
+from ....inference.threads import estimator_threads
+from ..._lightpfn_shared.batching import bounded_query_rows
+from ..._lightpfn_shared.classification import LightPFNClassifierMixin
+from ..._lightpfn_shared.layers import fuse_enabled
+from ..._lightpfn_shared.precision import (
+    context_isfinite,
+    execution_device,
+    fast_fp16,
+    owned_for_move,
+    shared_inference_nets,
+    source_state,
+)
 from ..._lightpfn_shared.preprocessing import (
     AUTO_MAX_LEVELS,
     categorical_mask,
-    is_frame as _is_frame,
     column_index,
-    encode_frame as _encode_frame,
-    fit_categories as _fit_categories,
     stratified_subsample,
 )
-from ..checkpoint import weights as release_weights
-from tabkit.models.lightpfn.device import kind, resolve_device
-from ..._lightpfn_shared.batching import bounded_query_rows
-from ..._lightpfn_shared.layers import fuse_enabled
-from ..._lightpfn_shared.precision import (
-    execution_device, owned_for_move,
-    shared_fp16_view, shared_inference_nets, source_state,
+from ..._lightpfn_shared.preprocessing import (
+    encode_frame as _encode_frame,
 )
+from ..._lightpfn_shared.preprocessing import (
+    fit_categories as _fit_categories,
+)
+from ..._lightpfn_shared.preprocessing import (
+    is_frame as _is_frame,
+)
+from ..checkpoint import weights as release_weights
 
 # Inference pieces, in cells (rows x features, times the estimators of a batch); measured on an 8-core
 # CPU and an RTX 5090 (inference section of the technical report).
@@ -53,7 +62,7 @@ def auto_categorical(X, max_levels=AUTO_MAX_LEVELS):
     return categorical_mask(X, max_levels, infinities_missing=False, time_as_ticks=False)
 
 
-class LightPFNClassifier(LightPFNClassPooling, ClassifierMixin, BaseEstimator):
+class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator):
     """device: "auto" (default: CUDA/ROCm through torch, else a Vulkan GPU of any vendor, else the CPU; the
     environment variable LIGHTPFN_DEVICE can replace it), or explicitly "cuda[:i]", "vulkan[:i]", "cpu".
     On "vulkan" the network runs on lightpfn.vulkan (wgpu); a training set too large for the GPU's buffers
@@ -265,7 +274,7 @@ class LightPFNClassifier(LightPFNClassPooling, ClassifierMixin, BaseEstimator):
         if self.precision == "fp16" and kind(self.fit_device_) != "cuda":
             raise ValueError('precision="fp16" requires a CUDA/ROCm fit device.')
         self.precision_ = "fp16" if kind(self.fit_device_) == "cuda" and (
-            self.precision == "fp16" or self.precision == "auto" and _fast_fp16(self.fit_device_) and
+            self.precision == "fp16" or self.precision == "auto" and fast_fp16(self.fit_device_) and
             len(plans[0][0]) * X.shape[1] >= FP16_MIN_CELLS) else "fp32"
         self._fitted_precision = self.precision_
         self.members_ = []
@@ -301,41 +310,9 @@ class LightPFNClassifier(LightPFNClassPooling, ClassifierMixin, BaseEstimator):
         elif kind(self.fit_device_) == "vulkan":
             self.fit_net_.eng.finish()
 
-    def _autocast(self):
-        # No autocast context at all on the original fp32/CPU/Vulkan paths.
-        return torch.autocast("cuda", dtype=torch.float16) if self.precision_ == "fp16" else nullcontext()
-
     def _clear_fp16_net(self):
         self.__dict__.pop("_fp16_net", None)
         self.__dict__.pop("_fp16_source", None)
-
-    def __getstate__(self):
-        state = super().__getstate__().copy()
-        state.pop("_fp16_net", None)
-        state.pop("_fp16_source", None)
-        return state
-
-    def _inference_net(self):
-        """A lazy inference view: share all FP32 parameters except the Block projections.
-
-        Casting once has the same rounding as autocast's FP32 -> FP16 cast. Keep the original
-        network for retries and device moves. Direct eval-time weight mutation requires refit
-        with a fresh model (as for the folded network itself). The view is cached per source
-        network (_FP16_VIEWS): classifiers sharing one folded network share one view; a device
-        move or a replaced parameter rebuilds it, an in-place weight edit does not.
-        """
-        net = self.fit_net_
-        if (self.precision_ != "fp16" or kind(self.fit_device_) != "cuda" or
-                not getattr(net, "is_folded", False) or not fuse_enabled("halfw")):
-            return net
-        if getattr(self, "_fp16_source", None) is not net:
-            half = shared_fp16_view(net)
-            self._fp16_net, self._fp16_source = half, net
-        return self._fp16_net
-
-    def _precision_fallback(self, block):
-        self.n_precision_fallbacks_ += 1
-        logging.getLogger("lightpfn").debug("Non-finite fp16 %s; retrying in fp32", block)
 
     def _encode_members(self, X, y, plans):
         with self._autocast():
@@ -359,7 +336,7 @@ class LightPFNClassifier(LightPFNClassPooling, ClassifierMixin, BaseEstimator):
                 kw["cat_perm"] = torch.from_numpy(np.stack([order for _, _, _, order in part])).to(tdev)
             ctx = net.encode(Xt, yt, slots=st, n_classes=len(self.classes_), chunk_cells=self._chunk_cells(), **kw)
             if self.precision_ == "fp16":
-                if not _context_isfinite(ctx):
+                if not context_isfinite(ctx):
                     self._precision_fallback("context group")
                     with torch.autocast("cuda", enabled=False):
                         ctx = self.fit_net_.encode(Xt, yt, slots=st, n_classes=len(self.classes_),
@@ -369,25 +346,6 @@ class LightPFNClassifier(LightPFNClassPooling, ClassifierMixin, BaseEstimator):
             # (feature order, context): one estimator per entry as before, or (G, m) orders for a batch of G
             feats = part[0][1] if len(part) == 1 else np.stack([feats for _, feats, _, _ in part])
             self.members_.append((feats, ctx))
-
-    def _choose_backend(self, n, m):
-        """The network and device of this fit: the classifier's, or the CPU when a Vulkan device chosen by
-        "auto" cannot hold one estimator's caches and scratch buffers."""
-        self.fit_device_, self.fit_net_ = self.device_, self.net_
-        if kind(self.device_) == "vulkan" and self.net_.train_capacity(n, m) < 1:
-            self._use_cpu(f"{n} x {m} training cells exceed a Vulkan cache/scratch buffer limit; "
-                          "lower max_context or use device='cpu'")
-
-    def _use_cpu(self, msg):
-        if not resolve_device_was_auto(self.device):
-            raise MemoryError(msg)
-        warnings.warn(msg + ": running this fit on the CPU", RuntimeWarning, stacklevel=3)
-        if self.cpu_net_ is None:
-            self.cpu_net_ = self.model_.folded() if self.fold else self.model_
-        self.fit_device_, self.fit_net_ = "cpu", self.cpu_net_
-
-    def _tensor_device(self):
-        return "cpu" if kind(self.fit_device_) == "vulkan" else self.fit_device_
 
     @torch.inference_mode()
     @grouped_members
@@ -517,58 +475,3 @@ def _to_device(obj, device, float32=False):
     if isinstance(obj, (list, tuple)):
         return type(obj)(_to_device(v, device, float32) for v in obj)
     return obj
-
-
-def _fast_fp16(device):
-    """auto uses fp16 only where tensor cores / packed fp16 make it fast: NVIDIA compute capability 7.0+
-    (and the P100, 6.0) or any ROCm GPU (gfx9+, all with packed fp16). Explicit precision="fp16" skips this."""
-    if torch.version.hip is not None:
-        return True
-    major, minor = torch.cuda.get_device_capability(torch.device(device))
-    return major >= 7 or (major, minor) == (6, 0)
-
-
-def _floating_tensors(obj, path=()):
-    if isinstance(obj, torch.Tensor) and obj.is_floating_point():
-        yield path, obj
-    elif dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        for f in dataclasses.fields(obj):
-            yield from _floating_tensors(getattr(obj, f.name), path + (f.name,))
-    elif isinstance(obj, dict):
-        for key, value in obj.items():
-            yield from _floating_tensors(value, path + (key,))
-    elif isinstance(obj, (list, tuple)):
-        for i, value in enumerate(obj):
-            yield from _floating_tensors(value, path + (i,))
-
-
-def _context_isfinite(ctx):
-    checks = []
-    activations = {}
-    for path, tensor in _floating_tensors(ctx):
-        # These two metadata arrays deliberately use +inf for missing values/padding.
-        # Neither is an activation produced by autocast.
-        if path == ("stats", "sorted"):
-            padding = torch.arange(tensor.shape[-1], device=tensor.device) >= ctx.stats["cnt"][..., None]
-            valid = torch.isfinite(tensor) | (padding & torch.isposinf(tensor))
-        elif path == ("extra", "cat_table", "keys"):
-            valid = torch.isfinite(tensor) | torch.isposinf(tensor)
-        elif tensor.device.type == "cuda":
-            if tensor.numel():
-                activations.setdefault((tensor.device, tensor.dtype), []).append(tensor)
-            continue
-        else:
-            valid = torch.isfinite(tensor)
-        checks.append(valid.all())
-    if activations:
-        # The infinity norm is finite exactly when every activation is finite.
-        # Multi-tensor reductions avoid three kernel launches per cache tensor;
-        # float64 regression target units keep their dtype throughout the check.
-        norms = [norm for group in activations.values() for norm in torch._foreach_norm(group, float("inf"))]
-        checks.append(torch.isfinite(torch.stack(norms)).all())
-    # Only the final boolean crosses to the host, once per estimator group.
-    return bool(torch.stack(checks).all()) if checks else True
-
-
-def resolve_device_was_auto(device):
-    return device is None or str(device).strip().lower() == "auto"

@@ -7,6 +7,7 @@ from torch.utils._pytree import tree_map
 from ..context import CacheBlock, MemberBatchContext
 from ..member_cache import iter_group_queries, iter_member_outputs
 from ..modeling_outputs import fitted_tensor_output
+from ..modeling_utils import categorical_mask_for
 from ..prepared_query import PreparedQuery
 from ..postprocessing import (
     align_class_logits, mean_array_members, mean_members, normalize_member_probabilities,
@@ -274,13 +275,42 @@ class MemberRecipeContext(MemberBatchContext):
         self.cache = cache
 
 
-class MemberwiseKVContext(MemberRecipeContext):
-    """Share joint, prefill and cached query execution for a fixed member recipe.
+class ProjectedCacheNetwork(torch.nn.Module):
+    """Networks whose column and row attention fill a shared projection dictionary."""
 
-    The recipe encodes support and queries and restores individual scores.
-    A family implements _run. In _run, state=None means a
-    joint forward, an empty dict records context and target=None replays it.
+    def encode_support(self, support, labels, mask, *, cache_mode):
+        state = {}
+        self(support, labels, mask, cache=state, cache_mode=cache_mode)
+        return state
+
+    def decode_query(self, query, state, mask, *, cache_mode):
+        # The network uses the label axis to locate the end of the support prefix.
+        empty = query.new_empty((*query.shape[:-2], 0))
+        return self(query, empty, mask, cache=state, cache_mode=cache_mode)
+
+
+class MaskedSupportMixin:
+    """Keep the fitted column mask and cache mode with a tensor episode."""
+
+    def encode_support(self, support, labels, categorical_mask=None, *, cache_mode="auto"):
+        mask = categorical_mask_for(support, categorical_mask)
+        mode = self._cache_mode(cache_mode)
+        return mask, mode, self.network.encode_support(support, labels, mask, cache_mode=mode)
+
+    def decode_query(self, query, state):
+        mask, mode, cache = state
+        return self.network.decode_query(query, cache, mask, cache_mode=mode)
+
+
+class MemberwiseKVContext(MemberRecipeContext):
+    """Run fixed member recipes with a joint forward or reusable support.
+
+    Families implement _member_inputs and return features, optional labels
+    and column masks. Only a joint forward or prefill needs labels.
     """
+
+    cache_mode = "kv"
+    squeeze_single_member = False
 
     pool_in_first_member_order = False
     regression_score_width = 1
@@ -322,9 +352,8 @@ class MemberwiseKVContext(MemberRecipeContext):
         *inputs, target = self.recipe.take_context()
 
         def encode(group):
-            state = {}
-            self._run(group, inputs, target, state)
-            return state
+            support, labels, mask = self._member_inputs(group, inputs, target)
+            return self.network.encode_support(support, labels, mask, cache_mode=self.cache_mode)
 
         self.fit_groups(self.groups, encode, stream_from_cpu=self.stream_from_cpu)
 
@@ -346,8 +375,18 @@ class MemberwiseKVContext(MemberRecipeContext):
     def _predict_batch(self, inputs, levels):
         return self._predict_groups(inputs, None, self.cache, levels)
 
+    def _score_group(self, group, inputs, target, state):
+        x, labels, mask = self._member_inputs(group, inputs, target)
+        if state is None:
+            scores = self.network(x, labels, mask)
+        else:
+            scores = self.network.decode_query(x, state, mask, cache_mode=self.cache_mode)
+        if self.squeeze_single_member and len(group) == 1:
+            return (scores,)
+        return scores.unbind(0)
+
     def _window_scores(self, group, inputs, state):
-        predictions = self._run(group, inputs, None, state)
+        predictions = self._score_group(group, inputs, None, state)
         return [
             self.recipe.scores(self.recipe.members[i], pred)
             for i, pred in zip(group, predictions, strict=True)
@@ -381,7 +420,7 @@ class MemberwiseKVContext(MemberRecipeContext):
 
     def _group_outputs(self, inputs, target, cache):
         def forward(group, state):
-            return self._run(group, inputs, target, state)
+            return self._score_group(group, inputs, target, state)
 
         return self._member_outputs(
             forward, cache=cache, parameter=next(self.network.parameters()),

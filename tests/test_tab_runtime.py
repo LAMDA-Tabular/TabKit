@@ -120,6 +120,35 @@ def test_batch_first_tensor_forward_and_hooks(name):
     torch.testing.assert_close(head.forward_tables(tables, y), expected)
 
 
+@pytest.mark.parametrize("name", [
+    "Kumo-Tabular-Small", "TabFM", "Seldon-Mini", "Inpriora", "LightPFN", "LightPFN-2", "Nori",
+    "TabICL", "TabICLv2", "Lattice-tiny", "Xiaomi-TabLDM", "FTFM",
+    "TabPFNv2", "RealTabPFN-2.5", "TabPFN-2.6", "TabPFN-3", "TabPFN-3.5-Fast",
+])
+@torch.no_grad()
+def test_encoded_support_replays_independent_queries(name):
+    regression = {"Nori", "LightPFN-2", "Seldon-Mini", "TabICLv2", "RealTabPFN-2.5", "TabPFN-3"}
+    task = "regression" if name in regression else "classification"
+    assert task in tk.model_info(name)["native"]["encoded_support"]
+    factory = tk.AutoModelForTabRegression if task == "regression" else tk.AutoModelForTabClassification
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(15)
+        head = factory.from_name(name, interface="native", **small_config(name, task)).eval()
+        x = torch.randn(2, 21, 4)
+        y = torch.randn(2, 16) if task == "regression" else torch.arange(16).repeat(2, 1) % 3
+        options = {}
+        if head.uses_categorical_mask:
+            x[:, :, 0] = torch.randint(3, (2, 21))
+            options["categorical_mask"] = torch.tensor([[True, False, False, False]]).expand(2, -1)
+        expected = head.forward_tables(x, y, **options)
+        state = head.encode_support(x[:, :16], y, **options)
+        first, last = x[:, 16:].split(3, dim=1)
+        tail = head.decode_query(last, state)
+        actual = torch.cat((head.decode_query(first, state), tail), dim=1)
+        torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(head.decode_query(last, state), tail)
+
+
 def test_independent_tables_preserve_labels_and_gradients():
     name = "Inpriora"
     head = tk.AutoModelForTabClassification.from_name(

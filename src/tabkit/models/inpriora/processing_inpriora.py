@@ -211,11 +211,11 @@ class InprioraContext(ManagedCache):
             part = slice(start, start + size)
             try:
                 with runner.context():
-                    cache = self.owner.network.build_cache(
+                    cache = self.owner.encode_support(
                         self._tensor(features[part]),
                         self._tensor(labels[part]),
-                        mode,
-                        self._tensor(ranks[0][part]) if ranks else None,
+                        cache_mode=mode,
+                        ranks=self._tensor(ranks[0][part]) if ranks else None,
                     )
                 if groups.stream_from_cpu and isinstance(cache.icl, StackCache):
                     cache.icl = cache.icl.for_host_offload()
@@ -329,10 +329,8 @@ class InprioraContext(ManagedCache):
                             subset = subset.to(self.device, torch.float32)
 
                         def block(a, b):
-                            output = network.predict_query(
-                                x[:, a:b],
-                                subset,
-                                None if rank is None else rank[:, a:b],
+                            output = self.owner.decode_query(
+                                x[:, a:b], subset, ranks=None if rank is None else rank[:, a:b]
                             )
                             if sum_buckets:
                                 return self._bucket_sum(output, method, members)

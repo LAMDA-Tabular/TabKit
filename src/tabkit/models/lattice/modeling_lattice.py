@@ -14,6 +14,7 @@ from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from ...nn.attention import configure_attention_layer, group_setting
 from ...nn.rotary import RotaryEmbedding
 from ...postprocessing import QuantileToDistribution
+from .._quantile_icl import QuantileSupportMixin
 from .._tabicl_shared.network import TabICLNetworkBase
 from .configuration_lattice import (
     LatticeArchitecture,
@@ -64,7 +65,7 @@ class LatticeNetwork(TabICLNetworkBase):
             config.row_num_cls,
         )
         self.embed_dim = width = config.embed_dim
-        self._cache = None
+        self.icl_nhead = config.icl_nhead
         block = dict(
             dropout=config.dropout,
             activation=config.activation,
@@ -269,7 +270,15 @@ class LatticeBackbone(TabModel):
         return self.network.query_embeddings(x, y, stage, cat_mask=cat_mask)
 
 
-class _LatticeHead(SupportSetPredictionMixin, LatticeBackbone):
+class _LatticeHead(QuantileSupportMixin, SupportSetPredictionMixin, LatticeBackbone):
+    default_cache_mode = "auto"
+
+    @staticmethod
+    def _support_stages(device, shape):
+        from .processing_lattice import stage_config
+
+        return stage_config(device, shape)
+
     tensor_query_requires = {"preprocessing": {"backend": "torch"}}
     row_embedding_site = ("network.icl_predictor.decoder", 0)
     feature_embedding_site = FeatureSite("network.col_embedder", prefix_tokens=True)

@@ -19,7 +19,7 @@ The architecture and these parameter descriptions are theirs.
 
 from __future__ import annotations
 
-from typing import Literal, Optional, Union
+from typing import Literal, Union
 
 from torch import nn
 
@@ -229,9 +229,6 @@ class TabAbax(TabICLNetworkBase):
             inference_mgr=StageRunner(enc_name="tf_icl", out_dim=out_dim),
             inference_config=EncoderStages,
         )
-
-        # KV cache for efficient inference
-        self._cache: Optional[TabAbaxCache] = None
 
     def _column_state(self, cache):
         return cache.col_cache, cache.second_col_cache

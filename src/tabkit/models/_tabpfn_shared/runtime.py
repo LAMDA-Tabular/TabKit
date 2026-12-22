@@ -27,6 +27,22 @@ class PerformanceOptions:
     kv_cache_format: str | None = None
 
 
+class TabPFNCacheMixin:
+    """Native row-first cache operations shared by TabPFN-2 and TabPFN-3 generations."""
+
+    def encode_support(self, support, labels, task_type=None, *, performance_options=None):
+        _, state = self(
+            support, labels, task_type, return_kv_cache=True, performance_options=performance_options
+        )
+        return state
+
+    def decode_query(self, query, state, *, labels=None, task_type=None, performance_options=None):
+        return self(
+            query, labels, task_type, kv_cache=state, x_is_test_only=True,
+            performance_options=performance_options,
+        )
+
+
 @dataclass(frozen=True)
 class EstimatorBatchBudget:
     rows: int

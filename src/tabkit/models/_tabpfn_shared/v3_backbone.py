@@ -16,7 +16,7 @@ from .cache import (
     finish_layer_cache,
 )
 from .encoding import ECDF_CONTEXT_KEY, TaskType, prepare_targets
-from .runtime import PerformanceOptions
+from .runtime import PerformanceOptions, TabPFNCacheMixin
 
 
 @dataclass
@@ -57,7 +57,7 @@ class EncodedTable:
         )
 
 
-class TabPFNV3Forward:
+class TabPFNV3Forward(TabPFNCacheMixin):
     """Shared sequence-first network API. Each generation owns its row encoder and readout."""
 
     def forward(

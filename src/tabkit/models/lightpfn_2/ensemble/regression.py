@@ -12,10 +12,8 @@ cell embeddings, categorical-statistics projections, column/row stages, ICL and 
 import copy
 import dataclasses
 import gc
-import logging
 import os
 import warnings
-from contextlib import nullcontext
 from numbers import Integral
 
 import numpy as np
@@ -25,23 +23,29 @@ from sklearn.utils.validation import check_array, check_consistent_length, check
 
 from tabkit.models.lightpfn.device import kind, resolve_device
 
-from ....inference.threads import estimator_threads
+from ....batching import cuda_available_bytes, query_window_budget, query_windows, request_batch_rows
 from ....callbacks import grouped_members, member_block, observing_members
+from ....inference.threads import estimator_threads
 from ....nn.kv_cache import QuantizedProjection
 from ....postprocessing import mean_members
-from ..layers._triton_ops import _is_oom
 from ....tab_tensor import TabTensor
-from ..._lightpfn_shared.preprocessing import column_index
-from ....batching import cuda_available_bytes, query_window_budget, query_windows, request_batch_rows
 from ..._lightpfn_shared.batching import bounded_query_rows
 from ..._lightpfn_shared.layers import fuse_enabled
-from ..member_groups import CachedMembers, prediction_members
-from ..layers.network import LightPFN, PermutedTable
+from ..._lightpfn_shared.precision import (
+    RegressionPrecisionMixin,
+    context_isfinite,
+    fast_fp16,
+    owned_for_move,
+    resolve_device_was_auto,
+    shared_inference_nets,
+    source_state,
+)
+from ..._lightpfn_shared.preprocessing import column_index
 from ..._lightpfn_shared.regression import TAUS
-from ..._lightpfn_shared.precision import owned_for_move, shared_fp16_view, shared_inference_nets, source_state
-from .views import (MAX_FEATURES, _EMPTY_CAT_PERM, _EMPTY_VIEW, active_columns, fit_cat_permuter, fit_iqr4s,
-                            top_columns, quantile_stratified_subsamples, update_stats_for_cols, update_stats_for_view,
-                            validate_feature_views)
+from ..layers._triton_ops import _is_oom
+from ..layers.network import LightPFN
+from ..layers.tables import PermutedTable
+from ..member_groups import CachedMembers, prediction_members
 from .classification import (
     BIG_TABLE_CELLS,
     CPU_BATCH_CELLS,
@@ -53,24 +57,34 @@ from .classification import (
     _apply_array_origins,
     _as_torch_array,
     _auto_gpu_max_context,
-    _context_isfinite,
-    _merge_view_stats,
     _dynamic_gpu_group,
-    _gpu_query_rows,
     _encode_frame,
-    _inf_to_nan,
-    _fast_fp16,
     _fit_array_origins,
     _fit_frame,
+    _gpu_query_rows,
+    _inf_to_nan,
     _is_frame,
+    _merge_view_stats,
     _numeric_array,
     _to_device,
     _to_gpu,
     auto_categorical,
     call_copy,
-    resolve_device_was_auto,
     retry_smaller_context,
     retry_smaller_queries,
+)
+from .views import (
+    _EMPTY_CAT_PERM,
+    _EMPTY_VIEW,
+    MAX_FEATURES,
+    active_columns,
+    fit_cat_permuter,
+    fit_iqr4s,
+    quantile_stratified_subsamples,
+    top_columns,
+    update_stats_for_cols,
+    update_stats_for_view,
+    validate_feature_views,
 )
 
 CPU_REG_MAX_CONTEXT = 50000
@@ -205,7 +219,7 @@ def _trapezoid_mean_gpu(q):
         return (0.001 * (q.sum(-1) + 0.5 * (q[:, 0] + q[:, -1]))).cpu().numpy()
 
 
-class V15Regressor:
+class V15Regressor(RegressionPrecisionMixin):
     def __init__(self, model, device="cpu", max_context=50000, seed=0, query_rows=4096, chunk_cells="auto",
                  n_estimators=4, precision="auto", log_skew=1.0, cache_context=True, batch_cells="auto",
                  feature_views="auto", icl_anchors="auto", oom_retry=False, max_features=None):
@@ -248,38 +262,6 @@ class V15Regressor:
             isinstance(device, str) and kind(device.strip().lower()) in ("cpu", "cuda", "mps")) else device
         self.max_context, self.seed, self.query_rows = max_context, seed, query_rows
         self.chunk_cells, self.batch_cells = chunk_cells, batch_cells
-
-    def _tensor_device(self):
-        dev = getattr(self, "fit_device_", self.device)
-        return torch.device("cpu" if dev is None or kind(str(dev).strip().lower()) in ("vulkan", "auto") else dev)
-
-    def _autocast(self):
-        if self.precision_ == "fp16":
-            return torch.autocast("cuda", dtype=torch.float16)
-        # Preserve the old CPU wrapper's disabled-autocast semantics even inside a caller's AMP scope.
-        tdev = self._tensor_device().type
-        return (torch.autocast(tdev, enabled=False)
-                if torch.is_autocast_enabled(tdev) else nullcontext())
-
-    def _inference_net(self):
-        if kind(getattr(self, "fit_device_", self.device)) == "vulkan":
-            return self._vk_net
-        if self.precision_ != "fp16" or not fuse_enabled("halfw"):
-            return self.model
-        if not hasattr(self, "_fp16_net"):
-            self._fp16_net = shared_fp16_view(self.model)
-        return self._fp16_net
-
-    def __getstate__(self):
-        state = self.__dict__.copy()
-        state.pop("_fp16_net", None)
-        state.pop("_vk_net", None)
-        state.pop("_vk_key", None)
-        return state
-
-    def _precision_fallback(self, block):
-        self.n_precision_fallbacks_ += 1
-        logging.getLogger("lightpfn").debug("Non-finite fp16 %s; retrying in fp32", block)
 
     def _chunk_cells(self):
         """Same frontend budget as LightPFNClassifier; None disables chunking."""
@@ -527,7 +509,7 @@ class V15Regressor:
                 self._use_cpu(f"{n_ctx} x {m} training cells exceed a Vulkan "
                               "cache/scratch buffer limit; lower max_context or use device='cpu'")
         self.precision_ = "fp16" if kind(self.fit_device_) == "cuda" and (
-            self.precision == "fp16" or self.precision == "auto" and _fast_fp16(self.fit_device_) and
+            self.precision == "fp16" or self.precision == "auto" and fast_fp16(self.fit_device_) and
             n_ctx * m >= FP16_MIN_CELLS) else "fp32"
         log_y = np.log(y_fit) if use_log else None
         tmap = {"id": y_fit, "flip": -y_fit, "log": log_y, "nlog": None if log_y is None else -log_y}
@@ -827,7 +809,7 @@ class V15Regressor:
         with self._autocast():
             ctx = self._inference_net().encode(Xt, yt, **kw)
         if self.precision_ == "fp16":
-            if not _context_isfinite(ctx):
+            if not context_isfinite(ctx):
                 self._precision_fallback("context group")
                 with torch.autocast("cuda", enabled=False):
                     ctx = self.model.encode(Xt, yt, **kw)
@@ -1545,8 +1527,9 @@ class LightPFNRegressor(RegressorMixin, BaseEstimator):
         A weightless AutoGluon pickle retains the key but needs the network rebuilt.
         Fitted contexts belong to each estimator, never to the shared network.
         """
-        from ..checkpoint import weights as release_weights
         from tabkit.models.lightpfn.device import kind, resolve_device
+
+        from ..checkpoint import weights as release_weights
 
         if self.model is not None and self.checkpoint is not None:
             raise ValueError("Provide either model or checkpoint, not both.")
@@ -1636,6 +1619,7 @@ class LightPFNRegressor(RegressorMixin, BaseEstimator):
 
     def _move_engine(self, engine, device):
         from tabkit.models.lightpfn.device import kind
+
         from .classification import _to_device
 
         engine.model = self.model_

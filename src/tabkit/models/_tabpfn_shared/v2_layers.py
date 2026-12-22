@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.utils.checkpoint import checkpoint
 
-from .runtime import EstimatorBatchBudget, PerformanceOptions
+from .runtime import EstimatorBatchBudget, PerformanceOptions, TabPFNCacheMixin
 
 
 @dataclass
@@ -17,7 +17,7 @@ class ArchitectureConfig:
     num_buckets: int = -1
 
 
-class TabPFNV2Network(nn.Module):
+class TabPFNV2Network(TabPFNCacheMixin, nn.Module):
     """Two-axis transformer shared by TabPFN-2, 2.5 and 2.6.
 
     The encoders supply the embedded cells, the query boundary and (on a cache

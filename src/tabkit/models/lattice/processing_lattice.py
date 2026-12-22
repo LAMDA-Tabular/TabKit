@@ -4,8 +4,7 @@ import numpy as np
 import torch
 
 from ...configuration import resolve_view_recipe
-from ...context import PreparedContext, icl_cache_mode
-from ...nn.attention import group_setting
+from ...context import PreparedContext
 from ...processing_config import PostprocessingConfig
 from .._quantile_icl import QuantileICLContext
 from .configuration_lattice import LatticeConfig
@@ -43,12 +42,7 @@ def prepare_table_context(
     """Fit the selected table recipe around the same pretrained network."""
     recipe = resolve_view_recipe(recipe, head.config.lattice_views)
     if cached:
-        mode = icl_cache_mode(
-            cache_mode, head.network.icl_predictor.tf_icl.blocks[0].attn.num_heads,
-            kv_dtype=group_setting(head.config.kv_cache_dtype, "icl"),
-        )
-        # The original release calls a single embedding before the ICL stack "repr".
-        cached = "layer_repr" if mode == "repr" else "kv"
+        cached = head._cache_mode(cache_mode)
     if recipe == "official":
         from .official import OfficialContext
 

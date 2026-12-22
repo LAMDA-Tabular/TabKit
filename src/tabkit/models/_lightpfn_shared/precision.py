@@ -6,15 +6,19 @@ device moves and replaced parameters invalidate the shared view on the next fit.
 """
 
 import copy
+import dataclasses
+import logging
 import os
 import weakref
+from contextlib import nullcontext
 from dataclasses import dataclass
 from threading import RLock
 
 import torch
 
 from ...frozen_weights import shared_checkpoint_storage
-
+from ..lightpfn.device import kind
+from .layers import fuse_enabled
 
 # fp16 views of the projections, per source network: classifiers sharing one folded network (AutoGluon
 # SharedWeights, one classifier per bagging fold) reuse the same view instead of rebuilding it at every fit
@@ -240,3 +244,113 @@ def source_state(model):
 def owned_for_move(module):
     """module itself, or a private copy when it is a cached shared network (never move it in place)."""
     return copy.deepcopy(module) if is_shared_inference_net(module) else module
+
+
+def fast_fp16(device):
+    """auto uses fp16 only where tensor cores / packed fp16 make it fast: NVIDIA compute capability 7.0+
+    (and the P100, 6.0) or any ROCm GPU (gfx9+, all with packed fp16). Explicit precision="fp16" skips this."""
+    if torch.version.hip is not None:
+        return True
+    major, minor = torch.cuda.get_device_capability(torch.device(device))
+    return major >= 7 or (major, minor) == (6, 0)
+
+
+def _floating_tensors(obj, path=()):
+    if isinstance(obj, torch.Tensor) and obj.is_floating_point():
+        yield path, obj
+    elif dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        for f in dataclasses.fields(obj):
+            yield from _floating_tensors(getattr(obj, f.name), path + (f.name,))
+    elif isinstance(obj, dict):
+        for key, value in obj.items():
+            yield from _floating_tensors(value, path + (key,))
+    elif isinstance(obj, (list, tuple)):
+        for i, value in enumerate(obj):
+            yield from _floating_tensors(value, path + (i,))
+
+
+def context_isfinite(ctx):
+    checks = []
+    cpu_ok = True
+    activations = {}
+    for path, tensor in _floating_tensors(ctx):
+        if tensor.dtype == torch.float8_e4m3fn:
+            tensor = tensor.float()
+        # These two metadata arrays deliberately use +inf for missing values/padding.
+        # Neither is an activation produced by autocast.
+        if path == ("stats", "sorted"):
+            pos = torch.arange(tensor.shape[-1], device=tensor.device)
+            cnt = ctx.stats["cnt"].to(tensor.device)
+            step = max(1, (1 << 26) // max(1, tensor.shape[-1]))  # columns at a time: the masks of a big table add up
+            for j in range(0, tensor.shape[-2], step):
+                part = tensor[..., j : j + step, :]
+                padding = pos >= cnt[..., j : j + step, None]
+                ok = (torch.isfinite(part) | (padding & torch.isposinf(part))).all()
+                if ok.device.type == "cpu":
+                    cpu_ok = cpu_ok and bool(ok)
+                else:
+                    checks.append(ok)
+            continue
+        elif path == ("extra", "cat_table", "keys"):
+            valid = torch.isfinite(tensor) | torch.isposinf(tensor)
+        elif tensor.device.type == "cuda":
+            if tensor.numel():
+                activations.setdefault((tensor.device, tensor.dtype), []).append(tensor)
+            continue
+        else:
+            valid = torch.isfinite(tensor)
+        ok = valid.all()
+        if ok.device.type == "cpu":
+            cpu_ok = cpu_ok and bool(ok)
+        else:
+            checks.append(ok)
+    if not cpu_ok:
+        return False
+    if activations:
+        # The infinity norm is finite exactly when every activation is finite.
+        # Multi-tensor reductions avoid three kernel launches per cache tensor;
+        # float64 regression target units keep their dtype throughout the check.
+        norms = [norm for group in activations.values() for norm in torch._foreach_norm(group, float("inf"))]
+        checks.append(torch.isfinite(torch.stack(norms)).all())
+    # Only the final boolean crosses to the host, once per estimator group.
+    return bool(torch.stack(checks).all()) if checks else True
+
+
+def resolve_device_was_auto(device):
+    return device is None or str(device).strip().lower() == "auto"
+
+
+class RegressionPrecisionMixin:
+    """Keep full-precision regression weights available for non-finite retries."""
+
+    def _tensor_device(self):
+        dev = getattr(self, "fit_device_", self.device)
+        return torch.device("cpu" if dev is None or kind(str(dev).strip().lower()) in ("vulkan", "auto") else dev)
+
+    def _autocast(self):
+        if self.precision_ == "fp16":
+            return torch.autocast("cuda", dtype=torch.float16)
+        # Preserve the old CPU wrapper's disabled-autocast semantics even inside a caller's AMP scope.
+        tdev = self._tensor_device().type
+        return (torch.autocast(tdev, enabled=False)
+                if torch.is_autocast_enabled(tdev) else nullcontext())
+
+    def _inference_net(self):
+        if kind(getattr(self, "fit_device_", self.device)) == "vulkan":
+            return self._vk_net
+        if self.precision_ != "fp16" or not fuse_enabled("halfw"):
+            return self.model
+        if not hasattr(self, "_fp16_net"):
+            self._fp16_net = shared_fp16_view(self.model)
+        return self._fp16_net
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state.pop("_fp16_net", None)
+        state.pop("_vk_net", None)
+        state.pop("_vk_key", None)
+        return state
+
+    def _precision_fallback(self, block):
+        self.n_precision_fallbacks_ += 1
+        logging.getLogger("lightpfn").debug("Non-finite fp16 %s; retrying in fp32", block)

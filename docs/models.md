@@ -32,6 +32,7 @@ python -m tabkit list-models --task classification --requires tensor_query atten
 | Inspect attention to support rows | `attention_readout`, `decoder_readout` or `last_icl_readout` | [`get_attention_readout`](extensions/interpretability.md) |
 | Differentiate a single member | `input_gradients` | [`forward_tables`](pytorch.md#run-a-single-member) |
 | Update parameters | `trainable` | [`finetune` or `batch_loss`](finetuning.md) |
+| Reuse encoded support across query batches | `encoded_support` | [`encode_support` and `decode_query`](pytorch.md#reuse-encoded-support) |
 | Differentiate fitted predictions | `tensor_query` | [`predict_tensor`](pytorch.md#input-gradients) |
 | Select attention or cache formats | `sdpa`, `fp8_attention`, `kv_quantization`, `cpu_members` | [Compute and storage](runtime.md#attention-compute-and-kv-storage) |
 | Reduce GPU memory during fit | `fit_offload` | [Fit workspaces](runtime.md#fit-workspaces) |

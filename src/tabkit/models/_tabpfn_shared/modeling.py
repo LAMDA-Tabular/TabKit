@@ -3,7 +3,9 @@
 from ...configuration import resolve_view_recipe
 from ...context import PreparedContext
 from ...modeling_utils import SupportSetPredictionMixin, TabModel
+from .cache import cache_precision_options
 from .processing import TabPFNContext
+from .runtime import PerformanceOptions
 
 
 class TabPFNBackbone(TabModel):
@@ -68,6 +70,33 @@ class TabPFNTaskMixin(SupportSetPredictionMixin):
 
     def forward(self, x, y):
         return self.network(x, y, self.task_type)
+
+    def _cache_mode(self, requested):
+        if requested not in ("kv", "auto"):
+            raise ValueError("This TabPFN generation stores projected key/value pairs")
+        return "kv"
+
+    def encode_support(self, support, labels, *, cache_mode="auto"):
+        """Accept batch-first inputs and keep the decoder targets beside the native cache."""
+        mode = self._cache_mode(cache_mode)
+        options = None
+        if self.config.kv_cache_dtypes:
+            options = PerformanceOptions(
+                store_icl_repr=mode == "repr",
+                **cache_precision_options(self.config.kv_cache_dtype, support.device),
+            )
+        targets = labels.transpose(0, 1).to(support)
+        cache = self.network.encode_support(
+            support.transpose(0, 1), targets, self.task_type, performance_options=options
+        )
+        return targets, cache
+
+    def decode_query(self, query, state):
+        targets, cache = state
+        scores = self.network.decode_query(
+            query.transpose(0, 1), cache, labels=targets, task_type=self.task_type
+        )
+        return scores.transpose(0, 1)
 
     def prepare_support(self, x, y, *, categorical_columns=None, recipe=None):
         return self._prepare_table(x, y, categorical_columns, recipe)

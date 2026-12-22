@@ -345,6 +345,22 @@ class _SeldonHead(SeldonBackbone):
     def forward(self, x, y, categorical_mask=None):
         return self.network(x, y, categorical_mask=categorical_mask)
 
+    def _cache_mode(self, requested):
+        icl = self.network.icl_predictor
+        attention = icl.tf_icl.blocks[0].attn
+        return icl_cache_mode(
+            requested, attention.num_heads, icl.kv_heads, kv_dtype=attention.kv_cache_dtype
+        )
+
+    def encode_support(self, support, labels, categorical_mask=None, *, cache_mode="auto"):
+        mask = categorical_mask_for(support, categorical_mask)
+        project_kv = self._cache_mode(cache_mode) == "kv"
+        return mask, self.network.encode_context(support, labels, mask, project_kv=project_kv)
+
+    def decode_query(self, query, state):
+        mask, context = state
+        return self.network.predict_query(query, context, mask, chunk_size=self.config.query_chunk_size)
+
     @torch.no_grad()
     def prepare_context(
         self,
@@ -359,14 +375,7 @@ class _SeldonHead(SeldonBackbone):
     ):
         from .processing_seldon import SeldonContext
 
-        icl = self.network.icl_predictor
-        attention = icl.tf_icl.blocks[0].attn
-        mode = icl_cache_mode(
-            cache_mode,
-            attention.num_heads,
-            icl.kv_heads,
-            kv_dtype=attention.kv_cache_dtype,
-        )
+        mode = self._cache_mode(cache_mode)
         state = SeldonContext(
             self,
             x_context,

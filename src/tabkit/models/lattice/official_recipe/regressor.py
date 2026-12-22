@@ -497,13 +497,10 @@ class LatticeRegressor(RegressorMixin, LatticeBaseEstimator):
                     X_batch[:, start : start + rows_per_chunk]
                 ).float().to(self.device_)
                 with torch.no_grad(), self._amp_context():
-                    out = self.model_.predict_stats_with_cache(
-                        X_test=X_chunk,
+                    out = self.model_.decode_statistics(
+                        X_chunk, cache_subset,
                         output_type=output_type,
                         alphas=alphas,
-                        cache=cache_subset,
-                        use_cache=True,
-                        store_cache=False,
                         inference_config=self.inference_config_,
                         **cat_kwargs,
                     )

@@ -5,11 +5,12 @@ from dataclasses import replace
 import torch
 
 from ...modeling_outputs import FeatureSite
-from ...context import PreparedContext, icl_cache_mode
+from ...context import PreparedContext
 from ...modeling_utils import SupportSetPredictionMixin, TabModel
-from ...nn.attention import configure_attention_layer, group_setting
+from ...nn.attention import configure_attention_layer
 from ...nn._backends import configure_operators
 from ...stage_batching import EncoderStages
+from .._quantile_icl import QuantileSupportMixin
 from .network import TabICLNetwork
 from .processing import TabICLContext
 
@@ -67,7 +68,7 @@ class TabICLFamilyBackbone(TabModel):
         return self.network.query_embeddings(x, y, cfg)
 
 
-class TabICLTaskHeadMixin(SupportSetPredictionMixin):
+class TabICLTaskHeadMixin(QuantileSupportMixin, SupportSetPredictionMixin):
     tensor_query_requires = {}
     row_embedding_site = ("network.icl_predictor.decoder", 0)
     feature_embedding_site = FeatureSite("network.col_embedder", prefix_tokens=True)
@@ -101,13 +102,7 @@ class TabICLTaskHeadMixin(SupportSetPredictionMixin):
             if cache_mode is None:
                 cache_mode = self.default_cache_mode
         if cache and cache_mode is not None:
-            cache = icl_cache_mode(
-                cache_mode,
-                self.config.network_config().icl_nhead,
-                kv_dtype=group_setting(self.config.kv_cache_dtype, "icl"),
-            )
-            if cache == "repr":
-                cache = "layer_repr"
+            cache = self._cache_mode(cache_mode)
         state = self.context_class.create(
             self,
             x_context,
