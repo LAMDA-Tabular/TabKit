@@ -21,6 +21,7 @@ class TabAbaxBackbone(QuantileSupportMixin, ReleasedTabBackbone):
     feature_embedding_site = FeatureSite("network.col_embedder", prefix_tokens=True)
     row_embedding_site = ("network.icl_predictor.decoder", 0)
     icl_layer_path = "network.icl_predictor.tf_icl.blocks"
+    attention_readouts = {"last_icl": icl_layer_path + ".-1.attn"}
 
     config_class = TabAbaxConfig
     supports_member_cache = True

@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
-from tiny_models import small_icl_architecture
+from tiny_models import small_icl_architecture, task_factory
 
 import tabkit as tk
 
@@ -163,9 +163,7 @@ def test_encoded_tensor_batches_match_forward_and_support_training(task):
     assert batch.episodes[1].classes == ((0, 1, 2) if task == "classification" else ())
     # Nonzero residual projections let the input receive gradients before the first step.
     config = tk.TabICLV2Config(task=task, architecture=small_icl_architecture(zero_init=False))
-    factory = (
-        tk.AutoModelForTabClassification if task == "classification" else tk.AutoModelForTabRegression
-    )
+    factory = task_factory(task)
     head = factory.from_config(config).to(DEVICE).eval()
     outputs = head.forward_batch(batch)
     for i, output in enumerate(outputs):

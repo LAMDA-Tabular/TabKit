@@ -9,7 +9,7 @@ from ...preprocessing.ensemble import EnsembleMember, class_shift_offsets, fit_f
 from ...preprocessing.sklearn import OrdinalFrameEncoder
 from ...preprocessing.targets import StandardizedTarget, support_targets
 from ...preprocessing.transforms import NumericalViews, transform_member_views
-from ...processing_config import PostprocessingConfig, PreprocessingConfig
+from ...processing_config import PreprocessingConfig
 from ...tab_tensor import TabTensor
 from ...task import TabSchema, TabTask
 from .._member_icl import MemberwiseKVContext
@@ -33,7 +33,7 @@ class TabFMRecipe(nn.Module):
             transforms=config.view_methods or ("identity", "power"),
             outlier_threshold=config.clip_sigma,
         )
-        self.post = config.postprocessing or PostprocessingConfig(temperature=0.9)
+        self.post = config.output_policy
         self.encoder, frame = OrdinalFrameEncoder.fit_optional(
             frame, self.schema, policy
         )

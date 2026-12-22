@@ -9,6 +9,7 @@ from torch.nn import functional as F
 
 from ..._projection import project_once, projection_enabled
 from ...kernels.triton import can_fuse
+from ...modeling_outputs import record_attention_heads
 from ...nn._backends import observe
 from ...nn.attention import attend_heads, configured_group_backend
 from ...nn.query import try_scaled_query
@@ -242,8 +243,10 @@ class AttentionBlock(nn.Module):
             k = self._rotate_head(k, (cos, sin), v.dtype).transpose(1, 2)
             v = v.transpose(1, 2)
         q = self._prepare_query(q, tables, source.size(1), gated=frequencies is not None)
+        q = q.to(v.dtype).transpose(1, 2)
+        record_attention_heads(self, q, k, backend=self.backend)
         out = attend_heads(
-            self.backend, q.to(v.dtype).transpose(1, 2), k, v, site=self.site, chunk_size=self.chunk_size,
+            self.backend, q, k, v, site=self.site, chunk_size=self.chunk_size,
         )
         # Only private cell grids may be updated in place. Learned tokens,
         # cached support rows and differentiable inputs remain read-only.

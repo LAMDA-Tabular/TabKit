@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
-from tiny_models import small_icl_architecture
+from tiny_models import small_icl_architecture, task_factory
 
 import tabkit as tk
 
@@ -201,11 +201,7 @@ def _v2_checkpoint(tmp_path, task):
     if task == "regression":
         architecture["num_quantiles"] = 19
     config = tk.TabICLV2Config(task=task, architecture=architecture)
-    factory = (
-        tk.AutoModelForTabRegression
-        if task == "regression"
-        else tk.AutoModelForTabClassification
-    )
+    factory = task_factory(task)
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(17)
         head = factory.from_config(config)

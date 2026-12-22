@@ -63,11 +63,13 @@ class EnsembleMember:
 
 
 def make_ensemble_members(
-    width: int, classes: int, count: int, random_state: int
+    width: int, classes: int, count: int, random_state: int, transforms=None
 ) -> tuple[EnsembleMember, ...]:
     """Cycle normalizers and permutations in construction order, fixed by the seed."""
     if count == 1:
-        return (EnsembleMember("none", tuple(range(width)), tuple(range(classes)) if classes else None),)
+        method = transforms[0] if transforms else "none"
+        return (EnsembleMember(method, tuple(range(width)), tuple(range(classes)) if classes else None),)
+    methods = transforms or METHOD_ORDER
     label_generator = random.Random(random_state)
     class_orders = []
     for index in range(count):
@@ -82,6 +84,6 @@ def make_ensemble_members(
         class_orders.append(tuple(base[(label + offset) % classes] for label in range(classes)))
     feature_orders = make_affine_orders(width, count, random_state)
     return tuple(
-        EnsembleMember(METHOD_ORDER[i % 4], feature_orders[i], class_orders[i])
+        EnsembleMember(methods[i % len(methods)], feature_orders[i], class_orders[i])
         for i in range(count)
     )

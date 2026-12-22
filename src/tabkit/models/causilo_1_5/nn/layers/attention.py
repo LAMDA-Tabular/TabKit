@@ -8,6 +8,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from .....modeling_outputs import record_attention_heads
 from .....nn.rmsnorm import try_unit_rms_
 from ...._causilo.cache import prediction_scale
 from ...kernels import triton_enabled
@@ -113,9 +114,10 @@ class Attention(nn.Module):
             count = keys.shape[-2] if weights is None else weights
             queries = self.scaling(queries, count)
         if self.dispatch_heads is None:
+            record_attention_heads(self, queries, keys, backend="native", mask=attn_mask)
             result = scaled_attention(queries, keys, values, attn_mask, full_query_count=full_query_count)
         else:
-            result = self.dispatch_heads(queries, keys, values, mask=attn_mask, scale_cache=context)
+            result = self.dispatch_heads(queries, keys, values, mask=attn_mask, scale_cache=context, readout=self)
         result = result.reshape(query.shape)
         merged = result.transpose(-3, -2).contiguous().view(*batch_shape, query.shape[-2], self.width)
         return self.output(merged)

@@ -113,7 +113,7 @@ class PreparedDataset:
     @classmethod
     def from_inputs(
         cls, table, labels, frequencies, *, task, n_estimators, random_state, retain_preprocessing,
-        member_index=None, feature_layout=None, trim_fraction=None,
+        member_index=None, feature_layout=None, trim_fraction=None, view_cycle=(),
     ) -> PreparedDataset:
         from .columns import CanonicalColumns
         from .encoding import FeatureEncoder
@@ -147,6 +147,7 @@ class PreparedDataset:
             n_classes=classes,
             n_estimators=n_estimators,
             random_state=random_state,
+            view_cycle=view_cycle,
         )
         if not classification and trim_fraction is not None:
             ensemble = replace(ensemble, trim_count=regression_trim(n_estimators, trim_fraction))
@@ -155,8 +156,7 @@ class PreparedDataset:
             # Distinct contexts can reuse a sign/permutation when the table has few distinct features.
             slot = member_index % len(ensemble.feature_signs)
             section = slice(slot, slot + 1)
-            views = feature_view_order(n_estimators, n_estimators)
-            selected_view = views[member_index]
+            selected_view = feature_view_order(n_estimators, n_estimators, view_cycle)[member_index]
             ensemble = replace(
                 ensemble, feature_signs=ensemble.feature_signs[section],
                 class_permutations=None if not classification else ensemble.class_permutations[section],

@@ -2,6 +2,7 @@
 
 import torch
 
+from ...modeling_outputs import FeatureSite
 from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from .._table_views import with_table_views
 from .configuration_sap_rpt_oss import SAPRPTOSSConfig
@@ -12,7 +13,13 @@ class SAPRPTOSSBackbone(TabModel):
     """Target-column embeddings for a tokenized support/query table."""
 
     config_class = SAPRPTOSSConfig
+    serial_table_layers = True
+    feature_embedding_site = FeatureSite("network.embeddings", suffix_tokens=1)
+    icl_layer_path = "network.in_context_encoder"
     supports_input_grad = True
+
+    def _icl_rows(self, state):
+        return state[..., -1, :]
 
     def __init__(self, config):
         super().__init__(config)
@@ -118,10 +125,12 @@ class _SAPRPTTaskHead(SupportSetPredictionMixin, SAPRPTOSSBackbone):
 
 class SAPRPTOSSForTabClassification(_SAPRPTTaskHead):
     class_capacity = QUANTILE_DIMENSION_DEFAULT - 2
+    row_embedding_site = ("network.dense_classif", 0)
     classification_output = "logits"
     task = "classification"
 
 
 class SAPRPTOSSForTabRegression(_SAPRPTTaskHead):
+    row_embedding_site = ("network.dense_reg", 0)
     regression_output = "mean"
     task = "regression"

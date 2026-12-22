@@ -15,7 +15,7 @@ from ..prepared_query import PreparedQuery
 from ..preprocessing import OrdinalFrameEncoder
 from ..preprocessing.ensemble import EnsembleMember, member_ranges
 from ..preprocessing.transforms import ArrayNumericalView, fit_member_views
-from ..processing_config import PostprocessingConfig, PreprocessingConfig
+from ..processing_config import PreprocessingConfig
 from ..task import (
     DEFAULT_QUANTILES,
     ClassificationPrediction,
@@ -79,7 +79,7 @@ class NumericalEnsembleSupport(MemberBatchContext):
         config = head.config
         schema, frame = TabSchema.fit(x, categorical_columns, preserve_tensor=True)
         self.encoder, values = OrdinalFrameEncoder.fit_views(frame, schema)
-        self.post = config.postprocessing or PostprocessingConfig(**config.output_defaults())
+        self.post = config.output_policy
         self.classes = None
         if head.task == "classification":
             self.classes, labels = np.unique(context_labels(y, len(frame)), return_inverse=True)

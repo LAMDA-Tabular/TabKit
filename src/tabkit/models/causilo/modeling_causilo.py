@@ -13,6 +13,7 @@ class CausiloBackbone(CausiloTaskHead):
 
     row_embedding_site = ("network.head", 0)
     icl_layer_path = "network.prediction.layers"
+    attention_readouts = {"last_icl": icl_layer_path + ".-1.attention"}
     explicit_query_layers = True
     version = "1.0"
     config_class = CausiloConfig

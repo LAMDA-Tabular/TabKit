@@ -97,6 +97,9 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
     # Optional submodule exposing rows when the whole block returns a cell grid.
     icl_row_path = ""
     explicit_query_layers = False
+    # Serial encoders expose one [rows, ...] tensor per table to their hooks.
+    serial_table_layers = False
+    quantized_key_readout = False
     row_embeddings_batch_first = True
     classification_output = "class_scores"
     regression_output = "regression_scores"

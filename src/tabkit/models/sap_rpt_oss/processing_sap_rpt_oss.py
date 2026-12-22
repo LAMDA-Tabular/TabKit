@@ -8,7 +8,7 @@ import torch
 
 from ...callbacks import observe_members
 from ...context import CacheBlock, MemberBatchContext, PreparedContext
-from ...postprocessing import mean_array_members, mean_members, normalize_member_probabilities
+from ...postprocessing import classification_probabilities, mean_array_members
 from ...task import ClassificationPrediction, TabSchema, context_labels, regression_targets
 from .data.sentence_embedder import SentenceEmbedder
 from .data.tokenizer import Tokenizer
@@ -144,12 +144,7 @@ class SAPRPTSupport(MemberBatchContext):
         order = np.searchsorted(self.classes, classes)
         logits = torch.full((len(query), len(self.classes)), -torch.inf, dtype=torch.float32)
         logits[:, order] = output[mask, :len(classes)].cpu().float()
-        policy = self.head.config.postprocessing
-        if policy is not None:
-            logits = logits / policy.temperature
-            if policy.average_logits:
-                return logits
-        return logits.softmax(dim=-1)
+        return logits
 
     @torch.inference_mode()
     def _run(self, x_query):
@@ -167,23 +162,16 @@ class SAPRPTSupport(MemberBatchContext):
                 range(self._member_count()), prepare,
                 rows=len(query), batch_rows=self.chunk_size, device=device,
             ))
-            policy = self.head.config.postprocessing
+            policy = self.head.config.output_policy
             if categorical:
-                reducer = policy.member_reducer if policy is not None else None
-                scores = mean_members(torch.stack(per_member), reducer=reducer,
-                                      kind="logits" if policy is not None and policy.average_logits else "probabilities")
-                if policy is not None and policy.average_logits:
-                    # Absent classes carry -inf. Disjoint bags have no defined
-                    # geometric mean and a softmax would silently produce NaNs.
-                    if torch.isneginf(scores).all(dim=-1).any():
-                        raise ValueError(
-                            "SAP-RPT-OSS bags have no class in common. Use average_logits=False."
-                        )
-                    scores = scores.softmax(-1)
-                elif reducer is not None:
-                    scores = normalize_member_probabilities(scores)
+                scores = classification_probabilities(torch.stack(per_member), policy)
+                # Disjoint bags can leave every pooled class logit at -inf.
+                if policy.average_logits and not torch.isfinite(scores).all():
+                    raise ValueError(
+                        "SAP-RPT-OSS bags have no class in common. Use average_logits=False."
+                    )
                 return scores.numpy()
-            if policy is not None and (policy.trim_fraction or policy.member_reducer):
+            if policy.trim_fraction or policy.member_reducer:
                 return mean_array_members(
                     per_member, policy.trim_fraction, reducer=policy.member_reducer, kind="mean"
                 )

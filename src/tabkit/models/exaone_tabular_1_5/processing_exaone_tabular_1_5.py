@@ -9,7 +9,6 @@ from ..._projection import projection_enabled
 from ...batching import QueryWindow, query_window_size, request_batch_rows, workspace_budget
 from ...context import CacheBlock, MemberBatchContext, PreparedContext
 from ...postprocessing import classification_probabilities, mean_members
-from ...processing_config import PostprocessingConfig
 from ...task import ClassificationPrediction, TabSchema, context_labels, regression_targets
 from .recipe import Ensemble, categorical_columns
 
@@ -27,20 +26,18 @@ class EXAONE15Context(MemberBatchContext):
         self.rows = min(len(frame), config.max_context)
         self.ensembles = []
         self.groups = []
-        # Two statistical groups in the release. Execution batches may be smaller.
-        total = config.num_estimators
-        groups = 2 if total % 8 == 0 else 1
-        self.max_query_group_size = min(config.estimator_batch_size, total // groups)
-        for index in range(groups):
+        size = config.ensemble_group_size
+        self.max_query_group_size = min(config.estimator_batch_size, size)
+        for index, offset in enumerate(range(0, config.num_estimators, size)):
             ensemble = Ensemble(
-                frame, schema, labels, self.count, config, total // groups,
+                frame, schema, labels, self.count, config, config.group_views(offset),
                 (config.seed + index) % (1 << 63), device,
             )
             self.ensembles.append(ensemble)
             units = [(i, word) for i, member in enumerate(ensemble.members)
                      for word in range(1 if member.codes is None else len(member.codes))]
-            size = self.max_query_group_size
-            self.groups.extend((index, units[i:i + size]) for i in range(0, len(units), size))
+            step = self.max_query_group_size
+            self.groups.extend((index, units[i:i + step]) for i in range(0, len(units), step))
         self.member_features = tuple(len(m.order) for group in self.ensembles for m in group.members)
 
     @property
@@ -157,7 +154,7 @@ class EXAONE15Context(MemberBatchContext):
         if not len(frame):
             return np.empty((0, self.count) if self.count else (0,), dtype=np.float32)
         scores = self._scores(frame)
-        policy = self.head.config.postprocessing or PostprocessingConfig()
+        policy = self.head.config.output_policy
         groups = []
         for ensemble in self.ensembles:
             values = []

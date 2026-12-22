@@ -28,10 +28,15 @@ class TabDPTFamilyBackbone(ReleasedTabBackbone):
     row_embedding_site = ("network.head", 0)
     row_embeddings_batch_first = False
     icl_layer_path = "network.transformer_encoder"
+    attention_readouts = {"last_icl": icl_layer_path + ".-1"}
     explicit_query_layers = True
     supports_member_cache = True
     supports_tab_tensor = True
     context_kind = "kv"
+
+    @property
+    def icl_prefix_tokens(self):
+        return getattr(self.network, "n_thinking_rows", 0)
 
     def encode_support(self, support, labels):
         state = {}

@@ -89,6 +89,7 @@ class _TabFMHead(MaskedSupportMixin, TabFMBackbone):
     tensor_query_requires = {"forward_numerics": "sdm"}
     feature_embedding_site = FeatureSite("network.row_embedding", explicit=True)
     icl_layer_path = "network.icl_block.layers"
+    attention_readouts = {"last_icl": icl_layer_path + ".-1.attn"}
 
     row_embedding_site = ("network.icl_block.head", 0)
     classification_output = "logits"

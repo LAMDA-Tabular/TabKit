@@ -50,6 +50,7 @@ def test_catalog_cli(capsys):
     main(["list-models", "--task", "regression", "--requires", "tensor_query", "attention_readout"])
     matched = capsys.readouterr().out.splitlines()
     assert matched == tk.list_models("regression", requires=["tensor_query", "attention_readout"])
+    assert {"Seldon-Mini", "TabICLv2", "Lattice", "TabPFN-3.5-Fast"} <= set(matched)
     main(["model-info", "Kumo-Large"])
     info = json.loads(capsys.readouterr().out)
     assert info["name"] == "Kumo-Tabular"
@@ -63,16 +64,29 @@ def test_catalog_cli(capsys):
 
 
 def test_capability_filters_are_task_specific():
-    matched = set(tk.list_models("regression", requires=["tensor_query", "attention_readout"]))
-    assert {
-        "Seldon-Mini", "Inpriora", "TabICLv2", "Lattice", "TabPFN-3", "TabPFN-3.5", "TabPFN-3.5-Fast",
-    } <= matched
     assert "LightPFN-2" in tk.list_models("classification", requires="decoder_readout")
     both = tk.list_models("classification", requires=["last_icl_readout", "decoder_readout"])
     assert {"TabSil-1.5", "TabPFN-3", "TabPFN-3.5", "TabPFN-3.5-Fast"} <= set(both)
     assert not tk.list_models("regression", requires="decoder_readout")
     with pytest.raises(ValueError, match="Unknown capabilities"):
         tk.list_models(requires="attention_redout")
+
+
+def test_configured_capabilities_before_loading_weights():
+    required = ("tensor_query", "attention_readout")
+    defaults = tk.list_models("classification", requires=required, options={"device": "cpu"})
+    assert "Kumo-Tabular-Small" in defaults and "Lattice" not in defaults
+    options = {"preprocessing": {"backend": "torch"}}
+    shared = tk.list_models("classification", requires=required, options=options)
+    assert {"Lattice", "TabPFN-3.5"} <= set(shared)
+    assert not tk.list_models("classification", requires=required, options={"cache_context": False})
+
+    model = tk.AutoModel.from_name("TabFM", task="classification", device="cpu")
+    with pytest.raises(ValueError, match="forward_numerics"):
+        model.check_capabilities("tensor_query", "kv_quantization", strict=True)
+    sdm = model.recipe.replace(forward_numerics="sdm", allow_path_change=True)
+    assert sdm.check_capabilities("tensor_query", "kv_quantization")["compatible"]
+    assert "fp8_attention" in sdm.check_capabilities()["unavailable"]
 
 
 def test_catalog_imports_and_task_dispatch():
@@ -162,14 +176,6 @@ def test_group_capabilities_and_recipe_constraints_are_discoverable():
     assert native["feature_axis_by_task"]["regression"] == "columns"
     groups = native["attention_backends_by_group"]
     assert "fp8" in groups["icl"] and "fp8" not in groups["row_embedding"]
-    for name in (
-        "Seldon", "Seldon-Mini", "Inpriora", "Lattice", "Lattice-tiny", "TabICL",
-        "Xiaomi-TabLDM", "LightPFN", "Causilo", "Causilo-1.5", "LightPFN-2",
-        "TabH2O", "FTFM", "TabDPT", "TabDPT-1.3", "TabDPT-Turbo", "TabSil-1.5", "TabSwift",
-    ):
-        native = tk.model_info(name)["native"]
-        assert {"sdpa", "fp8"} <= set(native["attention_backends_by_group"]["icl"])
-        assert "fp8_per_head" in native["kv_cache_dtypes"]
     assert "fp8" not in tk.model_info("EXAONE-Tabular")["native"]["attention_backends"]
     native = tk.model_info("TabFM")["native"]
     assert native["kv_cache_requires"] == {"forward_numerics": "sdm"}

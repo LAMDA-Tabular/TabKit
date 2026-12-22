@@ -73,6 +73,15 @@ def test_last_icl_readout_averages_query_heads_without_repeating_cached_keys():
     assert len(parts) == 1
     torch.testing.assert_close(torch.from_numpy(parts[0]), expected)
 
+    head.icl_prefix_tokens = 2
+    with capture_readout(head, (head,), 0, 3, 3) as parts:
+        for layer in head.layers:
+            record_attention_heads(layer, q, k, backend="sdpa", rows_first=True, scale=1.0)
+    assert len(parts) == 1
+    torch.testing.assert_close(torch.from_numpy(parts[0]), scores[..., 2:].softmax(-1).mean(1))
+    with pytest.raises(IndexError, match="ICL layer"), capture_readout(head, (head,), -3, 3, 3):
+        pass
+
 
 @pytest.fixture(params=["_tabicl_shared", "tababax"])
 def column_stage(request):

@@ -4,28 +4,15 @@ import numpy as np
 import pytest
 import torch
 from safetensors.torch import save_file
+from tiny_models import small_config, task_factory
 
 import tabkit as tk
 
 
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_exaone_interfaces_and_saved_weights(task, tmp_path):
-    factory = (
-        tk.AutoModelForTabClassification
-        if task == "classification"
-        else tk.AutoModelForTabRegression
-    )
-    dimensions = dict(
-        width=32,
-        head_count=2,
-        block_count=2,
-        feedforward_widths=48,
-        feature_summary_count=4,
-        item_summary_count=2,
-        quantile_count=9,
-        decoder_hidden_width=32,
-        num_estimators=2,
-    )
+    factory = task_factory(task)
+    dimensions = dict(small_config("EXAONE-Tabular", task), num_estimators=2)
     config = tk.EXAONETabularConfig(task=task, **dimensions)
     head = factory.from_config(config).eval()
     x = torch.randn(1, 20, 3)
@@ -123,10 +110,7 @@ def test_cached_members_preserve_official_draws_for_each_query(task):
     x = rng.normal(size=(39, 4)).astype(np.float32)
     x[34:36, 0] = np.nan
     labels = np.arange(32) % 3 if task == "classification" else rng.normal(size=32)
-    head = (
-        tk.AutoModelForTabClassification if task == "classification"
-        else tk.AutoModelForTabRegression
-    ).from_config(tk.EXAONETabularConfig(
+    head = task_factory(task).from_config(tk.EXAONETabularConfig(
         task=task, width=16, head_count=2, block_count=1, feedforward_widths=32,
         feature_summary_count=2, item_summary_count=2, num_estimators=8,
     )).eval()

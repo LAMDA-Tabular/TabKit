@@ -3,7 +3,7 @@
 import math
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import torch
@@ -321,7 +321,10 @@ class _FittedRows:
         state = _primary(result if index is None else args[index])
         if state.ndim == 3 and not self.head.row_embeddings_batch_first:
             state = state.transpose(0, 1)
-        if state.ndim == 2 and state.size(0) > self.rows and state.size(0) % self.rows == 0:
+        if (
+            state.ndim == 2 and not self.head.serial_table_layers
+            and state.size(0) > self.rows and state.size(0) % self.rows == 0
+        ):
             # A chunked readout can flatten the member and query axes.
             state = state.reshape(-1, self.rows, state.size(-1))
         self._append(state)
@@ -363,20 +366,46 @@ def collecting_fitted_rows():
     return isinstance(_active_trace.get(), _FittedRows)
 
 
+@dataclass
+class _AttentionTrace:
+    rows: int
+    support: int
+    prefix: int = 0
+    sites: set = field(default_factory=set)
+    parts: list = field(default_factory=list)
+
+    def append(self, weights):
+        if weights.ndim != 3 or weights.shape[1:] != (self.rows, self.support):
+            raise NotImplementedError("This readout does not preserve the fitted row order")
+        self.parts.append(weights.detach().float().cpu().numpy())
+
+
 _active_readout = ContextVar("table_attention_readout", default=None)
+
+
+@contextmanager
+def replaying_support():
+    """Exclude recomputed support rows from query-only observations."""
+    rows = _active_trace.set(None)
+    readout = _active_readout.set(None)
+    try:
+        yield
+    finally:
+        _active_readout.reset(readout)
+        _active_trace.reset(rows)
 
 
 def collecting_readout(module=None):
     trace = _active_readout.get()
-    return trace is not None and (module is None or module in trace[0])
+    return trace is not None and (module is None or module in trace.sites)
 
 
-def record_attention_heads(module, q, k, *, backend, mask=None, rows_first=False):
+def record_attention_heads(module, q, k, *, backend, mask=None, rows_first=False, scale=None):
     """Observe the selected layer after all query scaling and positional transforms."""
     if torch.compiler.is_compiling():
         return
     trace = _active_readout.get()
-    if trace is None or module not in trace[0]:
+    if trace is None or module not in trace.sites:
         return
     if backend not in ("sdpa", "native", "chunked_sdpa") or not isinstance(k, Tensor):
         raise NotImplementedError("Attention readout requires unquantized SDPA queries and keys")
@@ -384,6 +413,9 @@ def record_attention_heads(module, q, k, *, backend, mask=None, rows_first=False
         raise NotImplementedError("Masked attention has no unmasked support readout")
     if rows_first:
         q, k = q.transpose(-2, -3), k.transpose(-2, -3)
+    if trace.prefix:
+        # Normalize over actual support rows, excluding declared learned prefix tokens.
+        k = k[..., trace.prefix:, :]
     # A KV head can serve several adjacent query heads. Bound the temporary
     # score tensor even when fitting a large support set.
     q = q.unflatten(-3, (k.size(-3), -1))
@@ -392,45 +424,52 @@ def record_attention_heads(module, q, k, *, backend, mask=None, rows_first=False
     parts = []
     with torch.autocast(q.device.type, enabled=False):
         keys = k.float()
+        scale = q.size(-1) ** -0.5 if scale is None else scale
         for rows in q.split(step, dim=-2):
             scores = torch.einsum("...hgmd,...hnd->...hgmn", rows.float(), keys)
-            mass = (scores * (q.size(-1) ** -0.5)).softmax(-1).mean((-4, -3))
+            mass = (scores * scale).softmax(-1).mean((-4, -3))
             parts.append(mass.reshape(-1, *mass.shape[-2:]))
-    trace[1](torch.cat(parts, dim=1))
+    trace.append(torch.cat(parts, dim=1))
+
+
+def _serving_layers(head, networks, path, *, index=None, child=""):
+    """Resolve one observation site on each serving copy, including negative ICL indices."""
+    for network in dict.fromkeys(networks):
+        module = network.get_submodule(path if network is head else path.removeprefix("network."))
+        if index is not None:
+            if not -len(module) <= index < len(module):
+                raise IndexError(f"Invalid ICL layer {index} for {len(module)} layers")
+            module = module[index].get_submodule(child)
+        yield module
 
 
 @contextmanager
 def capture_readout(head, networks, layer, rows, support):
     """Observe an explicitly declared attention site on each serving copy."""
-    path = getattr(head, "attention_readouts", {}).get(layer)
-    if path is None:
+    if isinstance(layer, bool) or not isinstance(layer, (str, int)):
+        raise TypeError("Select a named readout or an integer ICL layer")
+    index = layer if isinstance(layer, int) else None
+    key = "last_icl" if index is not None else layer
+    path = getattr(head, "attention_readouts", {}).get(key)
+    if path is None or (index is not None and ".-1" not in path):
         raise NotImplementedError(f"{type(head).__name__} has no {layer!r} attention readout")
-    parts = []
-    sites = set()
-
-    def append(weights):
-        if weights.ndim != 3 or weights.shape[1:] != (rows, support):
-            raise NotImplementedError("This readout does not preserve the fitted row order")
-        parts.append(weights.detach().float().cpu().numpy())
-
-    trace = (sites, append)
+    prefix = getattr(head, "icl_prefix_tokens", 0) if key == "last_icl" else 0
+    trace = _AttentionTrace(rows, support, prefix)
 
     def capture(module, args, result):
         if _active_readout.get() is trace:
-            append(module.attention_weights(*args[:2]))
+            trace.append(module.attention_weights(*args[:2]))
 
+    root, last, leaf = path.partition(".-1")
+    if last and index is None:
+        index = -1
     with _observe_layers(trace, _active_readout) as observe:
-        for network in dict.fromkeys(networks):
-            site = path if network is head else path.removeprefix("network.")
-            root, last, leaf = site.partition(".-1")
-            module = network.get_submodule(root)
-            if last:
-                module = module[-1].get_submodule(leaf.lstrip("."))
+        for module in _serving_layers(head, networks, root, index=index, child=leaf.lstrip(".")):
             if hasattr(module, "attention_weights"):
                 observe(module, capture)
             else:
-                sites.add(module)
-        yield parts
+                trace.sites.add(module)
+        yield trace.parts
 
 
 @contextmanager
@@ -451,22 +490,38 @@ def capture_fitted_rows(head, networks, layer, rows, *, return_members, tensor=F
         else:
             trace.row_layer(module, args, result)
 
+    path = site[0] if layer is None else site
     with _observe_layers(trace) as observe:
-        for network in dict.fromkeys(networks):
-            path = site[0] if layer is None else site
-            if network is not head:
-                path = path.removeprefix("network.")
-            module = network.get_submodule(path)
-            if layer is None:
-                observe(module, capture)
-            else:
-                if not -len(module) <= layer < len(module):
-                    raise IndexError(f"Invalid ICL layer {layer} for {len(module)} layers")
-                block = module[layer].get_submodule(head.icl_row_path)
-                trace.layers.add(block)
-                if not head.explicit_query_layers:
-                    observe(block, capture)
+        for module in _serving_layers(head, networks, path, index=layer, child=head.icl_row_path):
+            if layer is not None:
+                trace.layers.add(module)
+                if head.explicit_query_layers:
+                    continue
+            observe(module, capture)
         yield trace
+
+
+def _serial_table_hook(trace, hook, input_index):
+    """Collect the query rows of serial forwards before invoking a batch-first hook."""
+    pieces = []
+
+    def collect(layer, args, result):
+        if _active_trace.get() is not trace:
+            return
+        value = _primary(result if input_index is None else args[input_index])
+        pieces.append(value[-trace.queries:].clone())
+        if len(pieces) != trace.batch:
+            return
+        batch = torch.stack(pieces)
+        pieces.clear()
+        if input_index is None:
+            hook(layer, args, batch)
+        else:
+            inputs = list(args)
+            inputs[input_index] = batch
+            hook(layer, inputs, result)
+
+    return collect
 
 
 @contextmanager
@@ -475,13 +530,18 @@ def capture_layers(model, x, y, *, embeddings, layers, features, hidden):
         layers = (layers,)
     trace = _Capture(x, y, layers)
     with _observe_layers(trace) as observe:
+        def observe_table(module, hook, *, input_index=None):
+            if model.serial_table_layers:
+                hook = _serial_table_hook(trace, hook, input_index)
+            observe(module, hook)
+
         if embeddings:
             if model.row_embedding_site is None:
                 raise ValueError(
                     f"{type(model).__name__} has no declared query embedding layer"
                 )
             path, index = model.row_embedding_site
-            observe(model.get_submodule(path), trace.named_layer(None, index))
+            observe_table(model.get_submodule(path), trace.named_layer(None, index), input_index=index)
         if features:
             site = model.feature_embedding_site
             if site is None:
@@ -490,7 +550,9 @@ def capture_layers(model, x, y, *, embeddings, layers, features, hidden):
             if site.explicit:
                 trace.feature_tap = (layer, hook)
             else:
-                observe(layer, hook)
+                if model.serial_table_layers:
+                    trace.feature_position = 0
+                observe_table(layer, hook, input_index=0 if site.use_input else None)
         if hidden:
             if model.icl_layer_path is None:
                 raise ValueError("This model does not expose ICL hidden states")
@@ -501,7 +563,7 @@ def capture_layers(model, x, y, *, embeddings, layers, features, hidden):
             trace.select_rows = model._icl_rows
             if not model.explicit_query_layers:
                 for layer in trace.layers:
-                    observe(layer, trace.row_layer)
+                    observe_table(layer, trace.row_layer)
         for name in trace.named:
             if not name:
                 raise ValueError("Specify a named tensor layer")

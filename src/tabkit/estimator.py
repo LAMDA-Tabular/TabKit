@@ -585,7 +585,11 @@ class NativeTabEstimator(TabEstimator, HubMixin):
 
     @_record_table_io
     def get_attention_readout(self, X, *, layer=None, average_over_estimators=True):
-        """Return query-to-context weights and their positional row IDs in the fit table."""
+        """Return query-to-support weights and positional row IDs in the fit table.
+
+        Select "decoder", "last_icl" or a zero-based ICL block index. Negative
+        indices count from the end. Learned prefixes are excluded before softmax.
+        """
         if not isinstance(average_over_estimators, bool):
             raise TypeError("average_over_estimators must be Boolean")
         if not len(X):
@@ -621,6 +625,10 @@ class NativeTabEstimator(TabEstimator, HubMixin):
         from .inference.recipe import InferenceRecipe
 
         return InferenceRecipe.from_estimator(self)
+
+    def check_capabilities(self, *requires, strict=False):
+        """Explain recipe constraints on named capabilities without loading weights."""
+        return self.recipe.check_capabilities(*requires, strict=strict)
 
     def check_attention(self, *, context_rows=None, head_dim=None, strict=False):
         """Check known attention constraints before fit. Rows refer to actual key positions."""

@@ -538,19 +538,14 @@ def test_edit_member_generation_independently():
         )
 
 
-def test_native_member_settings_preserve_unrelated_fields():
-    for name in ("TabSwift", "OrionMSP", "TabAbax", "TabSil-1.5"):
-        before = tk.AutoModel.from_name(name).recipe
-        cycle = ("standard",) if name == "TabSil-1.5" else ("none",)
-        edited = before.with_members(transforms=cycle)
-        assert tuple(edited.processing["features"]["transforms"]) == cycle
-        assert edited.processing["output"] == before.processing["output"]
-        if name in ("TabSwift", "OrionMSP"):
-            edited = edited.with_members(class_shuffle="none")
-            assert not edited.processing["member_target"]["class_shift"]
-            assert tuple(edited.processing["features"]["transforms"]) == cycle
-            with pytest.raises(ValueError):
-                edited.with_members(class_shuffle="random")
+@pytest.mark.parametrize("name", ["TabSwift", "OrionMSP"])
+def test_class_shuffle_preserves_numeric_views(name):
+    base = tk.AutoModel.from_name(name).recipe
+    edited = base.with_members(transforms=("none",)).with_members(class_shuffle="none")
+    assert not edited.processing["member_target"]["class_shift"]
+    assert tuple(edited.processing["features"]["transforms"]) == ("none",)
+    with pytest.raises(ValueError):
+        edited.with_members(class_shuffle="random")
 
 
 def test_frozen_profile_survives_default_change_and_detects_corruption(

@@ -39,7 +39,7 @@ class CausiloContext(CausiloTable):
             frame,
             y,
             task=config.task,
-            n_estimators=config.num_estimators,
+            n_estimators=config.num_estimators, member_transforms=config.member_transforms,
             retain_preprocessing=retain_preprocessing,
             random_state=config.seed,
             class_permutation_size=capacity,

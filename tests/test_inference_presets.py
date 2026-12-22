@@ -158,10 +158,13 @@ def test_registered_recipe_capabilities(name):
         assert tuple(shared.processing["features"]["transforms"]) == ("identity", "power")
         assert shared.processing["output"] == base.processing["output"]
         assert shared.execution.get("forward_numerics") == base.execution.get("forward_numerics")
+        if native["native_transform_names"] and base.processing.get("features", {}).get("transforms"):
+            assert base.processing.get("transform_option")
         if base.processing.get("transform_option"):
             # TabPFN-3 can defer its schedule to the checkpoint.
             cycle = tuple(reversed(base.processing["features"]["transforms"])) or ("identity",)
             edited = base.with_transforms(*cycle)
+            assert edited.processing["view_source"] == "family"
             assert tuple(edited.processing["features"]["transforms"]) == cycle
             assert edited.processing["output"] == base.processing["output"]
             assert edited.execution["cache_device"] == base.execution["cache_device"]

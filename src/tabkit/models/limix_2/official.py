@@ -187,8 +187,7 @@ class _Pipeline(NumericInputs):
                 continue
             logits = self._forward(x, target, kv=kv)
             if cls:
-                logits = logits[:, permutations[index]].float()
-                outputs.append((logits / 0.9).softmax(-1) if self.head.config.postprocessing is None else logits)
+                outputs.append(logits[:, permutations[index]].float())
             else:
                 # The released decoder differences adjacent cumulative masses on the shared grid.
                 probs = logits.softmax(-1)
@@ -199,19 +198,16 @@ class _Pipeline(NumericInputs):
                 )
         if build is not None:
             return
-        policy = self.head.config.postprocessing
-        if cls and policy is not None:
-            probs = classification_probabilities(torch.stack(outputs), policy)
-        else:
-            trim = policy.trim_fraction if policy is not None else 0.0
-            reducer = policy.member_reducer if policy else None
-            probs = mean_members(torch.stack(outputs), trim, reducer=reducer,
-                                 kind="probabilities" if cls else "bucket_probabilities")
-            if trim or reducer:
-                probs = probs / probs.sum(-1, keepdim=True).clamp_min(torch.finfo(probs.dtype).tiny)
+        policy = self.head.config.output_policy
+        scores = torch.stack(outputs)
         if cls:
-            probs = probs.numpy()
+            probs = classification_probabilities(scores, policy).numpy()
             return probs / probs.sum(axis=1, keepdims=True)
+        probs = mean_members(
+            scores, policy.trim_fraction, reducer=policy.member_reducer, kind="bucket_probabilities",
+        )
+        if policy.trim_fraction or policy.member_reducer:
+            probs = probs / probs.sum(-1, keepdim=True).clamp_min(torch.finfo(probs.dtype).tiny)
         means = bar_statistics(probs.log(), self.head.borders.cpu(), ())[:, 0]
         return means.numpy().astype(np.float64) * scale + center
 

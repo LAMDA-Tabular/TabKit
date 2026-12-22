@@ -2,27 +2,19 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
+from tiny_models import small_config, task_factory
 
 import tabkit as tk
 
 
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_native_table_context_and_snapshot(task, tmp_path):
-    factory = (
-        tk.AutoModelForTabClassification
-        if task == "classification"
-        else tk.AutoModelForTabRegression
-    )
+    factory = task_factory(task)
     config = tk.AutoConfig.for_model(
         "LimiX-2-1016",
         interface="native",
         task=task,
-        width=16,
-        heads=2,
-        layers=2,
-        target_tokens=2,
-        ffn_width=32,
-        bins=16,
+        **small_config("LimiX-2-1016", task),
         num_estimators=3,
         estimator_batch_size=2,
         query_chunk_size=2,

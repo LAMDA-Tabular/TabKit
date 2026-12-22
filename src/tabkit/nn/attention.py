@@ -542,13 +542,15 @@ def calibrated_queries(
 
 def attend_context_heads(
     backend, q, k, v, *, site, chunk_size, fp8_min_context, calibration_rows=0,
-    scale_cache=None, mask=None, dropout=0.0, batch_shape=None, scale=None,
+    scale_cache=None, mask=None, dropout=0.0, batch_shape=None, scale=None, readout=None,
 ):
     """Dispatch transformed [batch, heads, rows, dim] queries against support K/V.
 
     Calibrate only on the support prefix. A replay has zero calibration rows,
     even when K/V are freshly projected from cached layer inputs.
     """
+    if readout is not None:
+        record_attention_heads(readout, q, k, backend=backend, mask=mask, scale=scale)
     query_scale = None
     if backend not in ("sdpa", "chunked_sdpa"):
         saved = scale_cache.query_scale if scale_cache is not None else None

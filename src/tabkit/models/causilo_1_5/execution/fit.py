@@ -61,6 +61,7 @@ def prepare_state(
     trim_fraction = policy.trim_fraction if policy is not None and not classification else None
     options = {
         "task": engine.task,
+        "view_cycle": engine.head.config.member_view_indices,
         "trim_fraction": trim_fraction,
         "n_estimators": n_estimators,
         "random_state": random_state,

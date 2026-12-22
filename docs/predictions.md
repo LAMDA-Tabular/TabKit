@@ -24,7 +24,7 @@ hidden = model.get_embeddings(query, layer=-2)              # Penultimate ICL bl
 
 Each call runs a query against the fitted context. By default, `get_embeddings` averages the inputs to the prediction head over members and returns a float32 NumPy array. Set `layer` to a zero-based ICL layer index or count back from −1. Prepared contexts support the same method.
 
-Check `row_embeddings` and `row_hidden_states` for the task. SAP-RPT-OSS lacks this readout. LightPFN-2 returns its primary ensemble. Constant and hierarchical predictors can raise `NotImplementedError` when members cannot be aligned.
+All built-in families expose query rows and ICL hidden states on dense inputs. Fitted SAP-RPT-OSS models use the target token for each row. LightPFN-2 returns its primary ensemble. Constant or hierarchical predictors can raise `NotImplementedError` when the model cannot align members. See [structured outputs](pytorch.md#structured-outputs) for per-feature representations.
 
 ## Inspect ensemble members
 

@@ -21,6 +21,7 @@ from .configuration_tabh2o import V11_ARCHITECTURE, TabH2OConfig
 class TabH2OBackbone(ReleasedTabBackbone):
     feature_embedding_site = FeatureSite("network", columns_first=True, explicit=True)
     icl_layer_path = "network.icl_predictor.tf_icl.blocks"
+    attention_readouts = {"last_icl": icl_layer_path + ".-1.attn"}
     row_embedding_site = ("network.icl_predictor.ln", None)
 
     config_class = TabH2OConfig

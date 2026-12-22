@@ -189,6 +189,12 @@ class InferenceRecipe:
             )
         return cls(name, model.task, deepcopy(profile), deepcopy(processing), options)
 
+    def check_capabilities(self, *requires, strict=False):
+        """Check the resolved recipe. Shape and checkpoint limits still apply at runtime."""
+        from .capabilities import check_capabilities
+
+        return check_capabilities(self, requires, strict=strict)
+
     @staticmethod
     def inspect_bundle(directory, **hub_options):
         """Verify a saved experiment and inspect its weights and resolved settings."""

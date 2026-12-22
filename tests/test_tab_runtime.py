@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
-from tiny_models import small_config
+from tiny_models import small_config, task_factory
 
 import tabkit as tk
 
@@ -43,11 +43,7 @@ def test_training_batch(name, task):
     if name == "SAP-RPT-OSS":
         pytest.importorskip("transformers")
         pytest.importorskip("pyarrow")
-    factory = (
-        tk.AutoModelForTabClassification
-        if task == "classification"
-        else tk.AutoModelForTabRegression
-    )
+    factory = task_factory(task)
     assert tk.model_info(name)["native"]["trainable"]
     model = factory.from_name(name, interface="native", **small_config(name, task)).train().to(
         os.getenv("TEST_TAB_DEVICE", "cpu")
@@ -90,9 +86,8 @@ def test_batch_context_only_processing():
 @pytest.mark.parametrize("name", ["Kumo-Tabular-Small", "TabICLv2", "TabPFNv2", "FTFM"])
 @torch.no_grad()
 def test_batch_first_tensor_forward_and_hooks(name):
-    options = dict(dim=32, num_heads=2, num_layers=2) if name == "FTFM" else small_config(name)
     head = tk.AutoModelForTabClassification.from_name(
-        name, interface="native", **options
+        name, interface="native", **small_config(name)
     ).eval()
     x = torch.randn(2, 19, 5)
     y = torch.arange(16).repeat(2, 1) % 3
@@ -120,25 +115,27 @@ def test_batch_first_tensor_forward_and_hooks(name):
     torch.testing.assert_close(head.forward_tables(tables, y), expected)
 
 
-@pytest.mark.parametrize("name", [
-    "Kumo-Tabular-Small", "TabFM", "Seldon-Mini", "Inpriora", "LightPFN", "LightPFN-2", "Nori",
-    "TabICL", "TabICLv2", "Lattice-tiny", "Xiaomi-TabLDM", "FTFM",
-    "TabPFNv2", "RealTabPFN-2.5", "TabPFN-2.6", "TabPFN-3", "TabPFN-3.5-Fast",
-    "Causilo", "Causilo-1.5", "EXAONE-Tabular", "EXAONE-Tabular-1.5", "LimiX-2-1016",
-    "OrionMSP", "SAP-RPT-OSS", "TabAbax", "TabDPT", "TabDPT-1.3", "TabDPT-Turbo",
-    "TabH2O", "TabSil-1.5", "TabSwift",
-])
-@torch.no_grad()
-def test_encoded_support_replays_independent_queries(name):
-    if name == "SAP-RPT-OSS":
-        pytest.importorskip("transformers")
+def replay_cases():
+    # Cover each architecture once. The training test above already checks every size and task.
     regression = {
-        "Nori", "LightPFN-2", "Seldon-Mini", "TabICLv2", "RealTabPFN-2.5", "TabPFN-3",
+        "LightPFN-2", "Seldon", "TabICLv2", "RealTabPFN-2.5", "TabPFN-3",
         "Causilo-1.5", "EXAONE-Tabular", "LimiX-2-1016", "TabDPT", "TabH2O", "TabSil-1.5",
     }
-    task = "regression" if name in regression else "classification"
-    assert task in tk.model_info(name)["native"]["encoded_support"]
-    factory = tk.AutoModelForTabRegression if task == "regression" else tk.AutoModelForTabClassification
+    for name in tk.list_models(interface="native"):
+        info = tk.model_info(name)
+        if name == info["variants"][0]:
+            task = "regression" if name in regression else info["tasks"][0]
+            yield name, task
+
+
+@pytest.mark.parametrize("name,task", replay_cases())
+@torch.no_grad()
+def test_encoded_support_replays_independent_queries(name, task):
+    if name == "SAP-RPT-OSS":
+        pytest.importorskip("transformers")
+    native = tk.model_info(name)["native"]
+    assert task in native["encoded_support"]
+    factory = task_factory(task)
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(15)
         head = factory.from_name(name, interface="native", **small_config(name, task)).eval()
@@ -148,7 +145,18 @@ def test_encoded_support_replays_independent_queries(name):
         if head.uses_categorical_mask:
             x[:, :, 0] = torch.randint(3, (2, 21))
             options["categorical_mask"] = torch.tensor([[True, False, False, False]]).expand(2, -1)
-        expected = head.forward_tables(x, y, **options)
+        features = task in native["feature_embeddings"]
+        output = head.forward_tables(
+            x, y, **options, output_row_embeddings=True, output_hidden_states=True,
+            output_feature_embeddings=features,
+        )
+        assert output.row_embeddings.shape[:2] == (2, 5)
+        assert output.row_hidden_states and all(
+            h.ndim == 3 and h.shape[:2] == (2, 5) for h in output.row_hidden_states
+        )
+        if features:
+            assert output.feature_embeddings.shape[:2] == (2, 5)
+        expected = output.scores
         state = head.encode_support(x[:, :16], y, **options)
         first, last = x[:, 16:].split(3, dim=1)
         tail = head.decode_query(last, state)
@@ -400,11 +408,7 @@ def test_attention_groups_dispatch_and_reload(name, tmp_path):
 def test_tabicl_backbone_features_reconstruct_head(task):
     cfg = tk.AutoConfig.for_model("tabicl_v2", task=task, **small_config("TabICLv2"))
     backbone = tk.AutoModel.from_config(cfg)
-    head = (
-        tk.AutoModelForTabClassification
-        if task == "classification"
-        else tk.AutoModelForTabRegression
-    ).from_config(cfg)
+    head = task_factory(task).from_config(cfg)
     head.load_state_dict(backbone.state_dict())
     batch = tk.TabBatch.from_tasks([episode(task)], task=task)
     (features,) = backbone.forward_batch(batch)
@@ -434,11 +438,7 @@ def test_released_weights(name, prefix, task, suffix, tmp_path):
     path = os.getenv(prefix + "_" + suffix)
     if not path:
         pytest.skip(f"Provide {prefix}_{suffix} checkpoint")
-    factory = (
-        tk.AutoModelForTabClassification
-        if task == "classification"
-        else tk.AutoModelForTabRegression
-    )
+    factory = task_factory(task)
     device = os.getenv("TEST_TAB_DEVICE", "cpu")
     # Compare query batch sizes at fixed precision. AMP may choose different kernels by shape.
     precision = {"inference_precision": torch.float32} if prefix.startswith("TABPFN") else {}

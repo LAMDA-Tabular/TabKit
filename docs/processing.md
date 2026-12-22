@@ -43,6 +43,18 @@ for recipe in (family, shared, ranked):
 
 Switching sources preserves outer steps, target transforms, pooling and compatible member options. Explicit `features` or `preprocessing` selects the shared policy and can also change the Lattice or TabPFN input encoder. Inspect `model.recipe.processing` for `view_source`, `input_recipe` and `transform_option`. Names and implementations vary by family. Check `tk.model_info(name)["native"]["native_transform_names"]` where available.
 
+For example, both Causilo generations and EXAONE-Tabular-1.5 can use a single robust view while retaining their own column encoders, sampling and label permutations.
+
+```python
+for name in ("Causilo", "Causilo-1.5", "EXAONE-Tabular-1.5"):
+    base = tk.AutoModel.from_name(name, task="classification").recipe
+    robust = base.with_transforms("robust")
+    model = robust.build()
+    print(name, model.recipe.processing["features"]["transforms"])
+```
+
+An explicit schedule cycles in member order. A shared view changes the input policy. Set `postprocessing={"average_logits": False, "temperature": 1.0}` as well to compare arithmetic probability pooling at the same temperature.
+
 ## Reuse fitted inputs
 
 Use `model.prepare_query(X)` to apply the fitted preprocessing once and reuse the result. Check `model.inference_info()["query_stages"]` after fitting.

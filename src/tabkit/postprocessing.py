@@ -65,6 +65,11 @@ def validate_output_transform(name):
             _lookup(_OUTPUT_TRANSFORMS, step, "output_transform")
 
 
+def tensor_output_steps(names):
+    """Check whether a configured chain accepts differentiable predictions."""
+    return all(_lookup(_OUTPUT_TRANSFORMS, step, "output_transform")[1] for step in names)
+
+
 def transform_prediction(prediction, name):
     """Transform decoded table outputs once, preserving class and quantile metadata."""
     from .modeling_outputs import TabModelOutput

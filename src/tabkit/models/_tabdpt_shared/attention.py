@@ -3,6 +3,7 @@
 from torch import nn
 from torch.nn import functional as F
 
+from ...modeling_outputs import record_attention_heads
 from ...nn.attention import ICLRowAttention
 from ...nn.kv_cache import KVCacheEntry
 
@@ -18,10 +19,11 @@ class TabDPTRowLayer(nn.Module):
             k, v = policy.pack((k, v))
         entry = KVCacheEntry(k, v) if cached is None else KVCacheEntry(*cached)
         if policy.dispatch is None:
+            record_attention_heads(self, q, k, backend="native", scale=scale)
             out = F.scaled_dot_product_attention(q, k, v, scale=scale)
         else:
             out = policy.dispatch(
-                q, k, v, scale=scale, scale_cache=entry,
+                q, k, v, scale=scale, scale_cache=entry, readout=self,
                 calibration_rows=k.shape[-2] if cached is None else 0,
             )
         if store is not None:

@@ -16,7 +16,7 @@ from ..postprocessing import classification_probabilities, mean_array_members, m
 from ..preprocessing import OrdinalFrameEncoder
 from ..preprocessing.columns import query_frame
 from ..preprocessing.transforms import fit_member_views, fit_numerical
-from ..processing_config import PostprocessingConfig, PreprocessingConfig
+from ..processing_config import PreprocessingConfig
 from ..tab_tensor import TabTensor
 from ..task import (
     ClassificationPrediction,
@@ -35,7 +35,7 @@ class TabViewEnsemble(ManagedCache):
     def __init__(self, prepare, head, x, y, categorical_columns, options):
         config = head.config
         pre = config.preprocessing or PreprocessingConfig(transforms=("identity",))
-        self.post = config.postprocessing or PostprocessingConfig()
+        self.post = config.output_policy
         self.schema, frame = TabSchema.fit(
             x, categorical_columns, preserve_tensor=True
         )

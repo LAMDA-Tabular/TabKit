@@ -19,7 +19,19 @@ info = tk.model_info("Kumo-Small")
 print(info["capabilities_by_task"]["classification"])
 ```
 
-The same filters work on the command line.
+By default the catalog reports what each model can support. Pass `options={}` to check its default recipe or supply the same settings you would pass to `AutoModel.from_name`. For example, select classifiers that support both differentiable queries and attention readout with shared PyTorch preprocessing.
+
+```python
+options = {"device": "cpu", "preprocessing": {"backend": "torch"}}
+required = ("tensor_query", "attention_readout")
+names = tk.list_models("classification", requires=required, options=options)
+model = tk.AutoModel.from_name("Lattice", task="classification", **options)
+model.check_capabilities(*required, strict=True)
+```
+
+Use `model.check_capabilities(*required)` or `model.recipe.check_capabilities(*required)` for a report with `available`, `unavailable` and `compatible`. The report explains known configuration limits before fitting. The checkpoint, table shape, masks and support selection can impose further constraints.
+
+The command line filters by declared capabilities.
 
 ```bash
 python -m tabkit list-models --task classification --requires tensor_query attention_readout

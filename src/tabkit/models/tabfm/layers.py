@@ -11,7 +11,7 @@ from torch.nn import functional as F
 
 from ...compilation import compile_region
 from ...fit_offload import FitBuffer, offloading_fit
-from ...modeling_outputs import record_query_features
+from ...modeling_outputs import record_attention_heads, record_query_features
 from ...nn.attention import (
     DEFAULT_FP8_MIN_CONTEXT,
     attend_table,
@@ -105,6 +105,7 @@ class Attention(PackedAttention):
         return super().key_value(rows)
 
     def forward(self, query, kv, mask, *, backend, site, chunk, query_scale=None):
+        record_attention_heads(self, query, kv[0], backend=backend, mask=mask, rows_first=True, scale=1.0)
         output = attend_table(
             backend,
             query,

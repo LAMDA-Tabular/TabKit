@@ -6,6 +6,7 @@ from torch.nn import functional as F
 
 from ..._projection import next_projection_group
 from ...member_cache import stage_layers
+from ...modeling_outputs import FeatureSite, record_query_features, replaying_support
 from ...modeling_utils import CachedSupportMixin, TabModel, categorical_mask_for
 from ...nn.rmsnorm import rms_norm
 from .._table_views import with_table_views
@@ -108,6 +109,7 @@ class EXAONE15Network(nn.Module):
                 scale = self.column_scale(header.flatten(2)) if cache is None else cache["scale"]
                 gain = 1 + scale.float().unsqueeze(1)
                 cells = cells.mul_(gain) if reuse else cells * gain
+                record_query_features(self, cells)
                 if store is not None:
                     store["scale"] = scale
             row_grid = _token_grid(row_tokens, cells, row_grid if reuse else None)
@@ -135,7 +137,8 @@ class EXAONE15Network(nn.Module):
             prefix = block.prefix(context) if layers is None else next(layers)
             pair = block.project_kv(prefix)
             if context is not None and i + 1 < len(self.context):
-                context = block(context, prefix, projected=pair)
+                with replaying_support():
+                    context = block(context, prefix, projected=pair)
             for j, rows in enumerate(queries):
                 queries[j] = block(rows, prefix, projected=pair)
             del rows, pair, prefix
@@ -168,6 +171,9 @@ class EXAONE15Network(nn.Module):
 
 class EXAONETabular15Backbone(TabModel):
     config_class = EXAONETabular15Config
+    feature_embedding_site = FeatureSite("network", explicit=True)
+    icl_layer_path = "network.context"
+    attention_readouts = {"last_icl": icl_layer_path + ".-1"}
     uses_categorical_mask = True
     supports_missing_values = True
     supports_input_grad = True
@@ -191,6 +197,8 @@ class EXAONETabular15Backbone(TabModel):
 
 
 class _EXAONE15Head(CachedSupportMixin, EXAONETabular15Backbone):
+    row_embedding_site = ("network.head", 0)
+
     def forward(self, x, y, categorical_mask=None):
         return self.network.head(super().forward(x, y, categorical_mask))
 

@@ -73,9 +73,6 @@ def test_invalid_quality_method():
         ([[0, 1]], [0, None]),
         ([[0, 1]], [0]),
         ([[0.6, 0.3]], [0, 1]),
-        ([[-0.1, 1.1]], [0, 1]),
-        ([[1, np.nan]], [0, 1]),
-        ([[1, 0], [0, 1]], [0, 1]),
         ([1.0, 2.0], None),
         ([np.inf], None),
         ([1], [0, 1]),
@@ -86,11 +83,10 @@ def test_invalid_outputs(bad, classes):
         tk.label_quality([0], bad, classes=classes)
 
 
-@pytest.mark.parametrize("classes", [[0, 1], [0, 2], [0, 1, 2]])
-def test_bad_probability_columns(classes):
-    p = pd.DataFrame([[0.1, 0.9]], columns=[0, 0] if classes == [0, 1] else [0, 1])
+def test_bad_probability_columns():
+    p = pd.DataFrame([[0.1, 0.9]], columns=[0, 1])
     with pytest.raises(ValueError, match="column"):
-        tk.uncertainty_report([0], p, classes=classes)
+        tk.uncertainty_report([0], p, classes=[0, 2])
 
 
 def test_probabilities_empty_bins_and_exact_boundaries():

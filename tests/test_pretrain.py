@@ -6,7 +6,7 @@ from itertools import islice
 import numpy as np
 import pytest
 import torch
-from tiny_models import small_kumo_head
+from tiny_models import small_kumo_head, task_factory
 
 import tabkit as tk
 from examples import pretrain
@@ -41,11 +41,7 @@ def test_pretraining_tasks_share_backbone(model):
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_pretraining_roundtrip(model, task, tmp_path):
     name, config = pretrain.model_config(model, task)
-    factory = (
-        tk.AutoModelForTabClassification
-        if task == "classification"
-        else tk.AutoModelForTabRegression
-    )
+    factory = task_factory(task)
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(42)
         head = factory.from_config(config)

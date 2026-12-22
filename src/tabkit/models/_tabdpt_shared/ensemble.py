@@ -12,7 +12,6 @@ from ...postprocessing import (
     classification_probabilities,
     mean_array_members,
     mean_members,
-    normalize_member_probabilities,
     normalize_probabilities,
 )
 from .._released_table import _ReleasedContext
@@ -25,12 +24,14 @@ def ensemble_probabilities(estimator, x, count, seed, temperature, permute_class
     policy = getattr(estimator, "member_policy", None)
     reducer = policy.member_reducer if policy else None
     if count == 1:
+        if policy is not None:
+            logits = estimator.predict_proba(x, seed=seed, return_logits=True, **options)
+            # The task head can have more output slots than fitted labels.
+            scores = torch.as_tensor(logits)[None, ..., :estimator.num_classes]
+            return classification_probabilities(scores, policy).numpy()
         probs = estimator.predict_proba(x, temperature=temperature, seed=seed, **options)
-        if reducer is None:
-            observe_members(probs[None], "probabilities")
-            return probs
-        result = mean_members(torch.as_tensor(probs)[None], reducer=reducer, kind="probabilities")
-        return normalize_member_probabilities(result).numpy()
+        observe_members(probs[None], "probabilities")
+        return probs
 
     def aligned():
         width = estimator.num_classes

@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 import torch
 from safetensors.torch import save_file
+from tiny_models import task_factory
 
 import tabkit as tk
 from tabkit.models._tabdpt_shared.table import fit_categories, frame_matrix
@@ -71,10 +72,7 @@ def native_head(name, factory, **options):
 @pytest.mark.parametrize("name", RELEASES)
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_forward_batch_with_narrow_tables(name, task):
-    factory = (
-        tk.AutoModelForTabClassification if task == "classification"
-        else tk.AutoModelForTabRegression
-    )
+    factory = task_factory(task)
     head = native_head(name, factory)
     rng = np.random.default_rng(481)
     episodes = [
@@ -212,7 +210,8 @@ def test_concurrent_tabdpt_predictions_keep_queries_separate(name, table, monkey
         np.testing.assert_allclose(values, reference, rtol=1e-6, atol=1e-7)
 
 
-def test_tabdpt_reducer_preserves_the_native_retrieval_plan(checkpoint, table, monkeypatch):
+@pytest.mark.parametrize("count", [1, 3])
+def test_tabdpt_reducer_preserves_the_native_retrieval_plan(checkpoint, table, monkeypatch, count):
     from tabkit import postprocessing
 
     monkeypatch.setattr(postprocessing, "_MEMBER_REDUCERS", {})
@@ -222,10 +221,10 @@ def test_tabdpt_reducer_preserves_the_native_retrieval_plan(checkpoint, table, m
         policy = {"average_logits": False, "member_reducer": "last"}
         model = tk.AutoModel.from_name(
             "TabDPT", task=task, device="cpu", weights=checkpoint,
-            num_estimators=3, postprocessing=policy,
+            num_estimators=count, postprocessing=policy,
         ).fit(x, target)
         scores = model.predict_members(query)
-        assert scores.values.shape[:2] == (3, len(query))
+        assert scores.values.shape[:2] == (count, len(query))
         assert scores.kind == ("probabilities" if task == "classification" else "mean")
         result = model.predict_proba(query) if task == "classification" else model.predict(query)
         np.testing.assert_allclose(result, scores.values[-1], atol=1e-6)
@@ -271,10 +270,7 @@ def test_query_batches_use_fitted_categories(checkpoint, table, task, context_si
     frame.iloc[1] = frame.iloc[2]
     query = query.assign(constant=1.0)
     query.iloc[0, query.columns.get_loc("c")] = np.nan
-    factory = (
-        tk.AutoModelForTabClassification if task == "classification"
-        else tk.AutoModelForTabRegression
-    )
+    factory = task_factory(task)
     model = factory.from_name(
         "TabDPT", model_path=checkpoint, device=device,
         n_estimators=2, context_size=context_size, use_flash=False, cuda_autocast=False,
@@ -337,10 +333,7 @@ def test_ensemble_reuses_neighbors_only_within_a_prediction(
     checkpoint, table, task, cached_chunks, monkeypatch,
 ):
     frame, labels, query, signal = table
-    factory = (
-        tk.AutoModelForTabClassification if task == "classification"
-        else tk.AutoModelForTabRegression
-    )
+    factory = task_factory(task)
     model = factory.from_name(
         "TabDPT", model_path=checkpoint, device="cpu", n_estimators=3,
         context_size=16, inf_batch_size=2,

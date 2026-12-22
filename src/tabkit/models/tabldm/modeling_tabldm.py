@@ -37,7 +37,7 @@ class TabLDMBackbone(TabICLFamilyBackbone):
     config_class = TabLDMConfig
     network_class = TabLDMNetwork
     icl_layer_path = "network.icl_predictor.tf_icl.layers"
-    attention_readouts = {}
+    attention_readouts = {"last_icl": icl_layer_path + ".-1.attn"}
 
     @classmethod
     def from_native_checkpoint(cls, path, **options):

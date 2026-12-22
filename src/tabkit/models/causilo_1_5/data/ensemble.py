@@ -20,8 +20,10 @@ class EnsemblePlan:
     trim_count: int = 0
 
 
-def feature_view_order(n_estimators: int, count: int) -> tuple[int, ...]:
-    """Balance the views, using both non-Base slots for Robust at E4 and E5."""
+def feature_view_order(n_estimators: int, count: int, cycle=()) -> tuple[int, ...]:
+    """Cycle explicit views or balance the default views for the effective member count."""
+    if cycle:
+        return tuple(cycle[i % len(cycle)] for i in range(count))
     other, extra_base = divmod(count, 2)
     base = other + extra_base
     robust = (other + 1) // 2
@@ -60,7 +62,7 @@ def _negative_members(groups: list[list[int]], capacity: int, count: int, rng: r
 
 
 def make_ensemble_plan(
-    *, n_features: int, n_classes: int | None, n_estimators: int, random_state: int | None
+    *, n_features: int, n_classes: int | None, n_estimators: int, random_state: int | None, view_cycle=(),
 ) -> EnsemblePlan:
     """Return unique X/target views with identity first and balanced columns.
 
@@ -78,7 +80,7 @@ def make_ensemble_plan(
         raise ValueError("n_classes must be positive or None for regression.")
     shift_count = 2 if n_classes is None else n_classes
     count = min(int(n_estimators), (1 << int(n_features)) * shift_count)
-    views = feature_view_order(n_estimators, count)
+    views = feature_view_order(n_estimators, count, view_cycle)
     rng = random.Random(random_state)
     target_order = [0, *rng.sample(range(1, shift_count), shift_count - 1)]
     shifts = [target_order[member % shift_count] for member in range(count)]

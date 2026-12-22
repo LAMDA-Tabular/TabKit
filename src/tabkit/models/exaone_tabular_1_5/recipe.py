@@ -95,7 +95,8 @@ def _draw_signs(members, width, generator, dtype):
 class Ensemble:
     """A statistical group shares a pool and averages logits before softmax."""
 
-    def __init__(self, frame, schema, labels, classes, config, count, seed, device):
+    def __init__(self, frame, schema, labels, classes, config, views, seed, device):
+        count = len(views)
         pool, self.positions = _selection(labels, classes, config.max_context, count, seed)
         if not isinstance(pool, slice):
             frame, labels = _take_rows(frame, pool, family=True), labels[pool]
@@ -122,9 +123,7 @@ class Ensemble:
             signs[:, :numeric] = _draw_signs(count, numeric, generator, torch.float64)
         base, shift = [torch.randperm(width, generator=generator, device=device).cpu() for _ in range(2)]
         self.members = []
-        # A standard 16-member group has 4 Power, 4 Identity and 8 Robust views.
-        for i in range(count):
-            option = (1, 0, 2, 2)[(4 * i) // count] if count > 1 else 2
+        for i, option in enumerate(views):
             order = base[(i - shift) % width][:config.max_features]
             codes = draw_table(classes, device, generator) if classes > 10 else None
             self.members.append(Member(

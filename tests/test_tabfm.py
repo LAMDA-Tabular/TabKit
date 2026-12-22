@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 import torch
-from tiny_models import small_tabfm_architecture
+from tiny_models import small_tabfm_architecture, task_factory
 
 import tabkit as tk
 
@@ -18,11 +18,7 @@ def config(task, **kwargs):
 
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_tabfm_public_context_and_reload(task, tmp_path):
-    factory = (
-        tk.AutoModelForTabClassification
-        if task == "classification"
-        else tk.AutoModelForTabRegression
-    )
+    factory = task_factory(task)
     cfg = config(task, attention_backend="chunked_sdpa", query_chunk_size=2)
     model = factory.from_config(cfg).eval()
     features = np.arange(24, dtype=np.float32).reshape(12, 2)

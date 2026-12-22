@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
+from tiny_models import small_config, task_factory
 
 import tabkit as tk
 
@@ -11,27 +12,8 @@ import tabkit as tk
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_tabldm_cached_predictions_and_checkpoint(task, tmp_path):
     torch.manual_seed(1)
-    config = tk.TabLDMConfig(
-        task=task,
-        num_estimators=2,
-        architecture={
-            "embed_dim": 16,
-            "col_num_blocks": 1,
-            "col_nhead": 2,
-            "col_num_inds": 4,
-            "row_num_blocks": 2,
-            "row_nhead": 2,
-            "row_num_cls": 2,
-            "icl_num_blocks": 4,
-            "icl_nhead": 2,
-            "num_quantiles": 9,
-        },
-    )
-    factory = (
-        tk.AutoModelForTabClassification
-        if task == "classification"
-        else tk.AutoModelForTabRegression
-    )
+    config = tk.TabLDMConfig(task=task, num_estimators=2, **small_config("Xiaomi-TabLDM", task))
+    factory = task_factory(task)
     head = factory.from_config(config).eval()
     x = torch.randn(1, 16, 4)
     y = torch.arange(12).remainder(3).float()[None]

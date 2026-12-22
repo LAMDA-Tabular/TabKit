@@ -85,7 +85,9 @@ Omit `layer` to select `decoder` when available or `last_icl` otherwise. Use `re
 | Site | Families | Interpretation |
 |---|---|---|
 | `decoder` | TabPFN-3, TabPFN-3.5, LightPFN, LightPFN-2 and TabSil-1.5 classifiers | Support weights used for label voting |
-| `last_icl` | Kumo, Seldon, TabICL, TabICLv2, TabPFN-3, TabPFN-3.5 (including Fast), Lattice, Inpriora and TabSil-1.5 | Final ICL attention, averaged over query heads after the layer's scaling |
+| `last_icl` | Causilo, Causilo-1.5, EXAONE-Tabular-1.5, Inpriora, Kumo, Lattice, LightPFN, Seldon, TabAbax, TabDPT, TabFM, TabH2O, TabICL, TabICLv2, TabPFN-3, TabPFN-3.5, TabSil-1.5, TabSwift and Xiaomi-TabLDM | Final ICL attention, averaged over query heads after the layer's scaling |
+
+For models with `last_icl`, pass `layer=0` for the first ICL block or `layer=-1` for the last. The positions always refer to labeled rows in the fit table. For LightPFN, TabSwift and TabDPT variants with learned prefix tokens, each head's weights are conditional on attending to a labeled row. TabKit excludes the prefix before normalizing and averaging the heads.
 
 For `last_icl`, use unmasked SDPA with a cached fit and aligned support rows. The readout recomputes attention probabilities in float32. TabPFN-3 and 3.5 expose both sites for classification and `last_icl` for regression. They use the query and key tensors passed to SDPA, including any folded cache scales. Other families may require unquantized keys.
 

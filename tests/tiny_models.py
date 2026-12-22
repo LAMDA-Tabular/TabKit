@@ -54,17 +54,23 @@ def small_kumo_architecture(**options):
     ) | options
 
 
+def task_factory(task):
+    """Select a native task head without loading model packages at test collection."""
+    import tabkit as tk
+
+    return {
+        "classification": tk.AutoModelForTabClassification,
+        "regression": tk.AutoModelForTabRegression,
+    }[task]
+
+
 def small_kumo_head(task="classification"):
     """Build a trainable head without depending on the pretraining example's size."""
     import torch
     import tabkit as tk
 
     config = tk.KumoConfig(task=task, **small_kumo_architecture())
-    factory = (
-        tk.AutoModelForTabClassification
-        if task == "classification"
-        else tk.AutoModelForTabRegression
-    )
+    factory = task_factory(task)
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(42)
         return factory.from_config(config)
@@ -247,7 +253,7 @@ def small_config(name, task="classification"):
     if name == "TabFM":
         return small_tabfm_architecture()
     if name == "TabSwift":
-        return {"architecture": {"embed_dim": 16, "icl_num_blocks": 1, "register_tokens": 2}}
+        return {"architecture": {"embed_dim": 16, "icl_num_blocks": 2, "register_tokens": 2}}
     if name == "Xiaomi-TabLDM":
         return {
             "architecture": small_icl_architecture(

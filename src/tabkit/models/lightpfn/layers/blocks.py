@@ -8,6 +8,7 @@ F.scaled_dot_product_attention, so the same code uses flash kernels on GPU and f
 import torch
 from torch import nn
 
+from ....modeling_outputs import record_attention_heads
 from ....nn.attention import batched_sdpa as sdpa
 from ....nn.kv_cache import KVCacheEntry
 from ....nn.residual import add_rms_norm_layer
@@ -28,9 +29,10 @@ class Attention(AttentionProjections):
         if self.dispatch_heads is not None:
             # Full heads advance the support rows. The query branch only reads the GQA prefix.
             return self.dispatch_heads(
-                q, k, v, mask=mask, scale_cache=scale_cache,
+                q, k, v, mask=mask, scale_cache=scale_cache, readout=self,
                 calibration_rows=k.shape[-2] if kv_heads is None else 0,
             )
+        record_attention_heads(self, q, k, backend="native", mask=mask)
         if kv_heads is not None:
             repeats = self.n_heads // kv_heads
             k = k.repeat_interleave(repeats, dim=1)

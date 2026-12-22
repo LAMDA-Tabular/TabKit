@@ -183,6 +183,11 @@ class TabProcessingConfig(TabConfig):
     def output_defaults(self):
         return self.postprocessing_defaults
 
+    @property
+    def output_policy(self):
+        """Resolve the native pooling defaults even without an explicit override."""
+        return self.postprocessing or PostprocessingConfig(**self.output_defaults())
+
     preprocessing: PreprocessingConfig | None = None
     postprocessing: PostprocessingConfig | None = None
 
@@ -257,6 +262,11 @@ class NativeViewConfig(TabProcessingConfig):
         ):
             raise ValueError(f"{self.model_type} expects transforms from {self.transform_names}")
         object.__setattr__(self, "member_transforms", tuple(names))
+
+    @property
+    def member_view_indices(self):
+        """Translate an explicit cycle to indices in a family's native feature bank."""
+        return tuple(self.transform_names.index(name) for name in self.member_transforms or ())
 
 
 @dataclass(frozen=True, kw_only=True)

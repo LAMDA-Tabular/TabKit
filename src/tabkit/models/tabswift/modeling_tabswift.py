@@ -87,6 +87,7 @@ class GatedAttention(nn.MultiheadAttention):
                 dropout_p=self.dropout if self.training else 0.0,
                 backend=self.backend,
                 site="tabswift.icl.rows",
+                readout=self,
                 query_chunk_size=self.query_chunk_size,
                 fp8_min_context=self.fp8_min_context,
                 calibration_rows=support_length if rows.start == 0 else 0,
@@ -300,10 +301,14 @@ class TabSwiftNetwork(nn.Module):
 
 
 class TabSwiftBackbone(TabModel):
+    config_class = TabSwiftConfig
     supports_input_grad = True
     icl_layer_path = "network.icl_predictor.tf_icl.blocks"
+    attention_readouts = {"last_icl": icl_layer_path + ".-1.attn"}
 
-    config_class = TabSwiftConfig
+    @property
+    def icl_prefix_tokens(self):
+        return self.network.icl_predictor.tf_icl.register_tokens
 
     def __init__(self, config):
         super().__init__(config)

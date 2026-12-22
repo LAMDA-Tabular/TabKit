@@ -86,6 +86,7 @@ class Causilo15Backbone(CausiloTaskHead):
     row_embedding_site = ("network.prediction.head", 0)
     feature_embedding_site = FeatureSite("network.columns.layers.-1", columns_first=True)
     icl_layer_path = "network.prediction.layers"
+    attention_readouts = {"last_icl": icl_layer_path + ".-1.attention"}
     classification_output = "logits"
     class_capacity = 10
     regression_output = "quantiles"

@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
-from tiny_models import mixed_table, small_config
+from tiny_models import mixed_table, small_config, task_factory
 
 import tabkit as tk
 from tabkit.batching import query_batch_limit, query_member_limit
@@ -46,7 +46,7 @@ def test_fused_cells_match_mixed_columns_and_cached_ranks():
 def test_support_and_compact_cache_replay(monkeypatch, task):
     torch.manual_seed(17)
     name = "EXAONE-Tabular-1.5"
-    factory = tk.AutoModelForTabClassification if task == "classification" else tk.AutoModelForTabRegression
+    factory = task_factory(task)
     head = factory.from_name(
         name, interface="native", num_estimators=3, estimator_batch_size=2,
         cache_traversal="member_first", **small_config(name),
@@ -72,6 +72,25 @@ def test_support_and_compact_cache_replay(monkeypatch, task):
             sizes.append(cache.cache_bytes)
             np.testing.assert_allclose(predict(cache), expected, rtol=2e-5, atol=2e-5)
     assert 0 < sizes[1] < sizes[0]
+
+
+def test_early_layer_readout_skips_recomputed_support(monkeypatch):
+    from tabkit.modeling_outputs import capture_readout
+
+    name = "EXAONE-Tabular-1.5"
+    head = tk.AutoModelForTabClassification.from_name(
+        name, interface="native", member_transforms=("robust",), **small_config(name),
+    ).eval()
+    x, y, query = mixed_table("classification")
+    parts = []
+    for budget in (1 << 30, 1):
+        monkeypatch.setattr(processing, "host_memory_budget", lambda budget=budget: budget)
+        with head.prepare_context(x, y) as cache, capture_readout(
+            head, (head,), 0, len(query), len(x)
+        ) as captured:
+            cache.predict(query)
+            parts.append(np.concatenate(captured))
+    np.testing.assert_allclose(parts[0], parts[1], atol=1e-6)
 
 
 def test_mixed_tensor_features_match_fitted_dataframe(monkeypatch):

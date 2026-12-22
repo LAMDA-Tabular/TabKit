@@ -5,11 +5,10 @@ import numpy as np
 import pytest
 import torch
 from tiny_models import (
+    small_config,
     small_icl_architecture,
     small_inpriora_architecture,
     small_kumo_architecture,
-    small_lightpfn_architecture,
-    small_seldon_architecture,
     small_tabfm_architecture,
 )
 
@@ -102,36 +101,19 @@ def small_configs():
 
 
 def context_configs():
-    from tabkit.models.tabsil_1_5.configuration_tabsil_1_5 import NetworkConfig
-
+    # Cache tests need a non-final attention layer to observe support calibration.
     return small_configs() + [
-        tk.SeldonConfig(architecture=small_seldon_architecture()),
+        tk.SeldonConfig(**small_config("Seldon-Mini")),
         tk.InprioraConfig(architecture=small_inpriora_architecture(icl_blocks=2)),
-        tk.LatticeConfig(size="tiny", architecture=small_icl_architecture()),
+        tk.LatticeConfig(size="tiny", **small_config("Lattice-tiny")),
         tk.TabICLConfig(architecture=small_icl_architecture()),
         tk.TabLDMConfig(architecture=small_icl_architecture()),
-        tk.LightPFNConfig(network=small_lightpfn_architecture()),
-        tk.TabSil15Config(network=vars(NetworkConfig.tiny()), num_estimators=1),
-        tk.TabSwiftConfig(
-            architecture={"embed_dim": 16, "icl_num_blocks": 2, "register_tokens": 2},
-            num_estimators=1,
-        ),
-        tk.LightPFN2Config(
-            network=dict(
-                col_dim=16, col_blocks=1, row_blocks=1, icl_blocks=4, n_thinking=2,
-                icl_n_latents=8, icl_hybrid_layers=(1,), icl_hedgehog_dim=8,
-                row_refine=False, row_mode="self_attention", cat_adapter=False,
-            ),
-            num_estimators=1,
-        ),
-        tk.TabH2OConfig(
-            network=dict(
-                max_classes=4, num_quantiles=16, embed_dim=16, ff_factor=2,
-                col_num_blocks=1, col_nhead=2, col_num_inds=4, col_feature_group_size=1,
-                row_num_blocks=1, row_nhead=2, row_num_cls=2, icl_num_blocks=2, icl_nhead=2,
-            ),
-        ),
-        tk.FTFMConfig(dim=16, num_heads=2, num_layers=2, num_estimators=2),
+        tk.LightPFNConfig(**small_config("LightPFN")),
+        tk.TabSil15Config(**small_config("TabSil-1.5"), num_estimators=1),
+        tk.TabSwiftConfig(**small_config("TabSwift"), num_estimators=1),
+        tk.LightPFN2Config(**small_config("LightPFN-2"), num_estimators=1),
+        tk.TabH2OConfig(**small_config("TabH2O")),
+        tk.FTFMConfig(**small_config("FTFM"), num_estimators=2),
         tk.TabDPTConfig(),
         tk.TabDPTTurboConfig(),
         tk.TabDPTv13Config(),

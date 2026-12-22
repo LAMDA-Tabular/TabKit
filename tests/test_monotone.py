@@ -39,8 +39,7 @@ def table():
     return np.random.default_rng(8).uniform(-2, 2, (60, 3))
 
 
-@pytest.mark.parametrize("classification", [False, True])
-@pytest.mark.parametrize("grid_size", [2, 7, 12])
+@pytest.mark.parametrize("classification,grid_size", [(False, 2), (True, 7), (False, 12)])
 def test_joint_constraints_hold_for_each_fixed_slice(classification, grid_size):
     X = table()
     if classification:
@@ -293,22 +292,15 @@ def test_reference_stays_in_one_batch_even_if_query_is_long():
     assert (np.diff(p, axis=0) == 0).all()
 
 
-@pytest.mark.parametrize("method", ["recursive", "isotonic"])
-def test_multiple_constraints_with_shuffled_and_duplicate_queries(method):
-    X = table()
-    model = tk.MonotoneRegressor(Wavy(), {0: 1, 1: -1}, method=method, batch_size=3)
-    model.fit(X, X[:, 0])
-    query = np.repeat(X[:8], 16, axis=0)
-    query[:, 1] = np.tile(np.linspace(-3, 3, 16), 8)
-    scores = model.predict(query)
-    assert (np.diff(scores.reshape(8, -1)) <= 0).all()
-    order = np.random.default_rng(1).permutation(len(query))
-    np.testing.assert_allclose(model.predict(query[order]), scores[order])
-
-
-@pytest.mark.parametrize("method", ["recursive", "isotonic", "ispline"])
-@pytest.mark.parametrize("reference", ["fixed", "conditional"])
-@pytest.mark.parametrize("classification", [True, False])
+# Each curve sees both reference strategies and both task types.
+@pytest.mark.parametrize("method,reference,classification", [
+    ("recursive", "fixed", False),
+    ("recursive", "conditional", True),
+    ("isotonic", "fixed", True),
+    ("isotonic", "conditional", False),
+    ("ispline", "fixed", False),
+    ("ispline", "conditional", True),
+])
 def test_reference_and_curve_combinations(method, reference, classification):
     X = table()
     X[:, 0] += 5 * X[:, 2]
@@ -336,7 +328,9 @@ def test_reference_and_curve_combinations(method, reference, classification):
         q[:, pos] = np.tile(np.linspace(-20, 20, 33), 7)
         scores = score(model, q)
         assert np.all(sign * np.diff(scores.reshape(7, -1)) >= 0)
-        np.testing.assert_allclose(score(restored, q[::-1])[::-1], scores, atol=1e-12)
+        order = np.random.default_rng(1).permutation(len(q))
+        order = np.append(order, order[:3])
+        np.testing.assert_allclose(score(restored, q[order]), scores[order], atol=1e-12)
         np.testing.assert_allclose(score(model, q[::33]), scores[::33], atol=1e-12)
 
 

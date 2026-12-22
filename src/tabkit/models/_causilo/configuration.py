@@ -1,11 +1,11 @@
 from dataclasses import dataclass
 
-from ...configuration import ReleasedNetworkConfig
+from ...configuration import NativeViewConfig, ReleasedNetworkConfig
 from ...nn.attention import FP8ICLConfigMixin
 
 
 @dataclass(frozen=True, kw_only=True)
-class CausiloEnsembleConfig(FP8ICLConfigMixin, ReleasedNetworkConfig):
+class CausiloEnsembleConfig(FP8ICLConfigMixin, ReleasedNetworkConfig, NativeViewConfig):
     num_estimators: int = 8
     estimator_batch_size: int = 1
 

@@ -14,7 +14,6 @@ from ...postprocessing import (
 )
 from ...preprocessing.context import member_context_indices
 from ...preprocessing.ensemble import member_ranges
-from ...processing_config import PostprocessingConfig
 from ...task import (
     DEFAULT_QUANTILES,
     ClassificationPrediction,
@@ -55,9 +54,7 @@ class TabSilTable(MemberBatchContext):
     def __init__(self, head, x, y, categorical_columns, cache, stream_from_cpu):
         cfg = head.config
         self.head = head
-        self.policy = cfg.postprocessing or PostprocessingConfig(
-            **cfg.output_defaults()
-        )
+        self.policy = cfg.output_policy
         self.schema, frame = TabSchema.fit_array(x, categorical_columns, preserve_mixed=True)
         values, self.categorical, self.encoder = to_numeric(
             frame, [self.schema.columns.index(name) for name in self.schema.categorical]

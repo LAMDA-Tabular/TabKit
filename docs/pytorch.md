@@ -163,6 +163,8 @@ Check `model.inference_info()["table_io"]` for conversions during the last succe
 | `row_hidden_states` | Tuple of `[batch, queries, width]` tensors in ICL layer order |
 | `feature_embeddings` | `[batch, queries, features or groups, width]`. Read `feature_axis` before attributing a vector to one column. |
 
+All built-in heads provide row embeddings and hidden states. TabDPT variants and TabSwift project whole rows directly, so they expose no per-column embeddings. Use `tk.list_models(requires="feature_embeddings")` to select models with feature or group tokens.
+
 `native["feature_axis_by_task"].get(task)` returns `columns`, `groups` or `None` for unavailable features. To capture raw tensors, select names from `head.named_modules()` with `hidden_layers=("network.head.0",)`. `hidden_states` preserves each call's layout and order. Requesting multiple layers or per-feature representations increases memory usage.
 
 ## Input gradients
@@ -180,6 +182,7 @@ info = tk.model_info(name)
 assert "tensor_query" in info["capabilities_by_task"][task]
 options = info["native"]["tensor_query_requires"].get(task, {})
 model = tk.AutoModel.from_name(name, task=task, device="cpu", **options)
+model.check_capabilities("tensor_query", strict=True)
 model.fit(torch.randn(32, 5), torch.arange(32) % 3)
 query = torch.randn(4, 5, requires_grad=True)
 result = model.predict_tensor(

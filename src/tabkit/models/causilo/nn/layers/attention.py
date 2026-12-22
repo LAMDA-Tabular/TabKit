@@ -4,6 +4,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from .....modeling_outputs import record_attention_heads
 from ...._causilo.cache import prediction_scale
 from ..cache import FrequencyWeights, KVPair
 from .feedforward import FeedForward
@@ -89,9 +90,10 @@ class Attention(nn.Module):
             mask = bias if mask is None else bias.masked_fill(~mask, float("-inf"))
         scaled = self.scaling(query, count) if self.scaling is not None else query
         if self.dispatch_heads is None:
+            record_attention_heads(self, scaled, key, backend="native", mask=mask)
             result = F.scaled_dot_product_attention(scaled, key, value, attn_mask=mask)
         else:
-            result = self.dispatch_heads(scaled, key, value, mask=mask, scale_cache=context)
+            result = self.dispatch_heads(scaled, key, value, mask=mask, scale_cache=context, readout=self)
         merged = result.transpose(-3, -2).flatten(-2).reshape(*leading, query.shape[-2], self.width)
         return self.output(merged)
 

@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tiny_models import mixed_table, save_lightpfn_checkpoint
+from tiny_models import mixed_table, save_lightpfn_checkpoint, task_factory
 
 
 @pytest.mark.parametrize("family", ["LightPFN", "LightPFN-2"])
@@ -39,13 +39,12 @@ def test_missing_cell_has_zero_gradient():
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_member_cache_roundtrip(task, tmp_path):
     import torch
-    from tabkit import AutoModelForTabClassification, AutoModelForTabRegression
     from tabkit.member_cache import record_member_transfers
 
     snapshot = os.getenv("LIGHTPFN2_WEIGHTS")
     if not snapshot or os.getenv("TEST_TAB_DEVICE") != "cuda" or not torch.cuda.is_available():
         pytest.skip("Requires LIGHTPFN2_WEIGHTS and TEST_TAB_DEVICE=cuda")
-    cls = AutoModelForTabClassification if task == "classification" else AutoModelForTabRegression
+    cls = task_factory(task)
     role = "classifier" if task == "classification" else "regressor"
     head = cls.from_native_checkpoint("LightPFN-2", Path(snapshot) / role, num_estimators=3)
     head.save_pretrained(tmp_path)

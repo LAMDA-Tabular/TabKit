@@ -9,6 +9,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from ....compilation import compile_region
+from ....modeling_outputs import record_attention_heads
 from ....nn.kv_cache import KVCacheEntry
 from .config import ROPE_BASE, SSMAX_BOUND, SSMAX_HIDDEN
 
@@ -116,11 +117,12 @@ class Attention(nn.Module):
         if self.ssmax_layer is not None:
             q = self.ssmax_layer(q, k.shape[-2])
         if self.dispatch_heads is None:
+            record_attention_heads(self, q, k, backend="native")
             out = F.scaled_dot_product_attention(q, k, v)
         else:
             out = self.dispatch_heads(
                 q, k, v,
-                scale_cache=None if cached_kv is None else KVCacheEntry(*cached_kv),
+                readout=self, scale_cache=None if cached_kv is None else KVCacheEntry(*cached_kv),
                 calibration_rows=k.shape[-2] if cached_kv is None else 0,
             )
         return self.out_proj(out.transpose(1, 2).flatten(-2))

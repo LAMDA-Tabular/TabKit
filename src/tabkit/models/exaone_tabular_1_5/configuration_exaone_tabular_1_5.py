@@ -2,11 +2,12 @@
 
 from dataclasses import dataclass
 
-from ...configuration import MemberwiseConfig
+from ...configuration import MemberwiseConfig, NativeViewConfig
 
 
 @dataclass(frozen=True, kw_only=True)
-class EXAONETabular15Config(MemberwiseConfig):
+class EXAONETabular15Config(MemberwiseConfig, NativeViewConfig):
+    transform_names = ("identity", "power", "robust")
     model_type = "exaone_tabular_1_5"
     architecture_fields = (
         "width", "heads", "depth", "context_heads", "context_depth",
@@ -38,13 +39,30 @@ class EXAONETabular15Config(MemberwiseConfig):
     def context_width(self):
         return self.width * self.row_tokens
 
+    @property
+    def ensemble_group_size(self):
+        # Statistical groups share transforms and label draws, independent of execution batches.
+        return self.num_estimators // 2 if self.num_estimators % 8 == 0 else self.num_estimators
+
+    def group_views(self, offset=0):
+        count = self.ensemble_group_size
+        if cycle := self.member_view_indices:
+            return tuple(cycle[(offset + i) % len(cycle)] for i in range(count))
+        # The release assigns 25% power, 25% identity and 50% robust in each group.
+        if count == 1:
+            return (2,)
+        return tuple((1, 0, 2, 2)[4 * i // count] for i in range(count))
+
     def processing_defaults(self, context):
         if self.preprocessing is not None:
             return {}
-        return {"features": {
-            "transforms": ("power", "identity", "robust", "robust"),
-            "max_rows": self.max_context, "max_features": self.max_features,
-        }}
+        return {
+            "transform_option": "member_transforms",
+            "features": {
+                "transforms": self.member_transforms or tuple(self.transform_names[i] for i in self.group_views()),
+                "max_rows": self.max_context, "max_features": self.max_features,
+            },
+        }
 
     def __post_init__(self):
         super().__post_init__()

@@ -43,7 +43,7 @@ class PreparedDataset:
         retain_preprocessing: bool,
         random_state: int,
         class_permutation_size: int,
-        sample_count=None,
+        sample_count=None, member_transforms=None,
     ) -> "PreparedDataset":
         """Fit transforms and build members for the model's output space.
 
@@ -85,7 +85,9 @@ class PreparedDataset:
             table, effective_rows=None if frequencies is None else int(frequencies.sum())
         )
         permutation_classes = min(classes, class_permutation_size)
-        members = make_ensemble_members(training.shape[1], permutation_classes, n_estimators, random_state)
+        members = make_ensemble_members(
+            training.shape[1], permutation_classes, n_estimators, random_state, member_transforms
+        )
         methods = dict.fromkeys(member.normalization for member in members)
         transforms = {method: Normalizer.fit(training, method, sample_count=frequencies) for method in methods}
         retained = (

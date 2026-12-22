@@ -499,6 +499,11 @@ def test_composable_recipe_is_fold_local_and_roundtrips(table, tmp_path, monkeyp
     model = original.with_processing(recipe)
     assert original.processing_recipe == tk.ProcessingRecipe()
     assert model.processing_recipe == recipe
+    report = model.check_capabilities("tensor_input", "tensor_query")
+    assert set(report["unavailable"]) == {"tensor_input", "tensor_query"}
+    output_only = original.with_output_transform("double")
+    with pytest.raises(ValueError, match="tensor_input=True"):
+        output_only.check_capabilities("tensor_query", strict=True)
     events = []
     with tk.inference_callback(events.append):
         model.fit(tk.TabTensor.from_pandas(x), x.n)
@@ -912,6 +917,9 @@ def test_nearest_context_and_attention_follow_support_positions(table):
         weights, positions = context.get_attention_readout(
             q, layer="last_icl", average_over_estimators=False
         )
+        last, ids = context.get_attention_readout(q, layer=-1)
+        np.testing.assert_allclose(last, weights.mean(0), atol=1e-6)
+        np.testing.assert_array_equal(ids, positions)
     assert weights.shape == (4, len(q), len(selected))
     np.testing.assert_array_equal(selected, positions)
     np.testing.assert_allclose(weights.sum(axis=-1), 1, atol=1e-6)
