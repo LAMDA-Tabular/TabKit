@@ -37,7 +37,6 @@ class TabPFN35Member(Member):
             bounds = clip.fit(features)
             values[:, numerical] = clip.transform(features, bounds)
         y = torch.as_tensor(self.y, dtype=torch.float32, device=device)
-        self.x = self.y = None
         return values, y, (stats, bounds) if stats is not None else bounds
 
     def query_tensor(self, query, device, config, bounds):

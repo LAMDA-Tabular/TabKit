@@ -290,13 +290,11 @@
       "member_batch_size": 1
     },
     "TabPFN-3.5": {
-      "refit_member_batch_size": 1,
       "num_estimators": "checkpoint",
       "validation_context": "support",
       "cache_mode": "auto"
     },
     "TabPFN-3.5-Fast": {
-      "refit_member_batch_size": 1,
       "num_estimators": "checkpoint",
       "validation_context": "support",
       "cache_mode": "auto"

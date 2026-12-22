@@ -133,11 +133,15 @@ With `cache_traversal="member_first"`, a staged group serves several query batch
 
 TabICL, TabICLv2 and both LightPFN generations use member-first traversal for fixed groups with `cpu_members`. For example, five groups serving seven batches in one window need five group transfers instead of 35. A joint regression head can already fit in one group. Hierarchies and LightPFN-2's auxiliary multiclass heads keep their own query schedules. Check `model.inference_info()["cache_traversal"]` after fitting to see the schedule for that layout.
 
+TabPFN-3.5 and TabPFN-3.5-Fast batch adjacent members with matching preprocessed shapes in one forward per group during cache construction and one per group per query batch during prediction. Automatic grouping respects the device budget and the checkpoint limits for a multi-member forward (32,768 rows and 768,000,000 cells by default). Large tables can fall back to one member per group. Set `member_batch_size=1` to run cached members individually.
+
 The shared window planner estimates the bytes needed for each row of temporary inputs and scores. It limits the window to a quarter of available host RAM, including container limits. Windows holding CUDA tensors also respect a quarter of available device memory and the per-operation ceiling (`SDM_CHUNK_MEMORY_FRACTION`, default 5% of the process allowance). The smallest limit wins.
 
 Each window covers whole query batches, with at least one batch even under memory pressure. Long requests can reload groups across windows. Changing the window size preserves the forward batch limit and the final partial batch. Check the transfer counters below to measure actual movement.
 
 ### CUDA memory recovery
+
+During cache construction, TabPFN-3.5 and Fast halve the member group size after a CUDA out-of-memory error. They keep completed groups and propagate the error if a single member cannot fit.
 
 For models with independent query rows, the table estimator and the native TabArena adapter retry a failed prediction forward at half the query batch size after a CUDA out-of-memory error. The smaller limit lasts for the rest of that request. A new request starts with its normal plan. If one row still fails, the error propagates.
 

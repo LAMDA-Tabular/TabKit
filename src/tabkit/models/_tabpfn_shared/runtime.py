@@ -32,6 +32,13 @@ class EstimatorBatchBudget:
     rows: int
     cells: int
 
+    def row_limit(self, columns):
+        """Maximum aggregate rows for members sharing a forward at this width."""
+        return min(self.rows, self.cells // max(1, columns))
+
+    def member_limit(self, rows, columns):
+        return max(1, self.row_limit(columns) // max(1, rows))
+
 
 P = ParamSpec("P")
 

@@ -109,7 +109,7 @@ class TabPFNV2Member:
 
 class V2CachedContext(OfficialContext):
     # One v2 pipeline owns one set of projections and clipping bounds.
-    max_transfer_group_size = 1
+    max_query_group_size = 1
     fit_mode = "fit_with_cache"
 
     def cache_blocks(self):
@@ -234,6 +234,10 @@ class CachedEnsemble:
 
     def _has_cached_members(self):
         return self.kv_caches is not None
+
+    def _cached_member_batches(self, queries, options, autocast):
+        for index, state in self._cached_entries():
+            yield self.members[index], self._cached_scores(index, state, queries, options, autocast)
 
     def _cached_entries(self):
         if self.member_caches is None:

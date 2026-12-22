@@ -214,9 +214,14 @@ def test_native_transform_override_reaches_cached_and_joint_views(table, tiny_ar
     y = targets(x, "classification")
     head = tk.AutoModelForTabClassification.from_name(
         "TabPFN-3.5-Fast", interface="native", architecture=tiny_architecture,
-        num_estimators=3, member_transforms=("rank_gaussian", "power"),
+        num_estimators=3, estimator_batch_size=3, member_transforms=("rank_gaussian", "power"),
+        inference_config={"PREPROCESS_TRANSFORMS": [
+            {"max_features_per_estimator": width} for width in (2, 3, 3)
+        ]},
     ).eval()
     with head.prepare_support(x, y) as support, head.prepare_context(x, y) as cached:
+        # Different numeric transforms can share a forward if their shapes match.
+        assert cached.max_query_group_size == 2
         for ctx in (support, cached):
             views = [m.view["name"] for m in ctx._state.estimator.members]
             assert views == ["rank_gaussian", "power", "rank_gaussian"]
@@ -225,6 +230,30 @@ def test_native_transform_override_reaches_cached_and_joint_views(table, tiny_ar
         )
     with pytest.raises(ValueError, match="official input recipe"):
         head.prepare_context(x, y, recipe="common")
+
+
+@pytest.mark.parametrize(
+    "budget, group, chunks",
+    [
+        ({"max_batched_estimator_rows": 256}, 2, [128, 5]),
+        # Three features plus the fingerprint column permit only one member.
+        ({"max_batched_estimator_cells": 128 * 7}, 1, [133]),
+    ],
+)
+def test_cached_member_budget_applies_to_prefill_and_replay(table, tiny_architecture, budget, group, chunks):
+    x, q = table
+    q = pd.concat([q] * 19, ignore_index=True)
+    head = tk.AutoModelForTabClassification.from_name(
+        "TabPFN-3.5", interface="native", architecture=tiny_architecture | budget,
+        num_estimators=4, estimator_batch_size=4,
+    ).eval()
+    calls = []
+    with head.network.register_forward_pre_hook(lambda _, args: calls.append(args[0].shape[:2])):
+        with head.prepare_context(x, targets(x, "classification"), stream_from_cpu=True) as ctx:
+            assert calls == [(len(x), group)] * (4 // group)
+            calls.clear()
+            assert np.isfinite(ctx.predict(q).probabilities).all()
+            assert calls == [(n, group) for n in chunks] * (4 // group)
 
 
 @pytest.mark.parametrize("task", ["classification", "regression"])
@@ -314,7 +343,7 @@ def test_native_model_and_cache_without_sdk(table, tiny_architecture, task, monk
             )
             np.testing.assert_allclose(actual, getattr(expected, attr), atol=1e-4, rtol=1e-4)
     with head.prepare_context(x, y, stream_from_cpu=True) as ctx:
-        assert ctx.max_transfer_group_size == 2 and ctx.max_query_group_size == 1
+        assert ctx.max_transfer_group_size == ctx.max_query_group_size == 2
         # Three members in two staged groups, seven queries in three forward batches.
         cache, = ctx.staging_caches()
         visits = []
@@ -322,15 +351,19 @@ def test_native_model_and_cache_without_sdk(table, tiny_architecture, task, monk
 
         def record_groups(device):
             for state in original(device):
-                visits.append(len(state))
+                visits.append(state["targets"].shape[1])
                 yield state
 
         monkeypatch.setattr(cache, "iter_on", record_groups)
         parts = [ctx.predict(q.iloc[i : i + 3]) for i in range(0, len(q), 3)]
         assert visits == [2, 1] * 3
         visits.clear()
-        actual = ctx.predict(q, query_batch_size=3)
+        calls = []
+        network, = ctx._state.estimator.models_
+        with network.register_forward_pre_hook(lambda _, args: calls.append(args[0].shape[:2])):
+            actual = ctx.predict(q, query_batch_size=3)
         assert visits == [2, 1]
+        assert calls == [(3, 2), (3, 2), (1, 2), (3, 1), (3, 1), (1, 1)]
         np.testing.assert_array_equal(getattr(actual, attr), np.concatenate([getattr(p, attr) for p in parts]))
         if task == "regression":
             np.testing.assert_array_equal(actual.quantiles, np.concatenate([p.quantiles for p in parts]))
@@ -743,8 +776,9 @@ def test_tabpfn_kv_precision_survives_member_staging_and_pickle(table, tiny_arch
         x, targets(x, "classification"), stream_from_cpu=True
     ) as ctx:
         state = ctx._state.estimator
-        first = next(state.member_caches.resident_batches())[0]
+        first = next(state.member_caches.resident_batches())
         entry = _unpack(first["network"], state.cache_type).kv[0]
+        assert entry.key.shape[0] == 2
         assert (
             entry.key.dtype
             == {
@@ -758,8 +792,7 @@ def test_tabpfn_kv_precision_survives_member_staging_and_pickle(table, tiny_arch
             }[dtype]
         )
         if dtype != "native":
-            expected_shape = (1, 1, 1, 1) if dtype == "fp8_per_head" else ()
-            assert entry.key_scale.shape == entry.value_scale.shape == expected_shape
+            assert entry.key_scale.shape == entry.value_scale.shape == (2, 1, 1, 1)
         with pickle.loads(pickle.dumps(ctx)) as restored:
             np.testing.assert_array_equal(
                 ctx.predict(q).probabilities, restored.predict(q).probabilities

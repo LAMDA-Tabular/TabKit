@@ -7,7 +7,7 @@ import torch
 from joblib import Parallel, delayed
 from sklearn.pipeline import make_pipeline
 
-from ....batching import query_windows, request_batch_rows
+from ....batching import query_windows, request_batch_rows, run_with_oom_backoff
 from ....distributions import PredictiveDistribution
 from ....inference.threads import bounded_jobs
 from ....member_cache import MemberBatchCache, iter_member_batches
@@ -32,6 +32,7 @@ from .targets import (
 class ReleaseEnsemble:
     fit_mode = "fit_preprocessors"
     member_caches = None
+    cached_query_limit = None
 
     def __init__(
         self,
@@ -128,6 +129,8 @@ class ReleaseEnsemble:
 
     def fit(self, x, y):
         self.member_caches = None
+        self.cache_groups = []
+        self.cached_query_limit = None
         config = self.network_config
         x = self.encoder.fit_transform(
             x, use_float32=getattr(self.member_class, "use_float32", None)
@@ -254,78 +257,114 @@ class ReleaseEnsemble:
                 member.indices = subset
         self.members = self._fit_members(members, x, y, schema, shifts)
         if self.fit_mode == "fit_with_cache":
-            self.member_features = []
-            cache = MemberBatchCache(stream_from_cpu=bool(self.kv_cache_on_host))
-            cache.build(
-                self.cache_groups(),
-                lambda group: [self._encode_member(i) for i in group],
-            )
-            self.member_caches = cache
+            self._build_member_cache()
         return self
 
-    def cache_groups(self):
-        return member_ranges(self.members, self.member_batch_size)
+    def _build_member_cache(self):
+        """Keep contiguous, equal-shape members together from prefill through replay."""
+        cache = MemberBatchCache(stream_from_cpu=bool(self.kv_cache_on_host))
+        self.member_features = []
+        limit = self.member_batch_size
+        if len(self.models_) != 1 or self.device.type == "mps" or not hasattr(self.member_class, "cache_inputs"):
+            limit = 1
+        budget = self.models_[0].estimator_batch_budget
+        for run in member_ranges(self.members, None, group_key=lambda m: m.x.shape):
+            rows, width = self.members[run.start].x.shape
+            width += int(self.network_config.get("FINGERPRINT_FEATURE", False))
+            size = min(limit, budget.member_limit(rows, width))
+            while run:
+                requested = min(size, len(run))
+                state, actual = run_with_oom_backoff(
+                    lambda count: self._encode_group(run[:count]),
+                    requested, device=self.device,
+                )
+                if actual < requested:
+                    limit = size = actual
+                indices, run = run[:actual], run[actual:]
+                cache.append(state)
+                del state
+                self.cache_groups.append(indices)
+                if actual > 1:
+                    cap = budget.row_limit(width) // actual
+                    self.cached_query_limit = min(self.cached_query_limit or cap, cap)
+        self.member_caches = cache
+
+    @staticmethod
+    def _stack_members(values):
+        return values[0][:, None] if len(values) == 1 else torch.stack(values, dim=1)
 
     @torch.inference_mode()
-    def _encode_member(self, index):
+    def _encode_group(self, indices):
         autocast = self.device.type == "cuda" and self.precision in ("auto", "autocast")
-        options = self._performance_options(0, autocast)
-        model = self.models_[index % len(self.models_)]
-        member = self.members[index]
-        if hasattr(member, "cache_inputs"):
-            x, y, bounds = member.cache_inputs(self.device, self.network_config)
-        else:
-            x, y = member.tensors(None, self.device, self.network_config)
-            bounds = None
-        self.member_features.append(x.shape[-1])
+        model = self.models_[indices.start % len(self.models_)]
+        members = self.members[indices.start:indices.stop]
+        xs, ys, bounds = [], [], []
+        for member in members:
+            if hasattr(member, "cache_inputs"):
+                x, y, stats = member.cache_inputs(self.device, self.network_config)
+            else:
+                x, y = member.tensors(None, self.device, self.network_config)
+                stats = None
+            xs.append(x)
+            ys.append(y)
+            bounds.append(stats)
+        x = self._stack_members(xs)
+        y = self._stack_members(ys)
+        del xs, ys
         if isinstance(self.precision, torch.dtype):
             x = x.to(self.precision)
         with torch.autocast(self.device.type, enabled=autocast):
             _, cache = model(
-                x[:, None],
-                y.to(x.dtype)[:, None],
-                self.task,
-                return_kv_cache=True,
-                performance_options=options,
+                x, y.to(x.dtype), self.task, return_kv_cache=True,
+                performance_options=self._performance_options(0, autocast, len(indices)),
             )
+        state = {"network": _pack(cache), "bounds": bounds, "targets": y}
         self.cache_type = type(cache)
-        return {"network": _pack(cache), "bounds": bounds, "targets": y}
+        # Keep inputs until the whole forward succeeds so a narrower retry can rebuild it.
+        for member in members:
+            if hasattr(member, "cache_inputs"):
+                member.x = member.y = None
+            self.member_features.append(x.shape[-1])
+        return state
 
     @torch.inference_mode()
-    def _cached_scores(self, index, state, queries, options, autocast):
-        member = self.members[index]
-        model = self.models_[index % len(self.models_)]
+    def _cached_scores(self, indices, state, queries, options, autocast):
+        model = self.models_[indices.start % len(self.models_)]
         y = state["targets"]
         cache = _unpack(state["network"], self.cache_type)
         for query, option in zip(queries, options, strict=True):
-            if hasattr(member, "query_tensor"):
-                x = member.query_tensor(query, self.device, self.network_config, state["bounds"])
-            else:
-                both, _ = member.tensors(query, self.device, self.network_config)
-                x = both[len(y) :]
+            xs = []
+            for index, bounds in zip(indices, state["bounds"], strict=True):
+                member = self.members[index]
+                if hasattr(member, "query_tensor"):
+                    x = member.query_tensor(query, self.device, self.network_config, bounds)
+                else:
+                    both, _ = member.tensors(query, self.device, self.network_config)
+                    x = both[len(y):]
+                xs.append(x)
+            x = self._stack_members(xs)
+            del xs
             if isinstance(self.precision, torch.dtype):
                 x = x.to(self.precision)
             with torch.autocast(self.device.type, enabled=autocast):
                 logits = model(
-                    x[:, None],
-                    y.to(x.dtype)[:, None],
-                    self.task,
-                    kv_cache=cache,
-                    x_is_test_only=True,
-                    performance_options=option,
+                    x, y.to(x.dtype), self.task, kv_cache=cache,
+                    x_is_test_only=True, performance_options=option,
                 )
-            yield self._scores(logits[:, 0])
-
-    def _cached_entries(self):
-        """Yield individual members while their shared staging slot is valid."""
-        for indices, states in iter_member_batches(
-            self.cache_groups(), cache=self.member_caches, device=self.device
-        ):
-            yield from zip(indices, states, strict=True)
+            yield self._scores(logits)
 
     def _cached_member_batches(self, queries, options, autocast):
-        for index, state in self._cached_entries():
-            yield self.members[index], self._cached_scores(index, state, queries, options, autocast)
+        for indices, state in iter_member_batches(
+            self.cache_groups, cache=self.member_caches, device=self.device
+        ):
+            outputs = self._cached_scores(indices, state, queries, options, autocast)
+            if len(indices) == 1:
+                yield self.members[indices.start], (scores[:, 0] for scores in outputs)
+                continue
+            # Return one sequence of query chunks per member in the original reduction order.
+            per_member = zip(*(scores.unbind(1) for scores in outputs), strict=True)
+            for index, batches in zip(indices, per_member, strict=True):
+                yield self.members[index], iter(batches)
 
     def _has_cached_members(self):
         return self.member_caches is not None
@@ -333,12 +372,16 @@ class ReleaseEnsemble:
     def _output_windows(self, frame, output_values_per_row):
         """Yield members in release order, with one score tensor per original query batch."""
         size = request_batch_rows()
+        if self.cached_query_limit is not None:
+            size = min(size or self.cached_query_limit, self.cached_query_limit)
         if size is None or len(frame) <= size or not self._has_cached_members():
             yield 1, ((member, (scores,)) for member, scores in self.outputs(frame))
             return
         autocast = self.device.type == "cuda" and self.precision in ("auto", "autocast")
         # Bound the encoded query tables and the unfinished ensemble reductions.
         # A window always includes at least one full forward batch.
+        if self.task == "regression":
+            output_values_per_row *= max(map(len, self.cache_groups), default=1)
         bytes_per_row = 8 * (len(self.encoder.modalities) + output_values_per_row)
         for window in query_windows(len(frame), size, bytes_per_row=bytes_per_row, device=self.device):
             queries = [self.encoder.transform(getattr(frame, "iloc", frame)[batch]) for batch in window]
@@ -358,11 +401,13 @@ class ReleaseEnsemble:
             for m, shift in zip(members, shifts, strict=True)
         )
 
-    def _performance_options(self, query_rows, autocast):
+    def _performance_options(self, query_rows, autocast, members=None):
         save_memory = self.memory_saving_mode
         if save_memory == "auto":
+            if members is None:
+                members = max(map(len, self.cache_groups), default=1)
             train_rows, columns = self.train_shape
-            cells = (train_rows + query_rows) * columns
+            cells = (train_rows + query_rows) * columns * members
             if self.device.type == "cuda":
                 free, _ = torch.cuda.mem_get_info(self.device)
                 free += torch.cuda.memory_reserved(
@@ -405,7 +450,7 @@ class ReleaseEnsemble:
             rows, columns = member.x.shape
             rows += len(query)
             count = (
-                max(1, min(budget.rows // rows, budget.cells // (rows * columns)))
+                budget.member_limit(rows, columns)
                 if len(self.models_) == 1
                 else 1
             )
@@ -422,8 +467,8 @@ class ReleaseEnsemble:
                 ys.append(y.to(xs[-1].dtype))
             with torch.autocast(self.device.type, enabled=autocast):
                 logits = model(
-                    xs[0][:, None] if len(xs) == 1 else torch.stack(xs, 1),
-                    ys[0][:, None] if len(ys) == 1 else torch.stack(ys, 1),
+                    self._stack_members(xs),
+                    self._stack_members(ys),
                     self.task,
                     performance_options=options,
                 )

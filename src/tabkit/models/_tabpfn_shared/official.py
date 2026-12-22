@@ -89,23 +89,19 @@ class OfficialContext(ManagedCache):
         return (cache,) if cache is not None else ()
 
     @property
-    def max_transfer_group_size(self):
-        if self.estimator.member_caches is not None:
-            return min(self.estimator.member_batch_size, len(self.estimator.members)) or None
+    def max_query_group_size(self):
+        return max(map(len, self.estimator.cache_groups), default=None)
 
     @property
     def uses_query_windows(self):
         cache = self.estimator.member_caches
         return cache is not None and cache.stream_from_cpu
 
-    # Each staged member can have a different feature view and a separate network.
-    max_query_group_size = 1
-
     def cache_blocks(self):
         cache = self.estimator.member_caches
         if cache is not None:
             for indices, tree in zip(
-                self.estimator.cache_groups(), cache.resident_batches(), strict=True
+                self.estimator.cache_groups, cache.resident_batches(), strict=True
             ):
                 yield CacheBlock(self.estimator.cache_mode, tree, tuple(indices))
 

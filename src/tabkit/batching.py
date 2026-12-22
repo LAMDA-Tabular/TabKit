@@ -242,6 +242,9 @@ class ServingBatchSizing:
     # Some heads decode several target transforms in one indivisible forward.
     minimum_group_size: int = 1
     max_query_rows: int | None = None
+    # Optional architecture limits in addition to the workspace estimate.
+    max_group_size: int | None = None
+    max_batched_rows: int | None = None
 
     @classmethod
     def transformer(
@@ -316,6 +319,8 @@ class ServingBatchSizing:
             group = min(family_default, self.members(total, budget))
         else:
             group = family_default
+        if self.max_group_size is not None:
+            group = min(group, self.max_group_size)
         if group < self.minimum_group_size:
             if isinstance(requested, int):
                 raise ValueError(
@@ -362,12 +367,16 @@ class ServingBatchSizing:
         )
 
     def queries(self, members, budget):
+        limit = self.max_query_rows
+        if members > 1 and self.max_batched_rows is not None:
+            shared = max(1, self.max_batched_rows // members)
+            limit = shared if limit is None else min(limit, shared)
         if budget is None:
-            return self.max_query_rows
+            return limit
         available = budget - members * self.query_fixed_per_member
         per_row = members * self.query_per_member_row + self.query_output_per_row
         rows = max(1, available // max(1, per_row))
-        return rows if self.max_query_rows is None else min(rows, self.max_query_rows)
+        return rows if limit is None else min(rows, limit)
 
 
 @dataclass(frozen=True)
