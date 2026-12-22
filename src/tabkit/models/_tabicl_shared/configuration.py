@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from ...configuration import TabProcessingConfig
+from ...configuration import CacheTraversalMixin, TabProcessingConfig
 from ...nn.attention import FP8ICLConfigMixin, ROW_ICL_ATTENTION_GROUPS
 
 
@@ -38,7 +38,7 @@ class TabICLArchitecture:
 
 
 @dataclass(frozen=True, kw_only=True)
-class TabICLFamilyConfig(FP8ICLConfigMixin, TabProcessingConfig):
+class TabICLFamilyConfig(CacheTraversalMixin, FP8ICLConfigMixin, TabProcessingConfig):
     attention_groups = ROW_ICL_ATTENTION_GROUPS
     member_fields = {
         "outlier_threshold": "context.outlier_threshold",

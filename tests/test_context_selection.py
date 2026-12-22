@@ -255,3 +255,21 @@ def test_custom_selector_ensemble_seeds_and_context_views(tiny_classifier):
     view = model.with_output_transform(None)
     model.clear()
     np.testing.assert_allclose(view.predict_proba(x[:3]), expected)
+
+
+def test_member_context_budget_and_class_coverage():
+    from tabkit.preprocessing import member_context_indices
+
+    assert member_context_indices(200_000, 3) is None
+    labels = np.zeros(210_000, dtype=int)
+    labels[-1] = 1
+    positions = member_context_indices(len(labels), 3, labels=labels, seed=13)
+    for selected in positions:
+        assert len(selected) == 200_000 and np.all(np.diff(selected) > 0)
+        assert selected[-1] == len(labels) - 1
+    assert not np.array_equal(positions[0], positions[1])
+    np.testing.assert_array_equal(
+        positions[0], member_context_indices(len(labels), 1, labels=labels, seed=13)[0]
+    )
+    with pytest.raises(ValueError, match="observed classes"):
+        member_context_indices(5, 2, max_context=2, labels=np.arange(5))

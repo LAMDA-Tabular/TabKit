@@ -52,6 +52,7 @@ def _memory_terms(config, rows, columns, classes, dtype):
 
 
 def estimate_memory(config, rows, columns, classes, dtype):
+    rows = min(rows, config.max_context)
     workspace, full_row_kv, column_kv = _memory_terms(
         config, rows, columns, classes, dtype
     )
@@ -87,6 +88,7 @@ class KumoBatchSizing(ServingBatchSizing):
 
     @classmethod
     def from_config(cls, config, rows, columns, classes, dtype):
+        rows = min(rows, config.max_context)
         workspace, row_kv, column_kv = _memory_terms(
             config, rows, columns, classes, dtype
         )
@@ -112,8 +114,8 @@ def preset(size):
         member_batch_size=2,
         query_batch_size=512,
         independent_queries=True,
+        member_context_option="max_context",
         cache_devices=("device", "cpu", "cpu_members"),
-        max_context_rows=200_000,
         estimate_memory=estimate_memory,
         serving_batch_sizing=KumoBatchSizing.for_head,
     )

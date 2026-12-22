@@ -78,6 +78,7 @@ def test_seldon_cache_and_snapshot(tmp_path, num_classes, monkeypatch, block_mod
         num_estimators=3,
         estimator_batch_size=2,
         max_context_size=100,
+        cache_traversal="member_first",
         architecture=small_seldon_architecture(task),
     )
     torch.manual_seed(41)
@@ -110,7 +111,11 @@ def test_seldon_cache_and_snapshot(tmp_path, num_classes, monkeypatch, block_mod
     with head.prepare_context(x, y, cache_mode="kv", stream_from_cpu=True) as ctx:
         assert ctx.kind == "kv" and ctx.cache_bytes > 0
         reloaded = pickle.loads(pickle.dumps(ctx))
-        result = reloaded.predict(query)
+        from tabkit.member_cache import record_member_transfers
+
+        with record_member_transfers() as stats:
+            result = reloaded.predict(query, query_batch_size=6)
+        assert stats.reads == 2
         if num_classes:
             np.testing.assert_allclose(expected.probabilities, result.probabilities, atol=1e-6)
         else:

@@ -86,10 +86,57 @@ def test_public_table_budget_splits_released_members(tmp_path):
     grouped = AutoModel.from_name("LightPFN-2", **options).fit(x, y)
     # Enough workspace for one encoder view of this table.
     budget = len(x) * (4 * x.shape[1] * network.col_dim + 12 * network.icl_dim)
-    split = AutoModel.from_name("LightPFN-2", memory_budget_bytes=budget, **options).fit(x, y)
+    split = AutoModel.from_name(
+        "LightPFN-2", memory_budget_bytes=budget, cache_device="cpu_members", query_batch_size=2, **options
+    ).fit(x, y)
+    # Auxiliary binary subproblems select query rows independently.
+    assert split.inference_info()["cache_traversal"] == "query_first"
     assert grouped.inference_info()["member_batch_size"] == 3
     assert split.inference_info()["member_batch_size"] == 1
     np.testing.assert_allclose(split.predict_proba(q), grouped.predict_proba(q), atol=2e-5)
+
+
+@pytest.mark.parametrize("family, task", [
+    ("LightPFN", "classification"),
+    ("LightPFN-2", "classification"),
+    ("LightPFN-2", "regression"),
+])
+def test_lightpfn_fixed_groups_obey_request_limit(tmp_path, monkeypatch, family, task):
+    from importlib import import_module
+
+    from tabkit import AutoModel
+    from tabkit.member_cache import record_member_transfers
+
+    module = family.lower().replace("-", "_")
+    network = import_module(f"tabkit.models.{module}.layers.network")
+    config = network.Config(col_dim=16, col_blocks=1, row_blocks=1, icl_blocks=1)
+    if task == "regression":
+        config.head = "quantiles"
+    save_lightpfn_checkpoint(network.LightPFN(config), tmp_path)
+    x, y, q = mixed_table(task)
+    if task == "classification":
+        y = y == y[0]  # Fixed binary groups, without auxiliary multiclass heads.
+    options = dict(
+        task=task, device="cpu", weights=tmp_path / "model.safetensors",
+        num_estimators=3, member_batch_size=1, query_batch_size=3, cache_device="cpu_members",
+    )
+    model = AutoModel.from_name(family, **options).fit(x, y)
+    assert model.inference_info()["cache_traversal"] == "member_first"
+    predict = model.predict_proba if task == "classification" else model.predict
+    expected = np.concatenate([predict(q.iloc[:3]), predict(q.iloc[3:])])
+    sizes = []
+    name = "predict_logits" if task == "classification" else "predict_quantiles"
+    original = getattr(network.LightPFN, name)
+
+    def forward(self, ctx, query, *args, **kwargs):
+        sizes.append(query.shape[1])
+        return original(self, ctx, query, *args, **kwargs)
+
+    monkeypatch.setattr(network.LightPFN, name, forward)
+    with record_member_transfers() as stats:
+        np.testing.assert_allclose(predict(q), expected, atol=2e-5)
+    assert stats.reads == 3
+    assert sizes == [3, 1] * 3
 
 
 def test_readonly_lightpfn_network_is_scoped_to_operator_choices(tmp_path):

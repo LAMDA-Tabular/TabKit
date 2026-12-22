@@ -9,6 +9,7 @@ from typing import Any
 
 from ...configuration import MemberwiseConfig
 from ...nn.attention import FP8ICLConfigMixin
+from ...preprocessing.context import DEFAULT_MEMBER_ROWS, validate_context_limit
 
 DEFAULT_MEMBER_KINDS = ("standard", "power", "robust", "quantile")
 N_QUANTILES = 999
@@ -102,6 +103,7 @@ class TabSil15Config(FP8ICLConfigMixin, MemberwiseConfig):
     num_estimators: int = 8
     estimator_batch_size: int = 1
     cache_traversal: str = "member_first"
+    max_context: int | None = DEFAULT_MEMBER_ROWS
     max_features_per_member: int = 768
 
     def processing_defaults(self, context):
@@ -120,6 +122,7 @@ class TabSil15Config(FP8ICLConfigMixin, MemberwiseConfig):
 
     def __post_init__(self):
         super().__post_init__()
+        validate_context_limit(self.max_context)
         if (
             not isinstance(self.member_kinds, (tuple, list))
             or not self.member_kinds

@@ -5,7 +5,7 @@ from ...estimator import NativeTabEstimator
 
 class KumoTabularModel(NativeTabEstimator):
     model_name = "Kumo-Large"
-    config_keys = ("max_features", "feature_shuffle")
+    config_keys = ("max_features", "feature_shuffle", "max_context")
     extra = "kumo"
     supports_distribution = True
     size = "large"

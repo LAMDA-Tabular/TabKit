@@ -3,7 +3,6 @@
 """Seldon ensemble views fitted on the labelled context and reused for queries."""
 
 from dataclasses import dataclass
-from math import ceil
 
 import numpy as np
 import pandas as pd
@@ -12,6 +11,7 @@ from torch import nn
 
 from ...postprocessing import pool_member_scores
 from ...preprocessing.columns import InputColumns, query_frame, varying_columns
+from ...preprocessing.context import member_context_indices
 from ...preprocessing.ecoc import draw_codebook
 from ...preprocessing.ensemble import EncodedMember, draw_signs, fit_feature_orders
 from ...preprocessing.numerical import DEFAULT_NUMERICAL_TRANSFORMS
@@ -135,15 +135,12 @@ class FittedRecipe(nn.Module):
         )
         count = config.num_estimators
         generator = torch.Generator(device=device).manual_seed(config.seed)
-        indices = [slice(None)]
-        if len(frame) > config.max_context_size:
-            rows = torch.Generator().manual_seed(config.seed)
-            total = count * config.max_context_size
-            perms = [
-                torch.randperm(len(frame), generator=rows)
-                for _ in range(ceil(total / len(frame)))
-            ]
-            indices = torch.cat(perms)[:total].reshape(count, -1).numpy()
+        labels = None
+        if len(frame) > config.max_context_size and config.task == "classification":
+            _, labels = np.unique(context_labels(y, len(frame)), return_inverse=True)
+        indices = member_context_indices(
+            len(frame), count, max_context=config.max_context_size, seed=config.seed, labels=labels
+        ) or (slice(None),)
 
         self.columns = nn.ModuleList()
         inputs = []

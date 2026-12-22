@@ -61,7 +61,7 @@ class Causilo15Context(CausiloTable):
 
     @property
     def uses_query_windows(self):
-        return bool(self.groups) and self.groups[0].stream_from_cpu and not isinstance(self.state, SampledFitState)
+        return bool(self.groups) and self.head.config.cache_traversal == "member_first"
 
     @property
     def model(self):

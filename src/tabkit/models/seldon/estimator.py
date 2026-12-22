@@ -9,6 +9,7 @@ class SeldonModel(NativeTabEstimator):
     name = "seldon"
     revision = REVISIONS[name]
     extra = "seldon"
+    option_aliases = {"max_context": "max_context_size"}
     config_keys = (
         "clip_margin",
         "amp",

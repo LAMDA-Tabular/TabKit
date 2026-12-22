@@ -8,7 +8,7 @@ from threading import RLock
 import numpy as np
 import torch
 
-from .batching import QueryWindow, query_batch_limit, query_windows
+from .batching import QueryWindow, query_batch_limit, query_windows, request_batch_rows
 from .callbacks import observing_members
 from .member_cache import MemberBatchCache, iter_member_batches, prefetch_first_group, reuse_staging_slots
 from .modeling_outputs import collecting_fitted_rows, collecting_readout
@@ -68,13 +68,14 @@ class ManagedCache:
 
     @contextmanager
     def replay_windows(
-        self, rows, batch_rows, *, bytes_per_row, max_bytes, member_first
+        self, rows, batch_rows, *, bytes_per_row, device=None, max_bytes=None, member_first
     ):
         """Scope staged groups to one request, even if its scores need several windows."""
         windows = query_windows(
             rows,
             batch_rows,
             bytes_per_row=bytes_per_row,
+            device=device,
             max_bytes=max_bytes,
             member_first=member_first,
         )
@@ -82,8 +83,25 @@ class ManagedCache:
         with reuse_staging_slots(caches):
             yield windows
 
+    def map_query_windows(self, frame, predict, *, bytes_per_row, device=None):
+        """Bound a family that already splits rows inside its per-group forward."""
+        size = request_batch_rows()
+        if size is None or len(frame) <= size:
+            return predict(frame)
+
+        def evaluate(window):
+            rows = frame
+            if window.stop - window.start < len(frame):
+                rows = getattr(frame, "iloc", frame)[window.span]
+            yield predict(rows)
+
+        return self.predict_windows(
+            len(frame), size, evaluate, bytes_per_row=bytes_per_row,
+            device=device, member_first=True,
+        )
+
     def predict_windows(
-        self, rows, batch_rows, predict, *, bytes_per_row, max_bytes, member_first
+        self, rows, batch_rows, predict, *, bytes_per_row, device=None, max_bytes=None, member_first
     ):
         """Consume predictions in row order and release all staging slots on exit.
 
@@ -94,6 +112,7 @@ class ManagedCache:
             rows,
             batch_rows,
             bytes_per_row=bytes_per_row,
+            device=device,
             max_bytes=max_bytes,
             member_first=member_first,
         ) as windows:
@@ -505,8 +524,10 @@ class PreparedContext:
         """Use the same query loop for a planned split and an OOM retry."""
         if not self._has_reusable_groups:
             return None
-        if self.uses_query_windows:
-            return limit
+        # A family can opt out for a fitted hierarchy or a query-dependent plan.
+        window_traversal = self.window_traversal
+        if window_traversal is not None:
+            return limit if window_traversal == "member_first" else None
         if member_limit is not None:
             return min(limit, member_limit)
         if traversal == "member_first":
@@ -665,8 +686,16 @@ class PreparedContext:
         return self._state
 
     @property
+    def window_traversal(self):
+        """A fitted layout can override the traversal requested by the profile."""
+        enabled = getattr(self._state, "uses_query_windows", None)
+        if enabled is None:
+            return None
+        return "member_first" if enabled else "query_first"
+
+    @property
     def uses_query_windows(self):
-        return getattr(self._state, "uses_query_windows", False)
+        return self.window_traversal == "member_first"
 
     @contextmanager
     def _query_window(self, size):

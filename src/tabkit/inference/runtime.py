@@ -213,6 +213,8 @@ class TabInferenceState:
             positions=inputs.positions,
             summary={
                 **inputs.summary,
+                **({"member_context_rows": loaded.member_context_rows}
+                   if loaded.member_context_rows is not None else {}),
                 **workspace,
                 "member_features": widths,
                 "effective_members": len(widths) if widths is not None else None,

@@ -2,6 +2,7 @@
 
 import torch
 
+from ...batching import forward_query_batches
 from ...modeling_outputs import fitted_tensor_output
 from ...postprocessing import classification_probabilities, mean_members
 from ...preprocessing.columns import ordinal_matrix
@@ -38,15 +39,15 @@ def _original_quantiles(grid, modes, limits):
 def predict_members(engine, groups, classes):
     """Pool aligned logits or integrate the fitted target views in original units."""
     net = engine._inference_net()
+    predict = net.predict_logits if classes is not None else net.predict_quantiles
     predictions = []
     for ctx, query, modes in groups:
         with engine._autocast():
+            values = forward_query_batches(query, lambda rows: predict(ctx, rows, engine._chunk_cells()))
             if classes is not None:
-                logits = net.predict_logits(ctx, query, engine._chunk_cells())
-                predictions.append(logits.float())
+                predictions.append(values.float())
             else:
-                grid = net.predict_quantiles(ctx, query, engine._chunk_cells())
-                predictions.extend(_original_quantiles(grid, modes, engine.y_range_))
+                predictions.extend(_original_quantiles(values, modes, engine.y_range_))
     policy = getattr(engine, "member_policy", None)
     if classes is not None:
         policy = policy or PostprocessingConfig(

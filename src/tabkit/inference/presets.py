@@ -49,6 +49,8 @@ class InferencePreset:
     # Optional data-independent kernel compilation before a timed benchmark fit.
     benchmark_warmup: Callable | None = None
     max_context_rows: int | None = None
+    # Families sampling their own support accept larger inputs than their per-member row budget.
+    member_context_option: str | None = None
     # Costs derived from this fitted task head's checkpoint dimensions.
     serving_batch_sizing: Callable[..., ServingBatchSizing] | None = None
     estimate_memory: (

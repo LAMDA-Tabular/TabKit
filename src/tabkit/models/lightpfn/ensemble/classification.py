@@ -33,6 +33,7 @@ from ..._lightpfn_shared.preprocessing import (
 )
 from ..checkpoint import weights as release_weights
 from tabkit.models.lightpfn.device import kind, resolve_device
+from ..._lightpfn_shared.batching import bounded_query_rows
 from ..._lightpfn_shared.layers import fuse_enabled
 from ..._lightpfn_shared.precision import (
     execution_device, owned_for_move,
@@ -462,16 +463,17 @@ class LightPFNClassifier(LightPFNClassPooling, ClassifierMixin, BaseEstimator):
         net = self._inference_net()
         P = self._class_accumulator(X)
         n_members = 0
+        step = bounded_query_rows(self.chunk_rows)
         for feats, ctx in self.members_:
             n_members += len(np.atleast_2d(feats))
-            for i in range(0, len(X), self.chunk_rows):
-                Xt = torch.from_numpy(np.stack([X[i : i + self.chunk_rows][:, f] for f in np.atleast_2d(feats)])).to(self._tensor_device())
+            for i in range(0, len(X), step):
+                Xt = torch.from_numpy(np.stack([X[i : i + step][:, f] for f in np.atleast_2d(feats)])).to(self._tensor_device())
                 logits = net.predict_logits(ctx, Xt, self._chunk_cells())
                 if self.precision_ == "fp16" and not torch.isfinite(logits).all():
                     self._precision_fallback("prediction chunk")
                     with torch.autocast("cuda", enabled=False):
                         logits = self.fit_net_.predict_logits(ctx, Xt, self._chunk_cells())
-                self._accumulate_logits(P, logits, slice(i, i + self.chunk_rows))
+                self._accumulate_logits(P, logits, slice(i, i + step))
         return self._finalize_proba(P, n_members)
 
     def predict(self, X):

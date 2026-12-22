@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from ...configuration import ReleasedNetworkConfig
+from ...configuration import CacheTraversalMixin, ReleasedNetworkConfig
 from ...nn.attention import FP8ICLConfigMixin
 
 
@@ -27,7 +27,7 @@ NETWORK_DEFAULTS = dict(
 
 
 @dataclass(frozen=True, kw_only=True)
-class LightPFN2Config(FP8ICLConfigMixin, ReleasedNetworkConfig):
+class LightPFN2Config(CacheTraversalMixin, FP8ICLConfigMixin, ReleasedNetworkConfig):
     model_type = "lightpfn_2"
     num_estimators: int = 8
     fused_backend: str = "torch"

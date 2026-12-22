@@ -218,21 +218,8 @@ class OfficialContext(ManagedCache):
         # Sorting and decoding operate on just one original query batch.
         per_row = 8 * (frame.shape[1] + width) + 4 * member_widths + 8 * len(configs) * outputs
 
-        def predict(window):
-            rows = (
-                frame
-                if window.stop - window.start == len(frame)
-                else getattr(frame, "iloc", frame)[window.span]
-            )
-            yield method(rows, **kwargs)
-
-        return self.predict_windows(
-            len(frame),
-            limit,
-            predict,
-            bytes_per_row=per_row,
-            max_bytes=256 << 20,
-            member_first=True,
+        return self.map_query_windows(
+            frame, lambda rows: method(rows, **kwargs), bytes_per_row=per_row, device=est.device_,
         )
 
     def predict(self, x, *, levels=DEFAULT_QUANTILES):

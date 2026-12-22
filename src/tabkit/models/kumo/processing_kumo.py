@@ -3,7 +3,7 @@
 import torch
 
 from .._member_icl import MemberwiseKVContext
-from .recipe import KumoRecipe
+from .recipe import KumoRecipe, SampledSupport
 
 
 class KumoContext(MemberwiseKVContext):
@@ -18,12 +18,19 @@ class KumoContext(MemberwiseKVContext):
 
     def _run(self, group, inputs, target, state):
         features, labels, masks = [], [], []
-        for index, x in zip(group, self._features(group, inputs), strict=True):
+        sampled = isinstance(target, SampledSupport)
+        values = None if sampled else self._features(group, inputs)
+        for position, index in enumerate(group):
             member = self.recipe.members[index]
+            if sampled:
+                blocks, labels_in = target.for_member(index, inputs)
+                x = member.features(*blocks)
+            else:
+                x, labels_in = values[position], target
             y = (
                 member.offset.new_empty(0)
-                if target is None
-                else self.recipe.targets(member, target)
+                if labels_in is None
+                else self.recipe.targets(member, labels_in)
             )
             mask = member.categorical_mask
             if member.codebook is not None:

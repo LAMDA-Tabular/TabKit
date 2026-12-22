@@ -1,5 +1,6 @@
 """Adapt TabICL network caches to shared member storage."""
 
+from ...batching import forward_query_batches, request_batch_rows
 from ...nn.kv_cache import LayerInputCache
 from ...task import DEFAULT_QUANTILES
 from .._quantile_icl import QuantileICLContext
@@ -47,10 +48,29 @@ class TabICLContext(QuantileICLContext):
     pack_cache = staticmethod(_cache_tree)
     unpack_cache = staticmethod(_as_cache)
 
+    @property
+    def uses_query_windows(self):
+        return self.max_query_group_size is not None and self.owner.config.cache_traversal == "member_first"
+
+    def cached_output(self, xs, shuffles, tree, options):
+        # Keep one staged cache until every forward in this window has used it.
+        run = super().cached_output
+        return forward_query_batches(xs, lambda batch: run(batch, shuffles, tree, options))
+
     def predict_point(self, x):
-        return self.statistics(x, "mean")
+        return self.predict(x, output_type="mean")
 
     def predict(self, x, *, levels=DEFAULT_QUANTILES, output_type=None, alphas=None):
+        if request_batch_rows() is None:
+            return self._predict_window(x, levels, output_type, alphas)
+        width = len(self.classes) if self.classes is not None else self.owner.network.num_quantiles
+        return self.map_query_windows(
+            x, lambda rows: self._predict_window(rows, levels, output_type, alphas),
+            bytes_per_row=8 * len(self.member_features) * (self.shape[1] + width),
+            device=self.device,
+        )
+
+    def _predict_window(self, x, levels, output_type, alphas):
         if output_type is not None:
             return self.statistics(x, output_type, alphas)
         return super().predict(x, levels=levels)

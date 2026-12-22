@@ -32,6 +32,28 @@ def test_planner_respects_query_size_and_cpu_staging():
     ) == tk.BatchPlan(2, 512, None)
 
 
+def test_query_windows_use_current_cuda_device_unless_indexed(monkeypatch):
+    from types import SimpleNamespace
+
+    from tabkit import batching
+
+    fractions = {torch.device("cuda:0"): 0.5, torch.device("cuda:1"): 1.0}
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "get_per_process_memory_fraction", fractions.__getitem__)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda d: SimpleNamespace(total_memory=1024))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d: (1024, 1024))
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda d: 0)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda d: 0)
+    monkeypatch.setattr(batching, "host_query_budget", lambda: 1024)
+    monkeypatch.setenv("SDM_CHUNK_MEMORY_FRACTION", "0.125")
+
+    def spans(device):
+        return [w.span for w in batching.query_windows(8, 2, bytes_per_row=16, device=device)]
+
+    assert spans("cuda") == spans("cuda:1") == [slice(0, 8)]
+    assert spans("cuda:0") == [slice(0, 4), slice(4, 8)]
+
+
 def test_serving_budget_respects_joint_members_and_prefetch(monkeypatch):
     from tabkit import batching
 

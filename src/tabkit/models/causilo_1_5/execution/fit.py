@@ -8,9 +8,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
+from ....preprocessing.context import member_context_indices, validate_context_limit
 from ....tab_tensor import TabTensor
-
-from ..data.context_sampling import sample_context_rows, validate_context_limit
 from ..data.dataset import PreparedDataset, prepare_inputs, take_rows
 from ..data.encoding import fit_sampling_columns
 from ..data.ensemble import regression_trim
@@ -92,8 +91,10 @@ def prepare_state(
     trim_count = 0 if classification else regression_trim(member_count, trim_fraction)
     lower, upper = np.inf, -np.inf
     datasets = []
-    for index in range(member_count):
-        rows = sample_context_rows(len(labels), limit, seed=fit_seed, member_index=index, labels=encoded_labels)
+    samples = member_context_indices(
+        len(labels), member_count, max_context=limit, seed=fit_seed, labels=encoded_labels,
+    )
+    for index, rows in enumerate(samples):
         sampled_labels = labels[rows]
         if trim_count:
             lower = min(lower, float(sampled_labels.min()))

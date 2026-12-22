@@ -12,6 +12,7 @@ from ...postprocessing import (
     classification_probabilities,
     mean_members,
 )
+from ...preprocessing.context import member_context_indices
 from ...preprocessing.ensemble import member_ranges
 from ...processing_config import PostprocessingConfig
 from ...task import (
@@ -81,20 +82,25 @@ class TabSilTable(MemberBatchContext):
         )
         features, targets = [], []
         self.transforms = []
-        for member, cols in zip(self.members, self.columns, strict=True):
-            x_train, cat = select_features(values, self.categorical, cols)
+        samples = member_context_indices(
+            len(values), len(self.members), max_context=cfg.max_context, seed=cfg.seed,
+            labels=y if self.classes is not None else None,
+        )
+        for i, (member, cols) in enumerate(zip(self.members, self.columns, strict=True)):
+            rows = slice(None) if samples is None else samples[i]
+            x_train, cat = select_features(values[rows], self.categorical, cols)
             processor = MemberPreprocessor(
                 member, cat, head.network.config.max_features
             ).fit(x_train)
             self.transforms.append(processor)
             ids = np.random.default_rng(member.seed + 2).standard_normal(
-                (len(values), 1)
+                (len(x_train), 1)
             )
             features.append(processor.transform(x_train, ids).astype(np.float32))
             targets.append(
-                self.regression.targets[member.target_power]
+                self.regression.targets[member.target_power][rows]
                 if self.classes is None
-                else member.class_permutation[y]
+                else member.class_permutation[y[rows]]
             )
         self.n_classes = None if self.classes is None else len(self.classes)
         self.member_features = tuple(x.shape[1] for x in features)
@@ -237,7 +243,7 @@ class TabSilTable(MemberBatchContext):
             len(values),
             size,
             bytes_per_row=row_bytes,
-            max_bytes=128 << 20,
+            device=self.head.device,
             member_first=cfg.cache_traversal == "member_first",
         ) as windows:
             parts = [

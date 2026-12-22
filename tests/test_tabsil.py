@@ -49,11 +49,12 @@ def write_checkpoint(path):
 
 
 @pytest.mark.parametrize("task", ["classification", "regression"])
-def test_table_roundtrip(task, tmp_path):
+@pytest.mark.parametrize("limit", [200_000, 73])
+def test_table_roundtrip(task, limit, tmp_path):
     torch.manual_seed(23)
     write_checkpoint(tmp_path)
     x, y, q = data(task)
-    options = dict(task=task, device="cpu", weights_dir=tmp_path, n_estimators=4)
+    options = dict(task=task, device="cpu", weights_dir=tmp_path, n_estimators=4, max_context=limit)
     support = tk.AutoModel.from_name(
         MODEL, cache_context=False, member_batch_size=1, **options
     ).fit(x, y)
@@ -65,6 +66,7 @@ def test_table_roundtrip(task, tmp_path):
         **options,
     ).fit(x, y)
     assert cached.inference_info()["context_kind"] == "kv"
+    assert cached.inference_info()["member_context_rows"] == min(len(x), limit)
     reordered = q[q.columns[::-1]]
     if task == "classification":
         expected = support.predict_proba(q)
@@ -88,7 +90,7 @@ def test_table_roundtrip(task, tmp_path):
     np.testing.assert_allclose(scores.detach(), expected, atol=2e-6)
     grad, = torch.autograd.grad(scores[0].flatten()[0], a)
     assert grad.isfinite().all() and grad[0] != 0 and not grad[1:].count_nonzero()
-    if task == "classification":
+    if task == "classification" and len(x) <= limit:
         for layer in ("decoder", "last_icl"):
             weights, positions = cached.get_attention_readout(q, layer=layer)
             np.testing.assert_array_equal(positions, np.arange(len(x)))

@@ -4,10 +4,9 @@ import logging
 from contextlib import ExitStack, contextmanager
 from threading import Lock
 
-import psutil
 import torch
 
-from ._cgroup_memory import _cgroup_memory_headroom
+from ._cgroup_memory import host_memory_budget as _pin_budget
 
 _logger = logging.getLogger(__name__)
 _lock = Lock()
@@ -41,16 +40,6 @@ def _configure_pinned_allocator():
         if option not in str(exc) or "unrecognized" not in str(exc).lower():
             raise
         set_settings(settings)
-
-
-def _pin_budget():
-    try:
-        memory = psutil.virtual_memory()
-    except (OSError, psutil.Error):
-        return 0
-    limit = _cgroup_memory_headroom(physical_bytes=memory.total)
-    available = memory.available if limit is None else min(memory.available, limit)
-    return available // 4
 
 
 def pinning_fits(payload_bytes):

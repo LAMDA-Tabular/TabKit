@@ -132,13 +132,13 @@ def predict_context(
     window = runner.code_query_window(dataset, None, batch_size, rows) if (
         rows > batch_size and caches is None and codec is not None
     ) else 0
-    if limit is not None and rows > batch_size:
+    if engine.uses_query_windows and rows > batch_size:
         members = len(dataset.ensemble.feature_signs)
         features = dataset.training.shape[1]
         width = max(output_width, dataset.num_classes, 1)
         decoder_bytes = 16 * codec.class_count if codec is not None else 0
         per_row = 8 * (dataset.view_count * features + members * width) + decoder_bytes
-        window = query_window_size(batch_size, per_row, max_bytes=128 << 20)
+        window = query_window_size(batch_size, per_row)
     chunks = []
     start = 0
     while window > batch_size and rows - start > batch_size:

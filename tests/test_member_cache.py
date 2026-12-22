@@ -153,8 +153,11 @@ def test_member_replay_is_lazy_and_checks_group_count():
 @pytest.mark.parametrize(
     "task,classes", [("classification", 3), ("classification", 12), ("regression", 0)]
 )
-def test_grouped_predictions_and_cache_roundtrip(task, classes):
-    config = KumoConfig(task=task, num_estimators=5, seed=13, **small_kumo_architecture())
+@pytest.mark.parametrize("limit", [200_000, 13])
+def test_grouped_predictions_and_cache_roundtrip(task, classes, limit):
+    config = KumoConfig(
+        task=task, num_estimators=5, seed=13, max_context=limit, **small_kumo_architecture()
+    )
     head_cls = KumoForTabClassification if classes else KumoForTabRegression
     head = head_cls(config).eval()
     rng = np.random.default_rng(33)
@@ -359,10 +362,11 @@ def test_pinned_allocator_keeps_explicit_settings_and_handles_older_builds(monke
 def test_pinning_budget_counts_pool_and_outstanding_reservations(monkeypatch):
     from types import SimpleNamespace
 
+    from tabkit import _cgroup_memory as memory
     from tabkit import _pinned_memory as pin
 
-    monkeypatch.setattr(pin.psutil, "virtual_memory", lambda: SimpleNamespace(total=2000, available=1200))
-    monkeypatch.setattr(pin, "_cgroup_memory_headroom", lambda **kw: 400)
+    monkeypatch.setattr(memory.psutil, "virtual_memory", lambda: SimpleNamespace(total=2000, available=1200))
+    monkeypatch.setattr(memory, "_cgroup_memory_headroom", lambda **kw: 400)
     monkeypatch.setattr(pin, "_configure_pinned_allocator", lambda: None)
     monkeypatch.setattr(
         torch.cuda.memory, "host_memory_stats", lambda: {"allocated_bytes.current": 60},
@@ -379,7 +383,7 @@ def test_pinning_budget_counts_pool_and_outstanding_reservations(monkeypatch):
     with pytest.raises(RuntimeError, match="invalid argument"):
         pin.try_pin(20, invalid_copy)
     assert pin.try_pin(20, object) is not None
-    monkeypatch.setattr(pin, "_cgroup_memory_headroom", lambda **kw: 0)
+    monkeypatch.setattr(memory, "_cgroup_memory_headroom", lambda **kw: 0)
     assert pin.try_pin(1, object) is None
 
 
@@ -507,7 +511,7 @@ def test_kumo_fp8_per_head_cache_survives_host_serialization():
         )
 
 
-def test_query_windows_keep_complete_batches_and_bound_host_spill():
+def test_query_windows_keep_complete_batches_and_bound_host_spill(monkeypatch):
     from tabkit.batching import query_windows
 
     def plan(**options):
@@ -520,6 +524,17 @@ def test_query_windows_keep_complete_batches_and_bound_host_spill():
     assert [w.span for w in plan(bytes_per_row=100)] == expected
     assert [w.span for w in plan(bytes_per_row=0, member_first=False)] == expected
     assert list(plan(bytes_per_row=0)[0]) == expected
+    # With spare RAM, let all four batches share the same cache traversal.
+    monkeypatch.setattr("tabkit.batching.host_query_budget", lambda: 120)
+    assert list(query_windows(11, 3, bytes_per_row=10)) == plan(bytes_per_row=0)
+    assert len(plan(bytes_per_row=10)) == 2
+
+    # Device windows must also fit the available workspace and per-op ceiling.
+    monkeypatch.setattr("tabkit.batching.workspace_budget", lambda device, cap: 160)
+    monkeypatch.setattr("tabkit.batching.chunk_memory_limit", lambda device: 100)
+    assert list(query_windows(11, 3, bytes_per_row=10, device="cuda")) == windows
+    monkeypatch.setattr("tabkit.batching.chunk_memory_limit", lambda device: 10)
+    assert [w.span for w in query_windows(11, 3, bytes_per_row=10, device="cuda")] == expected
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA staging")

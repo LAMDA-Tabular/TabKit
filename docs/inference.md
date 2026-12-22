@@ -50,7 +50,9 @@ probabilities = model.predict_proba(X_val)
 
 `size` caps the row count. Replay the same selection with `tk.IndexContext(model.context_indices_)`. Positions refer to the table passed to `fit`, regardless of its index labels. For time series, exclude future rows before calling `fit`.
 
-To compare models on exactly the same rows, fit the selector independently. Pass the resulting `IndexContext` to each estimator and keep training rows in the same order.
+For [large training tables](runtime.md#large-training-tables), Kumo, Seldon, Causilo-1.5 and TabSil-1.5 also accept `max_context`. This gives **each existing ensemble member** an independent sample from the selected rows. It defaults to 200,000 and keeps the ensemble size fixed.
+
+To compare models on exactly the same rows, fit the selector independently and keep its size within each model's row limit. Pass the resulting `IndexContext` to each estimator and keep training rows in the same order.
 
 ```python
 frozen = tk.StratifiedContext(96, seed=7).fit(X_train, y_train)

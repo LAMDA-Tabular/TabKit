@@ -7,17 +7,20 @@ Adapted from NVIDIA structured-data-models (Apache-2.0). The order of draws
 on the device generator is part of the checkpoint's ensemble recipe.
 """
 
+from dataclasses import dataclass
+
 import torch
 from torch import nn
 
 from ...preprocessing.columns import InputColumns, query_frame, varying_columns
+from ...preprocessing.context import member_context_indices
 from ...preprocessing.ecoc import draw_codebook
 # Keep the original Member import path for fitted v1 tables.
 from ...preprocessing.ensemble import EncodedMember as Member
 from ...preprocessing.ensemble import class_shift_offsets, draw_signs, fit_feature_orders
 from ...preprocessing.sklearn import OrdinalFrameEncoder
 from ...preprocessing.targets import StandardizedTarget, support_targets
-from ...preprocessing.transforms import NumericalViews
+from ...preprocessing.transforms import NumericalViews, fit_numerical
 from ...processing_config import PostprocessingConfig, PreprocessingConfig
 from ...task import TabSchema
 from .configuration_kumo import REGRESSION_OUTPUT
@@ -25,6 +28,25 @@ from .configuration_kumo import REGRESSION_OUTPUT
 
 _CLASSIFICATION = PostprocessingConfig()
 _REGRESSION = PostprocessingConfig(**REGRESSION_OUTPUT)
+
+
+@dataclass
+class SampledSupport:
+    """Only held until the support forward. Query rows always follow the full support."""
+
+    labels: torch.Tensor
+    indices: tuple[torch.Tensor, ...]
+
+    def for_member(self, index, inputs):
+        rows = self.indices[index]
+
+        def select(values):
+            history = values.index_select(0, rows)
+            if len(values) == len(self.labels):
+                return history
+            return torch.cat((history, values[len(self.labels):]))
+
+        return tuple(map(select, inputs)), self.labels.index_select(0, rows)
 
 
 class KumoRecipe(nn.Module):
@@ -47,12 +69,19 @@ class KumoRecipe(nn.Module):
         size = config.num_estimators
         # Target transforms draw first, followed by feature flips and Latin permutations.
         self.classes, target = support_targets(y, len(frame), config.task, device)
+        samples = member_context_indices(
+            len(frame), size, max_context=config.max_context, seed=config.seed,
+            labels=target.cpu().numpy() if self.classes is not None and len(frame) > config.max_context else None,
+        )
+        if samples is not None:
+            samples = tuple(torch.as_tensor(rows, device=device) for rows in samples)
         if config.task == "classification":
             nclass = len(self.classes)
             offsets = class_shift_offsets(nclass, size, device=device, generator=generator)
         else:
-            self.target = StandardizedTarget(target)
-            target = self.target(target)
+            if samples is None:
+                self.target = StandardizedTarget(target)
+                target = self.target(target)
             offsets = [
                 draw_signs(1, like=target, generator=generator) for _ in range(size)
             ]
@@ -70,12 +99,24 @@ class KumoRecipe(nn.Module):
         )
         self.members = nn.ModuleList()
         self.postprocessing = config.postprocessing
-        numbers = NumericalViews(preprocessing, size, seed=config.seed).fit(numeric)
-        categories = NumericalViews(preprocessing, size, seed=config.seed).fit(categorical)
+        if samples is None:
+            numbers = NumericalViews(preprocessing, size, seed=config.seed).fit(numeric)
+            categories = NumericalViews(preprocessing, size, seed=config.seed).fit(categorical)
         for i in range(size):
-            member = Member(i, numbers.view_ids[i])
-            member.numeric = numbers.for_member(i)
-            member.categorical = categories.for_member(i)
+            if samples is None:
+                member = Member(i, numbers.view_ids[i])
+                member.numeric = numbers.for_member(i)
+                member.categorical = categories.for_member(i)
+            else:
+                # Share the table schema and column codes. Fit numerical statistics
+                # and regression scaling on this member's own rows only.
+                member = Member(i, i)
+                transform = preprocessing.for_member(i)
+                for name, values in (("numeric", numeric), ("categorical", categorical)):
+                    selected = values.index_select(0, samples[i])
+                    setattr(member, name, fit_numerical(selected, transform, preprocessing, seed=config.seed))
+                if self.classes is None:
+                    member.target = StandardizedTarget(target.index_select(0, samples[i]))
             member.register_buffer(
                 "sign", draw_signs(numeric.size(1), like=numeric, generator=generator)
             )
@@ -90,6 +131,8 @@ class KumoRecipe(nn.Module):
             if self.classes is not None and nclass > 10:
                 codebook = draw_codebook(nclass, device, generator)
             member.register_buffer("codebook", codebook)
+        if samples is not None:
+            target = SampledSupport(target, samples)
         self._context_inputs = numeric, categorical, target
 
     def take_context(self):
@@ -110,12 +153,13 @@ class KumoRecipe(nn.Module):
 
     def targets(self, member, y):
         if self.classes is None:
-            return y * member.offset
+            return (member.target(y) if hasattr(member, "target") else y) * member.offset
         return member.shift_targets(y, len(self.classes))
 
     def scores(self, member, output):
         if self.classes is None:
-            original = self.target.inverse_transform(output * member.offset)
+            scaler = member.target if hasattr(member, "target") else self.target
+            original = scaler.inverse_transform(output * member.offset)
             return original.sort(dim=-1).values
         n = len(self.classes)
         if member.codebook is not None:

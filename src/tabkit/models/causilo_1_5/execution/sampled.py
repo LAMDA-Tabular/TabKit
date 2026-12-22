@@ -6,12 +6,14 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import torch
 
+from ....batching import QueryWindow, query_window_size, request_batch_rows
+from ....callbacks import inner_member
+from ....inference.threads import bounded_jobs
+from ....member_cache import iter_group_queries
+from ....nn._backends import fused_kernels
 from ..data.dataset import TabViews
 from .direct import concatenate_parts, predict_chunks
 from .memory import available_bytes
-from ....callbacks import inner_member
-from ....inference.threads import bounded_jobs
-from ....nn._backends import fused_kernels
 from .outputs import (
     _average_members,
     classification_logits,
@@ -60,7 +62,7 @@ def predict_sampled_context(engine, state, table, *, output_type, levels, layout
     ) and sum(member.runner.replay_context_bytes(member.dataset) for member in members) <= room // 4
     replay = [{} for _ in members] if retain_replay else [None] * len(members)
 
-    def predict_member(index, section):
+    def predict_member(index, section, staged=None):
         member = members[index]
         dataset, runner = member.dataset, member.runner
         signs = dataset.ensemble.target_signs
@@ -86,7 +88,8 @@ def predict_sampled_context(engine, state, table, *, output_type, levels, layout
                 raise
             if member.caches is not None:
                 return runner.predict_cached(
-                    dataset, query, member.caches, output_type=model_output, levels=member_levels,
+                    dataset, query, member.caches if staged is None else (staged,),
+                    output_type=model_output, levels=member_levels,
                 )
             if train is None:
                 train = dataset.training_table()
@@ -118,8 +121,11 @@ def predict_sampled_context(engine, state, table, *, output_type, levels, layout
         def predict_lane(indices):
             return [predict_member(index, section) for index in indices]
 
-        groups = map(predict_lane, lanes.values()) if executor is None else executor.map(predict_lane, lanes.values())
-        outputs = np.stack([output for group in groups for output in group])
+        groups = (map if executor is None else executor.map)(predict_lane, lanes.values())
+        return combine([output for group in groups for output in group])
+
+    def combine(parts):
+        outputs = np.stack(parts)
         if classification:
             if output_type == "logits":
                 return classification_logits(outputs, class_orders)
@@ -131,6 +137,34 @@ def predict_sampled_context(engine, state, table, *, output_type, levels, layout
         if trimmed:
             return finish_trimmed_quantiles(combined, output_type, state.target_limits)
         return combined
+
+    def staged_groups():
+        # Each sampled member owns one training table and one prefill group.
+        for index, member in enumerate(members):
+            for cache in member.caches:
+                yield index, cache
+                del cache
+
+    def predict_window(section):
+        window = QueryWindow(section.start, section.stop, batch_size)
+        pending = [[] for _ in window]
+        results = []
+        for index, cache, pos, batch in iter_group_queries(staged_groups(), window):
+            pending[pos].append(predict_member(index, batch, cache))
+            del cache
+            if index == len(members) - 1:
+                results.append(combine(pending[pos]))
+                pending[pos].clear()
+        return results
+
+    if engine.uses_query_windows:
+        batch_size = min(batch_size, request_batch_rows() or batch_size)
+        if rows > batch_size:
+            # Retry a smaller window on host allocation failure. The member
+            # forward separately handles GPU retries while its cache is staged.
+            width = query_window_size(batch_size, 8 * len(members) * native_width)
+            completed = predict_chunks(predict_window, rows=rows, batch_size=width, device=host)
+            return concatenate_parts([part for window in completed for part in window], axis=0)
 
     workers = bounded_jobs(len(lanes))
     if workers == 1:

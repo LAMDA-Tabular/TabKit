@@ -6,6 +6,7 @@ import torch
 from ...context import CacheBlock, ManagedCache
 from ...modeling_outputs import _observe_layers, fitted_tensor_output
 from ...task import RegressionPrediction
+from .._lightpfn_shared.batching import LightPFNQueryMixin
 from .._lightpfn_shared.precision import execution_device
 from .._lightpfn_shared.tensor_query import encode_query, predict_members
 from .ensemble.regression import LightPFNRegressor
@@ -13,7 +14,7 @@ from .ensemble.classification import LightPFNClassifier
 from .member_groups import CachedMembers
 
 
-class FittedGroups(ManagedCache):
+class FittedGroups(LightPFNQueryMixin, ManagedCache):
     @property
     def device_queries(self):
         # Keep the release's batched auxiliary binary and hierarchical heads.
@@ -72,7 +73,7 @@ class FittedGroups(ManagedCache):
         self.move_offloaded_with_owner(device)
         self.move_cache(device)
 
-    def predict_tensor(self, frame):
+    def _predict_tensor(self, frame):
         engine = getattr(self.backend, "regressor_", self.backend)
         if getattr(engine, "hier_", None) is not None:
             raise NotImplementedError(
@@ -106,12 +107,6 @@ class FittedGroups(ManagedCache):
         with _observe_layers(None):
             scores = decompose_tensor(engine, values, output.scores)
         return fitted_tensor_output(scores, output.classes)
-
-    def predict(self, frame, **options):
-        return self.fitted.predict(frame, **options)
-
-    def predict_point(self, frame):
-        return self.fitted.predict_point(frame)
 
 
 class _MoveReleaseNetwork:

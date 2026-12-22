@@ -10,6 +10,7 @@ import pandas as pd
 from ...batching import ServingBatchSizing
 from ...inference import InferencePreset
 from ...preprocessing.columns import categorical_columns as infer_categories
+from ...preprocessing.context import DEFAULT_MEMBER_ROWS
 from ...tab_tensor import TabTensor
 from ...weights import HubWeights
 
@@ -80,7 +81,7 @@ def member_batch(rows, columns, count):
 
 
 def release_member_batch(rows, columns, count):
-    return member_batch(min(rows, 200_000), columns, count)
+    return member_batch(min(rows, DEFAULT_MEMBER_ROWS), columns, count)
 
 
 def categorical_columns(frame):
@@ -124,6 +125,7 @@ def preset(size):
         member_batch_size="auto",
         member_batch_for_shape=release_member_batch,
         independent_queries=True,
+        member_context_option="max_context_size",
         serving_batch_sizing=serving_batch_sizing,
         cache_validation=True,
         cache_devices=("device", "cpu", "cpu_members"),

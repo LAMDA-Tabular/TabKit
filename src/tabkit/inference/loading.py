@@ -333,6 +333,7 @@ class LoadedHead:
     plan: BatchPlan | None = None
     sizing: ServingBatchSizing | None = None
     auto_query_rows: bool = False
+    member_context_rows: int | None = None
 
 
 def load_profile_head(
@@ -404,6 +405,14 @@ def load_profile_head(
     # Sparse output settings inherit the final family and checkpoint defaults.
     if params.get("postprocessing") is not None:
         head.config = replace(head.config, postprocessing=params["postprocessing"])
+    sampled_rows = None
+    if key := preset.member_context_option:
+        limit = getattr(head.config, key, (params.get("context_options") or {}).get(key))
+        if limit is not None:
+            from ..preprocessing.context import validate_context_limit
+
+            sampled_rows = min(shape[0], validate_context_limit(limit))
+            shape = (sampled_rows, shape[1])
     cost = None
     if sizing is not None:
         if query_limit is not None and not preset.independent_queries:
@@ -418,4 +427,4 @@ def load_profile_head(
             head.config = replace(
                 head.config, estimator_batch_size=plan.member_batch_size
             )
-    return LoadedHead(head, plan, cost, query_limit == "auto")
+    return LoadedHead(head, plan, cost, query_limit == "auto", sampled_rows)

@@ -2,8 +2,6 @@
 
 from pathlib import Path
 
-import numpy as np
-
 from ...batching import ServingBatchSizing
 from ...inference import InferencePreset
 from ...weights import release_file
@@ -36,35 +34,6 @@ def serving_batch_sizing(head, shape, classes, device):
     )
 
 
-def context_indices(x, y, *, task, seed):
-    """TabSil 1.5 uses up to 200k training rows, preserving label proportions."""
-    limit = 200_000
-    if len(x) <= limit:
-        return None
-    rng = np.random.default_rng(0 if seed is None else seed)
-    if task == "regression":
-        selected = rng.choice(len(x), limit, replace=False)
-    else:
-        _, labels, counts = np.unique(
-            np.asarray(y), return_inverse=True, return_counts=True
-        )
-        quota = np.maximum(1, counts * limit // len(x))
-        if len(quota) > limit:
-            raise ValueError("Too many classes for the TabSil context")
-        while quota.sum() > limit:
-            quota[quota.argmax()] -= 1
-        while quota.sum() < limit:
-            quota[(counts - quota).argmax()] += 1
-        selected = np.concatenate(
-            [
-                rng.choice(np.flatnonzero(labels == k), n, replace=False)
-                for k, n in enumerate(quota)
-            ]
-        )
-    selected.sort()
-    return selected
-
-
 def preset():
     return InferencePreset(
         tensor_input=True,
@@ -72,7 +41,7 @@ def preset():
         checkpoint_sidecars=("config.json",),
         num_estimators=8,
         reuse_validation_network=True,
-        context_selector=context_indices,
+        member_context_option="max_context",
         independent_queries=True,
         serving_batch_sizing=serving_batch_sizing,
         member_batch_size="auto",

@@ -2,6 +2,7 @@ from dataclasses import asdict, dataclass
 
 from ...configuration import MemberwiseConfig
 from ...nn.attention import ROW_ICL_ATTENTION_GROUPS, FP8ICLConfigMixin
+from ...preprocessing.context import DEFAULT_MEMBER_ROWS, validate_context_limit
 from ...processing_config import PreprocessingConfig
 
 DEFAULT_MAX_FEATURES = 500
@@ -51,6 +52,7 @@ class KumoConfig(FP8ICLConfigMixin, MemberwiseConfig):
     num_icl_heads: int | None = None
     num_readout_tokens: int = 4
 
+    max_context: int = DEFAULT_MEMBER_ROWS
     max_features: int = DEFAULT_MAX_FEATURES
     feature_shuffle: str = "latin"
 
@@ -76,6 +78,8 @@ class KumoConfig(FP8ICLConfigMixin, MemberwiseConfig):
 
     def __post_init__(self):
         super().__post_init__()
+        if self.max_context is None or validate_context_limit(self.max_context) > DEFAULT_MEMBER_ROWS:
+            raise ValueError(f"Kumo max_context must be between 1 and {DEFAULT_MEMBER_ROWS:,}")
         if type(self.max_features) is not int or self.max_features < 1:
             raise ValueError("max_features must be positive")
         if self.feature_shuffle not in ("latin", "random", "none"):

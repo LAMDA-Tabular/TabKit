@@ -22,6 +22,7 @@ from sklearn.utils.validation import check_is_fitted
 
 from tabkit.models.lightpfn.device import kind, resolve_device
 from ..._lightpfn_shared.preprocessing import column_index
+from ..._lightpfn_shared.batching import bounded_query_rows
 from ..._lightpfn_shared.layers import fuse_enabled
 
 from ....inference.threads import estimator_threads
@@ -314,8 +315,9 @@ class V15Regressor:
         yield from self._cached_blocks(self._x(X))
 
     def _cached_blocks(self, Xt):
-        for i in range(0, Xt.shape[1], self.query_rows):
-            query = Xt[:, i:i + self.query_rows]
+        step = bounded_query_rows(self.query_rows)
+        for i in range(0, Xt.shape[1], step):
+            query = Xt[:, i:i + step]
             with self._autocast():
                 q = self._inference_net().predict_quantiles(self.ctx_, query, self._chunk_cells())
             if self.precision_ == "fp16" and not torch.isfinite(q).all():

@@ -340,7 +340,7 @@ class ReleaseEnsemble:
         # Bound the encoded query tables and the unfinished ensemble reductions.
         # A window always includes at least one full forward batch.
         bytes_per_row = 8 * (len(self.encoder.modalities) + output_values_per_row)
-        for window in query_windows(len(frame), size, bytes_per_row=bytes_per_row, max_bytes=64 << 20):
+        for window in query_windows(len(frame), size, bytes_per_row=bytes_per_row, device=self.device):
             queries = [self.encoder.transform(getattr(frame, "iloc", frame)[batch]) for batch in window]
             options = [self._performance_options(len(q), autocast) for q in queries]
             yield len(queries), self._cached_member_batches(queries, options, autocast)

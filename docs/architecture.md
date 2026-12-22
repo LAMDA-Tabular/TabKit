@@ -135,6 +135,7 @@ Kumo's [task head](../src/tabkit/models/kumo/modeling_kumo.py) uses one [recipe]
 
 - `fit_groups` exposes a cache once all groups succeed. Check placement with `resident_groups`.
 - Consume a staged group inside `replay_groups`. With member-first traversal, `iter_group_queries` reuses it across chunks of the same request.
+- For fixed groups with their own inner row loop, use `ManagedCache.map_query_windows` and pass the estimated bytes per row. Supply `device` when retaining scores or inputs on the GPU. Use `forward_query_batches` for member-major tensor inputs, or cap an existing loop with `request_batch_rows()`.
 - For smaller encoder batches, mark destinations with `cache_outputs` and write slices with `store_batch`. Read and write batch sizes can differ.
 
 ## Reuse boundaries

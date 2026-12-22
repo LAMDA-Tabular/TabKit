@@ -308,6 +308,29 @@ def test_v2_estimator_regression_point_and_quantiles(tmp_path):
     assert not grad[values.isnan()].count_nonzero()
 
 
+@pytest.mark.parametrize("task", ["classification", "regression"])
+def test_cached_tabicl_windows_reuse_groups_and_preserve_row_order(tmp_path, task, monkeypatch):
+    import pickle
+
+    from tabkit.member_cache import record_member_transfers
+
+    x, y, query = table(3 if task == "classification" else 0)
+    options = dict(
+        task=task, device="cpu", weights=_v2_checkpoint(tmp_path, task),
+        num_estimators=5, member_batch_size=2, query_batch_size=3, cache_device="cpu_members",
+    )
+    model = tk.AutoModel.from_name("TabICLv2", **options).fit(x, y)
+    model = pickle.loads(pickle.dumps(model))
+    predict = model.predict_proba if task == "classification" else model.predict
+    expected = np.concatenate([predict(query.iloc[i:i + 3]) for i in range(0, len(query), 3)])
+    for width, passes in ((6, 3), (15, 1)):
+        monkeypatch.setattr("tabkit.batching.query_window_size", lambda *a, **kw: width)
+        with record_member_transfers() as stats:
+            actual = predict(query)
+        np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)
+        assert stats.reads == passes * model.cache_info().transfer_groups
+
+
 def test_mixed_tensor_views_keep_support_order_across_fits(tmp_path, monkeypatch):
     x, y, q = table(0)
     model = tk.AutoModelForTabRegression.from_name(

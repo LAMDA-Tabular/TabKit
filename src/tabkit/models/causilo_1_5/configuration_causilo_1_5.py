@@ -1,11 +1,12 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
+from ...configuration import CacheTraversalMixin
 from .._causilo.configuration import CausiloEnsembleConfig
 
 
 @dataclass(frozen=True, kw_only=True)
-class Causilo15Config(CausiloEnsembleConfig):
+class Causilo15Config(CacheTraversalMixin, CausiloEnsembleConfig):
     model_type: ClassVar[str] = "causilo_1_5"
     postprocessing_defaults = {"trim_fraction": 0.25}
     num_estimators: int | None = None

@@ -8,10 +8,23 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 import torch
+from torch.utils._pytree import tree_map
+
+from ._cgroup_memory import host_memory_budget as host_query_budget
+
+
+def _budget_device(device):
+    """The CUDA allocator requires an explicit index for its per-process limit."""
+    if isinstance(device, str):
+        device = torch.device(device)
+    if isinstance(device, torch.device) and device.type == "cuda" and device.index is None:
+        return torch.device("cuda", torch.cuda.current_device())
+    return device
 
 
 def chunk_memory_limit(device):
-    """CUDA workspace budget per operation in the Kumo and Seldon recipes."""
+    """CUDA workspace ceiling for a single operation or score window."""
+    device = _budget_device(device)
     return int(
         torch.cuda.get_device_properties(device).total_memory
         * torch.cuda.get_per_process_memory_fraction(device)
@@ -129,8 +142,24 @@ class QueryRequest:
         return concatenate_predictions(list(parts))
 
 
-def query_window_size(batch_rows, bytes_per_row, *, max_bytes):
-    """Fit whole query batches in the temporary workspace for member-first traversal."""
+def query_window_budget(device=None):
+    """Bound intermediate inputs and scores, leaving room for the next forward.
+
+    Host windows respect container headroom. Windows that also retain device
+    tensors share the per-operation CUDA limit and at most a quarter of usable
+    device memory. The forward and staging slots have a separate batch plan.
+    """
+    budget = host_query_budget()
+    if device is not None and torch.device(device).type == "cuda":
+        device = torch.device(device)
+        budget = min(budget, workspace_budget(device, None) // 2, chunk_memory_limit(device))
+    return budget
+
+
+def query_window_size(batch_rows, bytes_per_row, *, device=None, max_bytes=None):
+    """Round the budget down to whole batches, keeping at least one forward."""
+    if max_bytes is None:
+        max_bytes = query_window_budget(device)
     return batch_rows * max(1, max_bytes // (batch_rows * bytes_per_row))
 
 
@@ -155,9 +184,20 @@ class QueryWindow:
             yield slice(start, min(start + self.batch_rows, self.stop))
 
 
-def query_windows(rows, batch_rows, *, bytes_per_row, max_bytes, member_first=True):
+def forward_query_batches(query, forward):
+    """Run a staged group on [members, rows, features], preserving its output tree."""
+    size = request_batch_rows()
+    rows = query.shape[1]
+    if size is None or rows <= size:
+        return forward(query)
+    outputs = [forward(query[:, section]) for section in QueryWindow(0, rows, size)]
+    return tree_map(lambda *parts: torch.cat(parts, dim=1), *outputs)
+
+
+def query_windows(rows, batch_rows, *, bytes_per_row, device=None, max_bytes=None, member_first=True):
     """Group whole batches without changing network batch shapes or query order.
 
+    Pass the device holding window-sized buffers. Host memory is the default.
     A zero spill estimate means a single group consumes its inputs immediately.
     Query-first execution always finishes a batch before encoding the next one.
     """
@@ -166,7 +206,7 @@ def query_windows(rows, batch_rows, *, bytes_per_row, max_bytes, member_first=Tr
     width = batch_rows
     if member_first and rows > batch_rows:
         width = (
-            query_window_size(batch_rows, bytes_per_row, max_bytes=max_bytes)
+            query_window_size(batch_rows, bytes_per_row, device=device, max_bytes=max_bytes)
             if bytes_per_row
             else rows
         )
@@ -421,6 +461,7 @@ def plan_batches(
 def workspace_budget(device, cap):
     if cap is not None and (type(cap) is not int or cap <= 0):
         raise ValueError("memory_budget_bytes must be a positive integer")
+    device = _budget_device(device)
     if device.type != "cuda":
         if cap is None:
             raise ValueError("Set memory_budget_bytes for automatic batching on CPU")

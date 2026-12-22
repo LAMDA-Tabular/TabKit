@@ -76,7 +76,7 @@ def predict_tensor(context, table):
     width = context.model.prediction.head.output.out_features
     windows = query_windows(
         len(table), batch, bytes_per_row=4 * (width * len(context.member_features) + 8 * table.shape[1]),
-        max_bytes=128 << 20,
+        device=context.head.device,
     )
     scores = torch.cat([_window(context, table[w.span]).scores for w in windows])
     return fitted_tensor_output(scores, getattr(context, "classes", None))

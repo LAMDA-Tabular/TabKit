@@ -249,3 +249,14 @@ def _cgroup_memory_headroom(
         return None
     except Exception:
         return None
+
+
+def host_memory_budget() -> int:
+    """Budget a quarter of available RAM, respecting tighter container limits."""
+    try:
+        memory = psutil.virtual_memory()
+    except (OSError, psutil.Error):
+        return 0
+    limit = _cgroup_memory_headroom(physical_bytes=memory.total)
+    available = memory.available if limit is None else min(memory.available, limit)
+    return available // 4

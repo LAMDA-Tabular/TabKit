@@ -1,3 +1,4 @@
+# Adapted from Causilo 1.5 (Apache-2.0). See models/causilo_1_5/NOTICE.
 """Deterministic row budgets for individual ensemble members."""
 
 from __future__ import annotations
@@ -6,6 +7,8 @@ from numbers import Integral
 from operator import index
 
 import numpy as np
+
+DEFAULT_MEMBER_ROWS = 200_000
 
 
 def validate_context_limit(limit: int | None) -> int | None:
@@ -17,27 +20,30 @@ def validate_context_limit(limit: int | None) -> int | None:
     return int(limit)
 
 
-def sample_context_rows(
+def member_context_indices(
     n_rows: int,
-    max_context: int | None,
+    num_members: int,
     *,
-    seed: int | None,
-    member_index: int,
+    max_context: int | None = DEFAULT_MEMBER_ROWS,
+    seed: int | None = 0,
     labels: np.ndarray | None = None,
-) -> np.ndarray | None:
-    """Draw original row positions for one member, preserving their input order.
+) -> tuple[np.ndarray, ...] | None:
+    """Sample without replacement within each member, preserving support order.
 
-    A fixed seed and member index determine an independent uniform draw without
-    replacement. Integer-encoded labels let the sampler add one row per absent
-    class, replacing the fewest sampled rows needed. The budget must fit all
-    observed classes. Pass only eligible rows and their aligned labels.
-
-    Return None when the member can keep the entire context.
+    Pass integer class codes for classification. Each sample keeps at least one
+    row of each class. Draws depend only on the seed and member index, never on
+    group sizes, query rows or the total number of members. Return None when
+    all members can share the original training table.
     """
+    if isinstance(n_rows, bool) or not isinstance(n_rows, Integral) or n_rows < 1:
+        raise ValueError("n_rows must be a positive integer")
+    if isinstance(num_members, bool) or not isinstance(num_members, Integral) or num_members < 1:
+        raise ValueError("num_members must be a positive integer")
     limit = validate_context_limit(max_context)
     if limit is None or limit >= n_rows:
         return None
 
+    classes = None
     if labels is not None:
         labels = np.asarray(labels)
         if labels.shape != (n_rows,) or labels.dtype.kind not in "iu":
@@ -47,7 +53,13 @@ def sample_context_rows(
             raise ValueError("max_context must be at least the number of observed classes.")
 
     entropy = None if seed is None else abs(index(seed))
-    rng = np.random.default_rng(np.random.SeedSequence(entropy, spawn_key=(member_index,)))
+    return tuple(
+        _sample(n_rows, limit, labels, classes, np.random.default_rng(child))
+        for child in np.random.SeedSequence(entropy).spawn(num_members)
+    )
+
+
+def _sample(n_rows, limit, labels, classes, rng):
     rows = rng.choice(n_rows, size=limit, replace=False).astype(np.intp, copy=False)
     if labels is not None:
         present, keep = np.unique(labels[rows], return_index=True)

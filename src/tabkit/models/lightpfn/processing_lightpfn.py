@@ -6,6 +6,7 @@ import torch
 
 from ...context import CacheBlock, MemberBatchContext
 from ...task import ClassificationPrediction, RegressionPrediction, TabSchema
+from .._lightpfn_shared.batching import LightPFNQueryMixin
 from .._lightpfn_shared.classification import configure_class_pooling
 from .._lightpfn_shared.tensor_query import encode_query, predict_members
 from .._numerical_support import ManyClassSupport
@@ -78,7 +79,7 @@ class Classifier:
             self.estimator.to(device)
 
 
-class LightPFNMemberCache(MemberBatchContext):
+class LightPFNMemberCache(LightPFNQueryMixin, MemberBatchContext):
     """Stage one fitted estimator's column and ICL tensors for the duration of its query."""
 
     device_queries = True
@@ -122,7 +123,7 @@ class LightPFNMemberCache(MemberBatchContext):
         self.fitted.move_with_owner(device)
         super().move_cache(device)
 
-    def predict_tensor(self, frame):
+    def _predict_tensor(self, frame):
         from .layers.network import Context
 
         values = encode_query(self.fitted.model.schema_.tensor_query(frame), self.engine)
@@ -161,9 +162,3 @@ class LightPFNMemberCache(MemberBatchContext):
                 self.engine.members_ = []
             else:
                 self.engine.__dict__.pop("ctx_", None)
-
-    def predict(self, frame, **options):
-        return self._run(frame, False, options)
-
-    def predict_point(self, frame):
-        return self._run(frame, True, {})

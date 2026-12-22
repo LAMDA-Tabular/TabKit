@@ -2,6 +2,7 @@
 
 import numpy as np
 import torch
+from torch.utils._pytree import tree_map
 
 from ..context import CacheBlock, MemberBatchContext
 from ..member_cache import iter_group_queries, iter_member_outputs
@@ -17,10 +18,6 @@ from ..preprocessing.ensemble import (
 from ..preprocessing.transforms import fit_array_views
 from ..tab_tensor import TabTensor
 from ..task import DEFAULT_QUANTILES, ClassificationPrediction, RegressionPrediction
-
-# Bound host-side encoded inputs and intermediate member scores. The device
-# only needs the current query batch and the existing KV staging buffers.
-_QUERY_WINDOW_BYTES = 64 << 20
 
 
 class ShiftedMemberContext(MemberBatchContext):
@@ -192,6 +189,52 @@ class MemberRecipeContext(MemberBatchContext):
     def max_query_group_size(self):
         return max(map(len, self.groups), default=None)
 
+    def _predict_member_windows(
+        self, x_query, size, levels, param, *, traversal, regression_width, input_views=1
+    ):
+        """Share staged groups across complete batches, retaining only inputs and scores on CPU."""
+        query = getattr(x_query, "iloc", x_query)
+        row_bytes = 0
+        if len(self.groups) > 1:
+            # Count features can double the input width. Prepared queries own their inputs.
+            columns = 0 if isinstance(x_query, PreparedQuery) else np.shape(x_query)[1]
+            width = regression_width if self.recipe.classes is None else len(self.recipe.classes)
+            row_bytes = 2 * columns * 8 * input_views
+            row_bytes += len(self.recipe.members) * width * max(4, param.element_size())
+
+        def predict(window):
+            if len(window) == 1:
+                yield self._predict_batch(self._query_inputs(query[window.span]), levels)
+                return
+            pending = [[] for _ in window]
+            host_inputs = []
+            groups = self.replay_groups(self.groups, device=param.device, cpu_dtype=param.dtype)
+            for group, state, index, batch in iter_group_queries(groups, window):
+                last = group.stop == len(self.recipe.members)
+                if isinstance(query, PreparedQuery):
+                    inputs = query[batch]
+                elif group.start == 0:
+                    inputs = self._query_inputs(query[batch])
+                    if not last:
+                        host_inputs.append(tree_map(torch.Tensor.cpu, inputs))
+                else:
+                    inputs = tree_map(lambda t: t.to(param.device), host_inputs[index])
+                current = self._window_scores(group, inputs, state)
+                del inputs, state
+                if last:
+                    previous = [t.to(param.device) for t in pending[index]]
+                    yield self._aggregate(previous + current, levels)
+                    del previous
+                    pending[index].clear()
+                else:
+                    pending[index].extend(t.cpu() for t in current)
+                del current
+
+        return self.predict_windows(
+            len(x_query), size, predict, bytes_per_row=row_bytes,
+            member_first=traversal == "member_first",
+        )
+
     def _member_outputs(self, forward, *, cache, parameter, transform=None):
         predictions = iter_member_outputs(
             self.groups, forward, cache=cache,
@@ -295,68 +338,20 @@ class MemberwiseKVContext(MemberRecipeContext):
                 self._query_inputs(x_query), None, self.cache, levels
             )
 
-        query = getattr(x_query, "iloc", x_query)
-        rows = len(x_query)
-        columns = 0 if isinstance(x_query, PreparedQuery) else np.shape(x_query)[1]
-        members = len(self.recipe.members)
-        param = next(self.network.parameters())
-        width = (
-            self.regression_score_width
-            if self.recipe.classes is None
-            else len(self.recipe.classes)
-        )
-        # Count features can double the input width. One group never spills.
-        row_bytes = 0
-        if self.batch_size is not None and self.batch_size < members:
-            row_bytes = 2 * columns * 8 + members * width * max(4, param.element_size())
-
-        def predict(window):
-            if len(window) == 1:
-                inputs = self._query_inputs(query[window.span])
-                yield self._predict_groups(inputs, None, self.cache, levels)
-            else:
-                yield from self._predict_window(query, window, param, levels)
-
-        return self.predict_windows(
-            rows,
-            size,
-            predict,
-            bytes_per_row=row_bytes,
-            max_bytes=_QUERY_WINDOW_BYTES,
-            member_first=self.cache_traversal == "member_first",
+        return self._predict_member_windows(
+            x_query, size, levels, next(self.network.parameters()),
+            traversal=self.cache_traversal, regression_width=self.regression_score_width,
         )
 
-    def _predict_window(self, query, window, param, levels):
-        host_inputs = []
-        scores = []
-        groups = self.replay_groups(self.groups, device=param.device, cpu_dtype=param.dtype)
-        for group, state, index, batch in iter_group_queries(groups, window):
-            last_group = group.stop == len(self.recipe.members)
-            if isinstance(query, PreparedQuery):
-                inputs = query[batch]
-            elif group.start == 0:
-                inputs = self.recipe.query(query[batch])
-                if not last_group:
-                    host_inputs.append(tuple(t.cpu() for t in inputs))
-            else:
-                inputs = tuple(t.to(param.device) for t in host_inputs[index])
-            if group.start == 0 and not last_group:
-                scores.append([])
-            predictions = self._run(group, inputs, None, state)
-            current = [
-                self.recipe.scores(self.recipe.members[i], pred)
-                for i, pred in zip(group, predictions, strict=True)
-            ]
-            if last_group and group.start == 0:
-                yield self._aggregate(current, levels)
-            elif last_group:
-                previous = [t.to(param.device) for t in scores[index]]
-                yield self._aggregate(previous + current, levels)
-                del previous
-                scores[index].clear()
-            else:
-                scores[index].extend(t.cpu() for t in current)
-            del inputs, predictions, current, state
+    def _predict_batch(self, inputs, levels):
+        return self._predict_groups(inputs, None, self.cache, levels)
+
+    def _window_scores(self, group, inputs, state):
+        predictions = self._run(group, inputs, None, state)
+        return [
+            self.recipe.scores(self.recipe.members[i], pred)
+            for i, pred in zip(group, predictions, strict=True)
+        ]
 
     def predict_once(self, x_query, *, levels=DEFAULT_QUANTILES):
         *inputs, target = self.recipe.take_context()

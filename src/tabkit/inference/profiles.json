@@ -76,6 +76,7 @@
       "query_batch_size": null
     },
     "LightPFN-2": {
+      "cache_traversal": "member_first",
       "num_estimators": 8,
       "validation_context": "support",
       "context_options": {"recipe": "official", "cache_context": false},
@@ -83,6 +84,7 @@
       "member_batch_size": null
     },
     "LightPFN": {
+      "cache_traversal": "member_first",
       "num_estimators": {
         "classification": 4,
         "regression": 2
@@ -227,6 +229,7 @@
       "validation_context": "support"
     },
     "Seldon-Mini": {
+      "cache_traversal": "member_first",
       "refit_member_batch_size": null,
       "num_estimators": 4,
       "cache_mode": "auto",
@@ -235,6 +238,7 @@
       }
     },
     "Seldon": {
+      "cache_traversal": "member_first",
       "refit_member_batch_size": null,
       "num_estimators": {
         "classification": 8,
@@ -328,6 +332,7 @@
       }
     },
     "TabICL": {
+      "cache_traversal": "member_first",
       "forward_numerics": "tabicl",
       "num_estimators": {
         "classification": 32,
@@ -347,6 +352,7 @@
       "cache_mode": "auto"
     },
     "TabICLv2": {
+      "cache_traversal": "member_first",
       "forward_numerics": "tabicl",
       "num_estimators": {
         "classification": 8,
@@ -372,6 +378,7 @@
       "validation_context": "support"
     },
     "Causilo-1.5": {
+      "cache_traversal": "member_first",
       "cache_mode": "auto",
       "num_estimators": {
         "classification": 4,

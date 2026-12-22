@@ -459,7 +459,7 @@ class InprioraContext(ManagedCache):
                     frame, window, levels, point_only, sum_buckets
                 ),
                 bytes_per_row=row_bytes,
-                max_bytes=256 << 20,
+                device=self.device if is_cuda_table(frame) else None,
                 member_first=member_first,
             )
 

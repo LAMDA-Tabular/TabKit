@@ -303,17 +303,27 @@ class ShiftedMemberConfig(TabProcessingConfig):
 
 
 @dataclass(frozen=True, kw_only=True)
-class MemberwiseConfig(TabProcessingConfig):
-    """Cached ensembles whose query rows can be evaluated independently."""
+class CacheTraversalMixin:
+    """Allow a fitted ensemble to schedule fixed groups across query batches."""
 
     cache_traversals = ("query_first", "member_first")
-    cache_traversal: str = "query_first"
-    query_batch_size: int | None = None
+    cache_traversal: str = "member_first"
 
     def __post_init__(self):
         super().__post_init__()
         if self.cache_traversal not in self.cache_traversals:
             raise ValueError("cache_traversal must be query_first or member_first")
+
+
+@dataclass(frozen=True, kw_only=True)
+class MemberwiseConfig(CacheTraversalMixin, TabProcessingConfig):
+    """Cached ensembles whose query rows can be evaluated independently."""
+
+    cache_traversal: str = "query_first"
+    query_batch_size: int | None = None
+
+    def __post_init__(self):
+        super().__post_init__()
         if self.query_batch_size is not None and (
             type(self.query_batch_size) is not int or self.query_batch_size < 1
         ):

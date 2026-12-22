@@ -4,13 +4,14 @@ from dataclasses import dataclass, field
 from math import isfinite
 from typing import ClassVar
 
-from ...configuration import TabProcessingConfig
+from ...configuration import MemberwiseConfig
 from ...nn.attention import FP8ICLConfigMixin
+from ...preprocessing.context import DEFAULT_MEMBER_ROWS
 from .inference import REVISIONS
 
 
 @dataclass(frozen=True, kw_only=True)
-class SeldonConfig(FP8ICLConfigMixin, TabProcessingConfig):
+class SeldonConfig(FP8ICLConfigMixin, MemberwiseConfig):
     member_choices = {
         "class_shuffle": {"shift": True, "none": False},
         "feature_shuffle": {"latin": "latin", "random": "random", "none": None},
@@ -27,7 +28,7 @@ class SeldonConfig(FP8ICLConfigMixin, TabProcessingConfig):
     architecture: dict = field(default_factory=dict)
     estimator_batch_size: int | str | None = "auto"
     query_chunk_size: int = 8192
-    max_context_size: int = 200_000
+    max_context_size: int = DEFAULT_MEMBER_ROWS
     max_cache_gb: float | None = 8.0
     clip_margin: float | None = 0.1
     amp: bool = True

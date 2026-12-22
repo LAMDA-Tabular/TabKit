@@ -2,12 +2,12 @@
 
 from dataclasses import dataclass
 
-from ...configuration import ReleasedNetworkConfig
+from ...configuration import CacheTraversalMixin, ReleasedNetworkConfig
 from ...nn.attention import FP8ICLConfigMixin
 
 
 @dataclass(frozen=True, kw_only=True)
-class LightPFNConfig(FP8ICLConfigMixin, ReleasedNetworkConfig):
+class LightPFNConfig(CacheTraversalMixin, FP8ICLConfigMixin, ReleasedNetworkConfig):
     model_type = "lightpfn"
     postprocessing_defaults = {"average_logits": False}
     max_classes = 10

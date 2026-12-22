@@ -66,6 +66,7 @@ def preset(version):
         regression_num_estimators=8,
         reuse_validation_network=True,
         independent_queries=True,
+        member_context_option="max_context" if version == "1.5" else None,
         serving_batch_sizing=partial(serving_batch_sizing, version=version),
         member_batch_size=1,
         cache_devices=("device", "cpu", "cpu_members"),

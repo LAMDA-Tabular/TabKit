@@ -131,31 +131,38 @@ class SeldonContext(MemberRecipeContext):
         with torch.autocast(self.device.type, enabled=False):
             return [m.features(*inputs[m.view_id]) for m in members]
 
+    def _window_scores(self, group, inputs, state):
+        x = torch.stack(self._features(group, inputs))
+        group = slice(group.start, group.stop)
+        mask, book = self._group_tensors(group)
+        if state is None:
+            state = self.runner.prepare(self.support[group], mask, book, cache=False)
+        members = self.recipe.members[group]
+        classes = len(members[0].class_order) if self.classes is not None else None
+        return list(self.runner.predict(x, mask, book, state, classes))
+
     def _output(self, query):
-        support = getattr(self, "support", None)
-
-        def forward(group, state):
-            x = torch.stack(self._features(group, query))
-            group = slice(group.start, group.stop)
-            mask, book = self._group_tensors(group)
-            if support is not None:
-                state = self.runner.prepare(support[group], mask, book, cache=False)
-            members = self.recipe.members[group]
-            classes = len(members[0].class_order) if self.classes is not None else None
-            return self.runner.predict(x, mask, book, state, classes)
-
         outputs = self._member_outputs(
-            forward, cache=self.cache if support is None else None,
-            parameter=next(self.runner.model.parameters()),
+            lambda group, state: self._window_scores(group, query, state),
+            cache=self.cache, parameter=next(self.runner.model.parameters()),
         )
+        return self._pool(outputs)
+
+    def _pool(self, outputs):
         with torch.autocast(self.device.type, enabled=False):
             return self.recipe.aggregate(outputs)
+
+    def _aggregate(self, outputs, levels):
+        return self._decode(self._pool(outputs), levels)
+
+    def _predict_batch(self, inputs, levels):
+        return self._decode(self._output(inputs), levels)
 
     def _tensor_scores(self, x_query):
         with inference(self.device, self.config, tensor=True):
             return self._output(self._query_inputs(x_query, tensor=True))
 
-    def predict(self, x_query, *, levels=DEFAULT_QUANTILES):
+    def predict(self, x_query, *, levels=DEFAULT_QUANTILES, query_batch_size=None):
         if not len(x_query):
             self.recipe.schema.align(x_query)
             if self.classes is not None:
@@ -167,23 +174,20 @@ class SeldonContext(MemberRecipeContext):
             return RegressionPrediction(
                 np.empty(0, dtype=np.float32), np.empty((0, len(levels))), levels
             )
-        device = self.device
-        with inference(device, self.config):
-            query = self._query_inputs(x_query)
-            if self.classes is not None:
-                return self._decode(self._output(query), levels)
+        size = self.config.query_batch_size if query_batch_size is None else query_batch_size
+        if size is not None and (type(size) is not int or size < 1):
+            raise ValueError("query_batch_size must be a positive integer")
+        if self.classes is None:
             levels = quantile_levels(levels)
-            means, values = [], []
-            for start in range(0, len(x_query), 32768):
-                rows = slice(start, start + 32768)
-                chunk = query[rows] if isinstance(query, PreparedQuery) else [
-                    (num[rows], cat[rows]) for num, cat in query
-                ]
-                prediction = self._decode(self._output(chunk), levels)
-                means.append(prediction.mean)
-                values.append(prediction.quantiles)
-            return RegressionPrediction(
-                np.concatenate(means), np.concatenate(values), levels
+            size = min(size or 32768, 32768)
+        with inference(self.device, self.config):
+            if size is None or len(x_query) <= size:
+                return self._predict_batch(self._query_inputs(x_query), levels)
+            return self._predict_member_windows(
+                x_query, size, levels, next(self.runner.model.parameters()),
+                traversal=self.config.cache_traversal if self.cache is not None else "query_first",
+                regression_width=self.runner.model.num_quantiles,
+                input_views=len(self.recipe.columns),
             )
 
     def _group_blocks(self, members, state):

@@ -42,6 +42,8 @@ from tabkit.models.lightpfn.device import kind, resolve_device
 from ..member_groups import CachedMembers, prediction_members
 from ..layers.network import LightPFN, PermutedTable
 from ..layers._triton_ops import _is_oom
+from ....batching import request_batch_rows
+from ..._lightpfn_shared.batching import bounded_query_rows
 from ..._lightpfn_shared.layers import fuse_enabled
 from ..layers.blocks import cuda_spare_bytes
 from ..._lightpfn_shared.precision import (owned_for_move, shared_fp16_view,
@@ -186,6 +188,10 @@ def retry_smaller_queries(estimator, attr, predict, enabled):
     OOM_QUERY_ROWS. Each row's prediction does not depend on the block size beyond fp16 rounding (CUDA, 27.5M
     regressor: mean |difference| 0.1% of the target's std, RMSE unchanged; fp32 3.5e-5). The size that worked is
     kept for the estimator's later predictions (estimator._oom_query_rows); the last error is raised unchanged."""
+    # The shared request retries at half the actual forward width. The release
+    # defaults below can exceed that width and repeat the same failed batch.
+    if request_batch_rows() is not None:
+        return predict(estimator)
     worker, rows = estimator, getattr(estimator, "_oom_query_rows", None)
     if rows is not None and rows < getattr(estimator, attr):
         worker = _with_attr(estimator, attr, rows)
@@ -2145,6 +2151,7 @@ class LightPFNClassifier(LightPFNClassPooling, ClassifierMixin, BaseEstimator):
         B_max = max((len(np.atleast_2d(feats)) for feats, _ in self.members_), default=1)
         q_rows = _gpu_query_rows(len(X), X.shape[1], B_max, self.chunk_rows, 2048, net,
                                  self.fit_device_, getattr(self, "_oom_query_rows", None))
+        q_rows = bounded_query_rows(q_rows)
         X_chunks_gpu, X_iqr_chunks_gpu = self._query_chunks(X, on_cuda, need_iqr, chunk_rows=q_rows)
         X_iqr = view.transform_np(X) if (X_chunks_gpu is None and need_iqr) else None
         n_members = 0
