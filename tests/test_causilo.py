@@ -7,6 +7,26 @@ import pandas as pd
 import pytest
 
 
+def test_recompute_retries_only_the_failed_tile(monkeypatch):
+    import torch
+    from tabkit.models.causilo_1_5.execution.recompute import RecomputeRunner
+
+    runner = RecomputeRunner(torch.nn.Linear(1, 1))
+    monkeypatch.setattr(runner, "_limit", lambda total, per_item, pending: 4)
+    source = torch.arange(9)[None, :]
+    calls = []
+
+    def encode(rows):
+        calls.append((rows.start, rows.stop))
+        if rows.start == 4 and rows.stop > 6:
+            raise torch.cuda.OutOfMemoryError
+        return source[:, rows]
+
+    output = runner._map(9, 1, encode, pending=0)
+    torch.testing.assert_close(output, source)
+    assert calls == [(0, 4), (4, 8), (4, 6), (6, 8), (8, 9)]
+
+
 def test_bf16_output_projections_rebuild_when_unpickled():
     import torch
     from tabkit.models.causilo_1_5.nn.layers.feedforward import FeedForward

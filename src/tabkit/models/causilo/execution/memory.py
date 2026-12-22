@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 import psutil
 import torch
 
+from ....batching import cuda_available_bytes
+
 if TYPE_CHECKING:
     from ..model import ModelConfig
 
@@ -218,11 +220,7 @@ def available_bytes(device: torch.device) -> int:
         physical = psutil.virtual_memory().available
         device_room = torch.mps.recommended_max_memory() - torch.mps.driver_allocated_memory()
         return max(0, min(physical, device_room))
-    free, total = torch.cuda.mem_get_info(device)
-    allocated = torch.cuda.memory_allocated(device)
-    reusable = torch.cuda.memory_reserved(device) - allocated
-    allocator_room = int(total * torch.cuda.get_per_process_memory_fraction(device)) - allocated
-    return max(0, min(free + reusable, allocator_room))
+    return cuda_available_bytes(device)
 
 
 def is_out_of_memory(error: RuntimeError, device: torch.device) -> bool:

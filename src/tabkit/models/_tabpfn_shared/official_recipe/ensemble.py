@@ -7,7 +7,7 @@ import torch
 from joblib import Parallel, delayed
 from sklearn.pipeline import make_pipeline
 
-from ....batching import query_windows, request_batch_rows, run_with_oom_backoff
+from ....batching import cuda_available_bytes, query_windows, request_batch_rows, run_with_oom_backoff
 from ....distributions import PredictiveDistribution
 from ....inference.threads import bounded_jobs
 from ....member_cache import MemberBatchCache, iter_member_batches
@@ -409,10 +409,7 @@ class ReleaseEnsemble:
             train_rows, columns = self.train_shape
             cells = (train_rows + query_rows) * columns * members
             if self.device.type == "cuda":
-                free, _ = torch.cuda.mem_get_info(self.device)
-                free += torch.cuda.memory_reserved(
-                    self.device
-                ) - torch.cuda.memory_allocated(self.device)
+                free = cuda_available_bytes(self.device)
                 dtype = (
                     self.precision
                     if isinstance(self.precision, torch.dtype)

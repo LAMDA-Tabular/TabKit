@@ -16,7 +16,6 @@ from tabkit.models.nori.utils.inference_utils import (
     NonPaddingDistributedSampler,
     swap_rows_back,
 )
-from tabkit.models.nori.utils.loading import load_model
 
 
 def _pick_free_port():
@@ -50,11 +49,11 @@ class DistributedInference:
 
     def __init__(
         self,
-        model: torch.nn.Module | str,
+        model: torch.nn.Module,
         device: int | torch.device = 0,
         mix_precision: bool = True,
     ):
-        self.model = load_model(model) if isinstance(model, str) else model
+        self.model = model
         self.requested_device = torch.device(f"cuda:{device}") if isinstance(device, int) else torch.device(device)
         if self.requested_device.type != "cuda":
             raise ValueError("distributed inference requires a CUDA device")

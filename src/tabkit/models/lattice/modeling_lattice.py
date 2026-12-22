@@ -6,12 +6,9 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-
 import torch
 from torch import nn
 
-from ...fit_offload import offloading_fit
 from ...modeling_outputs import FeatureSite
 from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from ...nn.attention import configure_attention_layer, group_setting
@@ -23,13 +20,8 @@ from .configuration_lattice import (
     LatticeConfig,
     check_implementation,
 )
-from .layers.execution import (
-    _align_lattice_cache,
-    stage_config_on_device,
-    stage_on_device,
-)
-from .layers.inference_config import InferenceConfig
-from .layers.kv_cache import LatticeCache
+from .layers.inference_config import InferenceConfig, stage_config_on_device
+from .layers.kv_cache import LatticeCache, cache_on_device
 
 
 class LatticeNetwork(TabICLNetworkBase):
@@ -198,51 +190,38 @@ class LatticeNetwork(TabICLNetworkBase):
         column_cache=None,
         store_cache=False,
     ):
-        """Interleave row and column blocks, following any offloaded row state."""
+        """Stream offloaded cell tiles through the same row and column blocks."""
         train_size = None if embed_with_test or y_train is None else y_train.size(1)
         if config is None:
             cells = self.col_embedder(X, y_train, d=d, cat_mask=cat_mask)
             return self.row_interactor(cells, d=d, train_size=train_size)
 
-        with stage_on_device(self.col_embedder, X.device):
-            cells = self.col_embedder(
-                X,
-                y_train,
-                cat_mask=cat_mask,
-                col_cache=column_cache,
-                feature_shuffles=feature_shuffles,
-                mgr_config=stage_config_on_device(config.COL_CONFIG, X.device),
-            )
+        if column_cache is not None and not store_cache:
+            column_cache = cache_on_device(column_cache, X.device)
+        cells = self.col_embedder(
+            X,
+            y_train,
+            cat_mask=cat_mask,
+            col_cache=column_cache,
+            feature_shuffles=feature_shuffles,
+            mgr_config=stage_config_on_device(config.COL_CONFIG, X.device),
+        )
+        if column_cache is None:
+            return self.row_interactor(cells, train_size=train_size, mgr_config=config.ROW_CONFIG)
+        return self.row_interactor.forward_with_cache(
+            cells,
+            column_cache,
+            train_size=train_size,
+            use_cache=not store_cache,
+            mgr_config=config.ROW_CONFIG,
+            store_cache=store_cache,
+        )
 
-        # A cached fit streams cells back in chunks. Keep the blocks and
-        # column projections on the execution device throughout that pass.
-        row_device = X.device if store_cache and offloading_fit() else cells.device
-        with stage_on_device(self.row_interactor, row_device):
-            if column_cache is None:
-                return self.row_interactor(
-                    cells,
-                    train_size=train_size,
-                    mgr_config=stage_config_on_device(config.ROW_CONFIG, cells.device),
-                )
-            if not store_cache:
-                _align_lattice_cache(self._cache, cells.device)
-            return self.row_interactor.forward_with_cache(
-                cells,
-                self._cache.col_cache,
-                train_size=train_size,
-                use_cache=not store_cache,
-                store_cache=store_cache,
-            )
+    def _icl_settings(self, rows, config):
+        return stage_config_on_device(config.ICL_CONFIG, rows.device) if config is not None else None
 
-    @contextmanager
-    def _icl_stage(self, rows, config, *, replay=False):
-        if config is None:
-            yield None
-            return
-        with stage_on_device(self.icl_predictor, rows.device):
-            if replay:
-                _align_lattice_cache(self._cache, rows.device, icl_only=True)
-            yield stage_config_on_device(config.ICL_CONFIG, rows.device)
+    def _icl_cache(self, cache, rows):
+        return cache_on_device(cache, rows.device)
 
 
 class LatticeBackbone(TabModel):
@@ -281,10 +260,7 @@ class LatticeBackbone(TabModel):
         task = "classification" if architecture["max_classes"] else "regression"
         options.setdefault("task", getattr(cls, "task", task))
         config = cls.config_class(size=size, architecture=architecture, **options)
-        with torch.device("meta"):
-            model = cls(config)
-        model.network.load_state_dict(raw["state_dict"], assign=True, strict=True)
-        return model.eval()
+        return cls._from_network_state(config, raw["state_dict"], assign=True)
 
     def forward(self, x, y, cat_mask=None):
         from .processing_lattice import stage_config

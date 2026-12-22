@@ -5,6 +5,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from ...activation_offload import MemoryEstimator
+from ...batching import chunk_memory_limit, cuda_available_bytes, predict_chunks
 from ...context import PreparedContext, icl_cache_mode
 from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from ...nn.attention import (
@@ -170,14 +172,10 @@ class SwiftEncoder(nn.Module):
 def _regression_batch_size(rows):
     if not rows.is_cuda:
         return len(rows)
-    # The reference profiles only the ICL encoder. Its model is affine in batch size.
-    torch.cuda.synchronize(rows.device)
-    torch.cuda.empty_cache()
-    available_mb = torch.cuda.mem_get_info(rows.device)[0] / 1024**2
-    length = rows.shape[1]
-    slope = -0.260068961 + 0.0195310976 * length
-    intercept = 140.5802717298775 + 4.77470594e-7 * length
-    return max(1, min(50000, int((available_mb * 0.8 - intercept) / slope)))
+    budget = min(chunk_memory_limit(rows.device), cuda_available_bytes(rows.device))
+    return min(len(rows), MemoryEstimator.estimate_batch_size(
+        rows.size(1), budget / (1 << 20), "tf_icl", include_inputs=False,
+    ))
 
 
 class SwiftICL(nn.Module):
@@ -227,24 +225,14 @@ class SwiftICL(nn.Module):
             with torch.autocast("cuda", enabled=use_amp and r.is_cuda):
                 return self._decode(r, y, regression=True)
 
-        batch_size = len(rows) if self.training else _regression_batch_size(rows)
-        if batch_size >= len(rows):
+        if self.training or torch.is_grad_enabled():
             return predict(rows, targets)
-        output = rows.new_empty((len(rows), rows.shape[1] - targets.shape[1], 1))
-        while True:
-            try:
-                # The reference's split path assembles in the input dtype.
-                for start in range(0, len(rows), batch_size):
-                    member_slice = slice(start, start + batch_size)
-                    output[member_slice] = predict(
-                        rows[member_slice], targets[member_slice]
-                    )
-                return output
-            except torch.cuda.OutOfMemoryError:
-                if batch_size == 1:
-                    raise
-            batch_size //= 2
-            torch.cuda.empty_cache()
+        parts = list(predict_chunks(
+            lambda part: predict(rows[part], targets[part]),
+            rows=len(rows), batch_size=_regression_batch_size(rows), device=rows.device,
+            retry_if=lambda error: isinstance(error, torch.OutOfMemoryError),
+        ))
+        return parts[0] if len(parts) == 1 else torch.cat(parts).to(rows.dtype)
 
     def _classify(self, rows, targets, count):
         # The reference classification forward always uses CUDA autocast on CUDA.
@@ -330,9 +318,7 @@ class TabSwiftBackbone(TabModel):
             architecture=payload["config"],
             **options,
         )
-        model = cls(cfg)
-        model.network.load_state_dict(payload["state_dict"], strict=True)
-        return model.eval()
+        return cls._from_network_state(cfg, payload["state_dict"])
 
     def forward(self, x, y):
         return self.network.encode_rows(x)[:, y.shape[1] :]

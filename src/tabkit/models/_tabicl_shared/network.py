@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 from dataclasses import fields
 
 import torch
@@ -11,8 +10,8 @@ from torch import nn
 
 from ...nn.layernorm import LayerNorm
 from ...postprocessing import QuantileToDistribution, quantile_statistics
+from ...stage_batching import EncoderStages
 from .configuration import TabICLArchitecture
-from .layers.inference_config import InferenceConfig
 from .layers.kv_cache import LayerInputCache, TabICLCache
 
 
@@ -24,19 +23,24 @@ class TabICLNetworkBase(nn.Module):
     """
 
     cache_class = TabICLCache
-    inference_config_class = InferenceConfig
+    inference_config_class = EncoderStages
     cache_modes = ("kv", "repr", "layer_repr")
     supports_cache_only = False
 
-    def _icl_stage(self, rows, config, *, replay=False):
-        return nullcontext(config.ICL_CONFIG if config is not None else None)
+    def _column_state(self, cache):
+        return cache.col_cache
+
+    def _icl_settings(self, rows, config):
+        return config.ICL_CONFIG if config is not None else None
+
+    def _icl_cache(self, cache, rows):
+        return cache
 
     def query_embeddings(self, x, y, config, **column_options):
         if y.size(1) > x.size(1):
             raise ValueError("Number of support rows exceeds total rows")
         rows = self.encode_rows(x, y, config, **column_options)
-        with self._icl_stage(rows, config):
-            hidden = self.icl_predictor.encode_labeled_rows(rows, y)
+        hidden = self.icl_predictor.encode_labeled_rows(rows, y)
         return hidden[:, y.size(1) :]
 
     def forward(
@@ -73,14 +77,13 @@ class TabICLNetworkBase(nn.Module):
             embed_with_test=embed_with_test,
             **column_options,
         )
-        with self._icl_stage(rows, config) as settings:
-            return self.icl_predictor(
-                rows,
-                y_train=y_train,
-                return_logits=return_logits,
-                softmax_temperature=softmax_temperature,
-                mgr_config=settings,
-            )
+        return self.icl_predictor(
+            rows,
+            y_train=y_train,
+            return_logits=return_logits,
+            softmax_temperature=softmax_temperature,
+            mgr_config=self._icl_settings(rows, config),
+        )
 
     def clear_cache(self):
         self._cache = None
@@ -102,7 +105,6 @@ class TabICLNetworkBase(nn.Module):
         """Build a support cache, or consume a fitted cache with query rows alone."""
         if cache is not None:
             use_cache, store_cache = True, False
-            self._cache = cache
         if use_cache == store_cache:
             raise ValueError("Exactly one of use_cache or store_cache must be True")
         if cache_mode not in self.cache_modes:
@@ -114,7 +116,7 @@ class TabICLNetworkBase(nn.Module):
                 raise ValueError(
                     "X_train and y_train are required when store_cache=True"
                 )
-            self._cache = self.cache_class(
+            cache = self.cache_class(
                 train_shape=X_train.shape,
                 num_classes=len(y_train[0].unique()) if self.max_classes else 0,
                 icl_cache=LayerInputCache() if cache_mode == "layer_repr" else None,
@@ -123,55 +125,70 @@ class TabICLNetworkBase(nn.Module):
         else:
             if X_test is None:
                 raise ValueError("X_test is required when use_cache=True")
-            if self._cache is None or self._cache.is_empty():
+            if cache is None:
+                cache = self._cache
+            if cache is None or cache.is_empty():
                 raise ValueError(
                     "No cache available. Call with store_cache=True first."
                 )
             x, y_train = X_test, None
-            cache_mode = self._cache.cache_type
+            cache_mode = cache.cache_type
 
+        # Only publish a completed support cache. Explicit replay buffers belong
+        # to this request and must never stay attached to the frozen network.
+        scores = self._cached_forward(
+            x, y_train, cache, config, cache_mode=cache_mode, store_cache=store_cache,
+            X_test=X_test, return_logits=return_logits, softmax_temperature=softmax_temperature,
+            **column_options,
+        )
+        if store_cache:
+            self._cache = cache
+        return scores
+
+    def _cached_forward(
+        self, x, y_train, cache, config, *, cache_mode, store_cache, X_test,
+        return_logits, softmax_temperature, **column_options,
+    ):
+        use_cache = not store_cache
         rows = self.encode_rows(
             x,
             y_train,
             config,
-            column_cache=self._cache.col_cache,
+            column_cache=self._column_state(cache),
             store_cache=store_cache,
             **column_options,
         )
-        with self._icl_stage(
-            rows, config, replay=use_cache and cache_mode != "repr"
-        ) as settings:
-            options = dict(
-                num_classes=self._cache.num_classes,
-                return_logits=return_logits,
-                softmax_temperature=softmax_temperature,
-                mgr_config=settings,
+        options = dict(
+            num_classes=cache.num_classes,
+            return_logits=return_logits,
+            softmax_temperature=softmax_temperature,
+            mgr_config=self._icl_settings(rows, config),
+        )
+        if cache_mode == "repr":
+            if store_cache:
+                start = y_train.size(1)
+                rows = self.icl_predictor.prepare_repr_cache(rows, y_train)
+                cache.row_repr = rows[:, :start]
+                if X_test is None:
+                    return None
+            else:
+                support = cache.row_repr
+                start = support.size(1)
+                rows = torch.cat((support.to(rows.device), rows), dim=1)
+            return self.icl_predictor.forward_with_repr_cache(
+                rows, train_size=start, **options
             )
-            if cache_mode == "repr":
-                if store_cache:
-                    start = y_train.size(1)
-                    rows = self.icl_predictor.prepare_repr_cache(rows, y_train)
-                    self._cache.row_repr = rows[:, :start]
-                    if X_test is None:
-                        return None
-                else:
-                    support = self._cache.row_repr
-                    start = support.size(1)
-                    rows = torch.cat((support.to(rows.device), rows), dim=1)
-                return self.icl_predictor.forward_with_repr_cache(
-                    rows, train_size=start, **options
-                )
 
-            scores = self.icl_predictor.forward_with_cache(
-                rows,
-                icl_cache=self._cache.icl_cache,
-                y_train=y_train,
-                use_cache=use_cache,
-                store_cache=store_cache,
-                cache_only=self.supports_cache_only and X_test is None,
-                **options,
-            )
-            return None if X_test is None else scores
+        scores = self.icl_predictor.forward_with_cache(
+            rows,
+            icl_cache=self._icl_cache(cache.icl_cache, rows) if use_cache else cache.icl_cache,
+            y_train=y_train,
+            use_cache=use_cache,
+            store_cache=store_cache,
+            cache_only=self.supports_cache_only and X_test is None,
+            **options,
+        )
+        return None if X_test is None else scores
 
     def predict_stats(
         self,
@@ -322,7 +339,7 @@ class TabICLNetwork(TabICLNetworkBase):
             if config.norm_first
             else None,
             inference_mgr=InferenceManager(enc_name="tf_icl", out_dim=out_dim),
-            inference_config=InferenceConfig,
+            inference_config=EncoderStages,
         )
 
     def attention_blocks(self):

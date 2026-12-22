@@ -153,7 +153,7 @@ class ColumnStage(nn.Module):
         # The members differ only by column order. Project the first table once.
         first = {k: v[0] if isinstance(v, Tensor) else v for k, v in inputs.items()}
         cells = self.inference_mgr(
-            self._project, inputs=first, output_repeat=len(shuffles)
+            self._project, inputs=first
         )
         out = cells.unsqueeze(0).repeat(len(shuffles), 1, 1, 1)
         prefix = self.reserve_cls_tokens

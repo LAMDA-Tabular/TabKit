@@ -4,7 +4,6 @@ import numpy as np
 import torch
 
 from ...context import CacheBlock
-from .._member_icl import ShiftedMemberContext
 from ...preprocessing.ensemble import IndexShuffler
 from ...preprocessing.sklearn import (
     OrdinalFrameEncoder,
@@ -12,9 +11,10 @@ from ...preprocessing.sklearn import (
     UniqueFeatureFilter,
 )
 from ...preprocessing.transforms import resolve_array_transforms
+from ...stage_batching import EncoderStages
 from ...task import TabSchema, context_labels
+from .._member_icl import ShiftedMemberContext
 from .configuration_orionmsp import DEFAULT_TRANSFORMS
-from .layers.inference_config import InferenceConfig
 
 
 class OrionMSPSupport(ShiftedMemberContext):
@@ -33,6 +33,9 @@ class OrionMSPSupport(ShiftedMemberContext):
         average_logits=None,
         use_hierarchical=True,
         inference_config=None,
+        memory_budget_mb=None,
+        offload_mode=None,
+        disk_offload_dir=None,
         verbose=False,
     ):
         self.head = head
@@ -59,8 +62,11 @@ class OrionMSPSupport(ShiftedMemberContext):
             raise ValueError("Enable hierarchical classification for this class count")
 
         config = head.config
-        self.inference_options = inference_config or {}
-        self.verbose = verbose
+        self.shape = features.shape
+        self.stage_options = dict(
+            inference_config=inference_config, memory_budget_mb=memory_budget_mb, verbose=verbose,
+            offload_mode=offload_mode, disk_offload_dir=disk_offload_dir,
+        )
         pre = config.preprocessing
         if norm_methods is None:
             methods = DEFAULT_TRANSFORMS if pre is None else pre.transforms
@@ -109,22 +115,13 @@ class OrionMSPSupport(ShiftedMemberContext):
         return values
 
     def _settings(self, device):
-        config = InferenceConfig()
-        for stage in ("COL_CONFIG", "ROW_CONFIG", "ICL_CONFIG"):
-            options = {
-                "use_amp": self.head.config.use_amp,
-                "verbose": self.verbose,
-                **self.inference_options.get(stage, {}),
-                "device": device,
-            }
-            if options.get("enable_kv_cache") or options.get(
-                "cache_trainset_representation"
-            ):
-                raise ValueError(
-                    "OrionMSP prepared support cannot store network caches"
-                )
-            getattr(config, stage).update(options)
-        return config
+        if getattr(self, "_stage_device", None) != device:
+            self._stages = EncoderStages.for_table(
+                device, self.shape, use_amp=self.head.config.use_amp and device.type == "cuda",
+                use_fa3=False, **self.stage_options,
+            )
+            self._stage_device = device
+        return self._stages
 
     def _rows(self, values, targets, orders, *, query_only=False):
         weight = next(self.head.parameters())

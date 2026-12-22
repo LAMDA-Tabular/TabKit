@@ -102,25 +102,22 @@ class TabPFNV2Model(TabPFNBackbone):
             view.setdefault("max_onehot_cardinality", None)
             view.setdefault("random_sign_flip_numericals", False)
         recipe.update(saved_recipe)
-        model = cls(
-            cls.config_class(
-                **fields,
-                task=task,
-                attention_backend=attention_backend,
-                query_chunk_size=query_chunk_size,
-                inference_config=recipe,
-                inference_precision=str(inference_precision).removeprefix("torch."),
-                num_estimators=num_estimators,
-                estimator_batch_size=estimator_batch_size,
-                preprocessing=preprocessing,
-                postprocessing=postprocessing,
-                seed=seed,
-            )
+        config = cls.config_class(
+            **fields,
+            task=task,
+            attention_backend=attention_backend,
+            query_chunk_size=query_chunk_size,
+            inference_config=recipe,
+            inference_precision=str(inference_precision).removeprefix("torch."),
+            num_estimators=num_estimators,
+            estimator_batch_size=estimator_batch_size,
+            preprocessing=preprocessing,
+            postprocessing=postprocessing,
+            seed=seed,
         )
         state = checkpoint["state_dict"]
-        model.network.load_state_dict(
-            {k: v for k, v in state.items() if not k.startswith("criterion.")},
-            strict=True,
+        model = cls._from_network_state(
+            config, {k: v for k, v in state.items() if not k.startswith("criterion.")}
         )
         criterion = {
             k.removeprefix("criterion."): v
@@ -133,7 +130,7 @@ class TabPFNV2Model(TabPFNBackbone):
             raise ValueError(
                 "Unexpected criterion weights in a classification checkpoint"
             )
-        return model.eval()
+        return model
 
 
 class _TabPFNV2Head(TabPFNTaskMixin, TabPFNV2Model):

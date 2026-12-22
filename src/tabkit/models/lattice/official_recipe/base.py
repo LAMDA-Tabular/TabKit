@@ -389,29 +389,12 @@ class LatticeBaseEstimator(BaseEstimator):
         self._use_amp_resolved = bool(use_amp) and getattr(self, "device_", None) is not None \
             and self.device_.type == "cuda"
 
-        init_config = {
-            "COL_CONFIG": {
-                "device": self.device_,
-                "use_amp": use_amp,
-                "use_fa3": use_fa3,
-                "verbose": self.verbose,
-                "offload": self.offload_mode,
-                "disk_offload_dir": self.disk_offload_dir,
-            },
-            "ROW_CONFIG": {"device": self.device_, "use_amp": use_amp, "use_fa3": use_fa3, "verbose": self.verbose},
-            "ICL_CONFIG": {"device": self.device_, "use_amp": use_amp, "use_fa3": use_fa3, "verbose": self.verbose},
-        }
-        if self.inference_config is None:
-            self.inference_config_ = InferenceConfig()
-            self.inference_config_.update_from_dict(init_config)
-        elif isinstance(self.inference_config, dict):
-            self.inference_config_ = InferenceConfig()
-            for key, value in self.inference_config.items():
-                if key in init_config:
-                    init_config[key].update(value)
-            self.inference_config_.update_from_dict(init_config)
-        else:
-            self.inference_config_ = self.inference_config
+        self.inference_config_ = InferenceConfig.for_table(
+            self.device_, (self.n_samples_in_, self.n_features_in_),
+            use_amp=use_amp, use_fa3=use_fa3, verbose=self.verbose,
+            offload_mode=self.offload_mode, disk_offload_dir=self.disk_offload_dir,
+            inference_config=self.inference_config, memory_budget_mb=self.memory_budget_mb,
+        )
 
     def _amp_context(self):
         """Return the autocast context matching the resolved AMP decision.
@@ -497,10 +480,18 @@ class LatticeBaseEstimator(BaseEstimator):
 
             place_caches(self)
 
-    def _finish_cache_fit(self):
+    def _fit_context_cache(self):
+        """Write each training member directly into the fitted context."""
+        from .adaptive_batching import build_cache
+
+        self.model_kv_cache_ = None
         self._cache_residency_failed = False
-        if self.model_kv_cache_ is None:
+        if not self.kv_cache:
             return
+        self.cache_mode_ = "kv" if self.kv_cache is True else self.kv_cache
+        if self.cache_mode_ not in ("kv", "repr", "layer_repr"):
+            raise ValueError(f"Invalid Lattice cache mode {self.cache_mode_!r}")
+        build_cache(self)
         if self.preprocessing_ == "lattice":
             self.ensemble_generator_.release_support(move_to_cpu=self.kv_cache_device == "cpu")
         if self._uses_adaptive_cache() and self.device_.type == "cuda":
@@ -520,7 +511,7 @@ class LatticeBaseEstimator(BaseEstimator):
           saving 10s-100s MB of redundant data.
         - ``device_`` — Hardware-specific (e.g. ``cuda:0``); meaningless on a
           different machine. Re-derived from the ``device`` init parameter.
-        - ``inference_config_`` — Contains ``MgrConfig`` objects with device
+        - ``inference_config_`` — Contains ``StageOptions`` objects with device
           references. Rebuilt from init parameters.
         - ``model_path_`` — Absolute filesystem path to the checkpoint; almost
           certainly invalid on another machine.

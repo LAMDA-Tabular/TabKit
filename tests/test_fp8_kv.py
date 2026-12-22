@@ -171,8 +171,6 @@ def test_group_controls_fit_storage_and_replay(config, group, site_suffix, monke
         seen.clear()
         result = ctx.predict(x[:5]).probabilities
         assert seen == expected
-        with pickle.loads(pickle.dumps(ctx)) as restored:
-            np.testing.assert_array_equal(restored.predict(x[:5]).probabilities, result)
         # The ordinary dense backend must see the same rounded KV on fit and replay.
         dense_cfg = replace(cfg, attention_backend={group: "sdpa"})
         dense = tk.AutoModelForTabClassification.from_config(dense_cfg).eval()

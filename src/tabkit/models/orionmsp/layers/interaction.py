@@ -9,8 +9,7 @@ import torch
 from torch import Tensor, nn
 
 from .encoders import Encoder
-from .inference import InferenceManager
-from .inference_config import MgrConfig
+from ....stage_batching import StageOptions, StageRunner
 
 # ------------------------- Sparse mask builder ------------------------- #
 
@@ -313,7 +312,7 @@ class RowInteraction(nn.Module):
                     nn.Linear(embed_dim * 2, embed_dim),
                 )
 
-        self.inference_mgr = InferenceManager(
+        self.inference_mgr = StageRunner(
             enc_name="tf_row", out_dim=embed_dim * self.num_cls, out_no_seq=True
         )
 
@@ -529,10 +528,10 @@ class RowInteraction(nn.Module):
         return self._aggregate_embeddings(embeddings, d=d)
 
     def _inference_forward(
-        self, embeddings: Tensor, mgr_config: MgrConfig = None
+        self, embeddings: Tensor, mgr_config: StageOptions = None
     ) -> Tensor:
         if mgr_config is None:
-            mgr_config = MgrConfig()
+            mgr_config = StageOptions(device=embeddings.device, use_amp=embeddings.is_cuda)
         self.inference_mgr.configure(**mgr_config)
         representations = self.inference_mgr(
             self._aggregate_embeddings, inputs=OrderedDict([("embeddings", embeddings)])
@@ -540,7 +539,7 @@ class RowInteraction(nn.Module):
         return representations
 
     def forward(
-        self, embeddings: Tensor, d: Tensor | None = None, mgr_config: MgrConfig = None
+        self, embeddings: Tensor, d: Tensor | None = None, mgr_config: StageOptions = None
     ) -> Tensor:
         if self.training:
             return self._train_forward(embeddings, d)

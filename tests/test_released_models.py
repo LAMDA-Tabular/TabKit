@@ -1,13 +1,12 @@
-"""Native context placement, refit and checkpoint tests for TabAbax, TabH2O and LightPFN."""
+"""Native context placement and checkpoint tests for TabAbax, TabH2O and LightPFN."""
 
 import os
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import pytest
 
-from tiny_models import mixed_table
+from tiny_models import mixed_table, small_config
 
 MODELS = ("TabAbax", "TabH2O", "LightPFN")
 LEVELS = (0.1, 0.5, 0.9)
@@ -20,6 +19,27 @@ def _checkpoint(root, model, task):
     if model == "TabAbax":
         return root / model / f"tababax-{role}.ckpt"
     return root / model
+
+
+def test_tababax_both_column_passes_survive_batched_refit():
+    import tabkit as tk
+    from tabkit.batching import query_batch_limit
+
+    x, y, query = mixed_table("classification")
+    head = tk.AutoModelForTabClassification.from_name(
+        "TabAbax", interface="native", num_estimators=3, estimator_batch_size=2, **small_config("TabAbax")
+    ).eval()
+    options = dict(memory_budget_mb=128, norm_methods=["none"])
+    with head.prepare_support(x, y, **options) as support:
+        expected = support.predict(query).probabilities
+    with head.prepare_context(x, y, **options) as fitted:
+        tensors = fitted.cache_info().tensors
+        assert {t.component for t in tensors} == {"column_attention", "second_column_attention", "icl_attention"}
+        assert {t.members for t in tensors} == {(0, 1), (2,)}
+        with query_batch_limit(3):
+            actual = fitted.predict(query).probabilities
+        np.testing.assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)
+        np.testing.assert_allclose(fitted.predict(query.iloc[:2]).probabilities, actual[:2], atol=1e-5)
 
 
 @pytest.mark.parametrize("model", MODELS)
@@ -67,43 +87,6 @@ def test_released_context_device_roundtrip_preserves_fit(model, task, monkeypatc
         context.move_with_owner("cuda")
         assert head.device.type == "cuda"
         np.testing.assert_allclose(predict(context), expected, rtol=2e-5, atol=2e-5)
-
-
-@pytest.mark.parametrize("model", MODELS)
-@pytest.mark.parametrize("task", ["classification", "regression"])
-@pytest.mark.parametrize("phase", ["validation", "refit"])
-def test_released_tabarena_profiles_fit_predict_and_reload(arena_model, model, task, phase, tmp_path):
-    root = os.environ.get("RELEASED_MODELS_WEIGHTS")
-    if not root:
-        pytest.skip("Set RELEASED_MODELS_WEIGHTS")
-    if not _checkpoint(Path(root), model, task).exists():
-        pytest.skip(f"Official checkpoint unavailable for {model} {task}")
-    profile = arena_model(model, weights_dir=Path(root) / model)
-    params = profile.manual_configs[0].copy()
-    refit = params.pop("ag.refit_hyperparameters")
-    if phase == "refit":
-        params.update(refit)
-
-    X, y, query = mixed_table(task)
-    classification = task == "classification"
-    if classification:
-        y = np.unique(y, return_inverse=True)[1]
-    estimator = profile.model_cls(
-        path=str(tmp_path), name=phase, problem_type="multiclass" if classification else "regression",
-        hyperparameters=params,
-    )
-    fit_options = {"X_val": query, "y_val": y[:len(query)]} if phase == "validation" else {}
-    num_gpus = int(os.environ.get("RELEASED_MODELS_DEVICE", "cpu").startswith("cuda"))
-    estimator.fit(X=X, y=pd.Series(y), num_cpus=2, num_gpus=num_gpus, **fit_options)
-    assert estimator._validation_fold == (phase == "validation")
-    predict = estimator.predict_proba if classification else estimator.predict
-    expected = predict(query)
-    assert expected.shape == ((len(query), 3) if classification else (len(query),))
-    assert np.isfinite(expected).all()
-    estimator.save()
-    reloaded = profile.model_cls.load(estimator.path)
-    predict = reloaded.predict_proba if classification else reloaded.predict
-    np.testing.assert_allclose(predict(query), expected, rtol=2e-5, atol=2e-5)
 
 
 def test_lightpfn_many_class_table():

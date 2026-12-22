@@ -4,8 +4,6 @@
 
 """Prediction heads for the SAP-RPT-OSS checkpoint distributed with L2 regression."""
 
-import re
-
 import torch
 from torch import nn
 from transformers.activations import gelu
@@ -56,43 +54,6 @@ class RPT(nn.Module):
         return self.output_head_classif(
             gelu(self.dense_classif(encoder_outputs))
         ).squeeze(-1)
-
-    @staticmethod
-    def copy_last_layer_weights_to_all(state_dict):
-        # Find encoder layers by filtering keys containing 'in_context_encoder'
-        encoder_layers = [
-            key for key in state_dict.keys() if "in_context_encoder" in key
-        ]
-
-        # Extract max layer number using regex (if they follow a pattern like in_context_encoder.X)
-        layer_numbers = []
-        for key in encoder_layers:
-            match = re.search(r"in_context_encoder\.(\d+)", key)
-            if match:
-                layer_numbers.append(int(match.group(1)))
-        last_layer_num = max(layer_numbers)
-
-        for k in list(state_dict.keys()):
-            if f"in_context_encoder.{last_layer_num}." in k:
-                for layer_idx in range(last_layer_num):
-                    state_dict[
-                        k.replace(
-                            f"in_context_encoder.{last_layer_num}.",
-                            f"in_context_encoder.{layer_idx}.",
-                        )
-                    ] = state_dict[k]
-        return state_dict
-
-    def load_weights(
-        self, checkpoint_path, device: torch.device, is_copy_last_layer=True
-    ):
-        state_dict = torch.load(checkpoint_path, map_location=device, weights_only=True)
-
-        if is_copy_last_layer:
-            state_dict = self.copy_last_layer_weights_to_all(state_dict)
-        self.load_state_dict(
-            {k.removeprefix("module."): v for k, v in state_dict.items()}, strict=True
-        )
 
     def encode(self, data, is_regression):
         hidden = self.embeddings(data, is_regression)

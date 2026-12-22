@@ -92,16 +92,12 @@ class _KumoHead(KumoModel):
                 f"Requested Kumo size {size!r}, but the checkpoint contains {detected!r} weights"
             )
         config = cls.config_class(size=detected, task=cls.task, **options)
-        # Materialize directly from the checkpoint, including the larger ICL stack.
-        with torch.device("meta"):
-            model = cls(config)
         # The public backbone exposes the normalized rows before this head.
         weights = {
             k.removeprefix("icl_block.") if k.startswith("icl_block.head.") else k: v
             for k, v in raw.items()
         }
-        model.network.load_state_dict(weights, strict=True, assign=True)
-        return model.eval()
+        return cls._from_network_state(config, weights, assign=True)
 
     @torch.no_grad()
     def prepare_context(

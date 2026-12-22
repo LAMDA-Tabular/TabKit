@@ -8,7 +8,6 @@ from ...context import PreparedContext, icl_cache_mode
 from ...nn.attention import group_setting
 from ...processing_config import PostprocessingConfig
 from .._quantile_icl import QuantileICLContext
-from .._quantile_icl import stage_config as make_stage_config
 from .configuration_lattice import LatticeConfig
 from .layers.inference_config import InferenceConfig
 from .layers.kv_cache import LatticeCache
@@ -16,7 +15,7 @@ from .layers.kv_cache import LatticeCache
 
 def stage_config(device, shape, **options):
     options.setdefault("use_fa3", False)
-    return make_stage_config(InferenceConfig, device, shape, **options)
+    return InferenceConfig.for_table(device, shape, **options)
 
 
 class LatticeContext(QuantileICLContext):

@@ -6,6 +6,7 @@ import torch
 import triton
 import triton.language as tl
 
+from ....batching import cuda_available_bytes
 from ....nn.rmsnorm import HAS_FUSED_RMS_NORM
 
 
@@ -22,9 +23,7 @@ BANK_MEMORY_FRACTION = float(os.environ.get("LATTICE_FASTPATH_BANK_FRACTION", "0
 def _bank_fits(rows: int, slots: int, dim: int, device) -> bool:
     """Whether the fp32 residual bank fits in the allocatable GPU memory."""
     needed = rows * slots * dim * 4
-    free = torch.cuda.mem_get_info(device)[0]
-    cached = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
-    return needed <= BANK_MEMORY_FRACTION * (free + max(0, cached))
+    return needed <= BANK_MEMORY_FRACTION * cuda_available_bytes(device)
 
 
 @triton.jit

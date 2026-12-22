@@ -112,6 +112,20 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
         self.config = config
         self._context_generation = 0
 
+    @classmethod
+    def _from_network_state(cls, config, weights, *, assign=False, whole_model=False):
+        """Load a strictly matching network after the family decodes its checkpoint.
+
+        Opt into meta initialization only when all inference buffers can be
+        reconstructed and checkpoint dtypes should be kept without conversion.
+        """
+        with torch.device("meta") if assign else nullcontext():
+            model = cls(config)
+        # Some families register layers directly on the backbone.
+        target = model if whole_model else model.network
+        target.load_state_dict(weights, strict=True, assign=assign)
+        return model.eval()
+
     def invalidate_contexts(self):
         """Invalidate previously prepared handles after out-of-band weight changes."""
         self._context_generation += 1

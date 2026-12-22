@@ -62,8 +62,6 @@ class LimiX2Backbone(TabModel):
         config = cls.config_class(
             **{"task": getattr(cls, "task", "classification"), **options}
         )
-        with torch.device("meta"):
-            model = cls(config)
         weights = prediction_weights(raw["state_dict"], config.task)
         if cls is LimiX2Backbone:
             weights = {
@@ -72,8 +70,7 @@ class LimiX2Backbone(TabModel):
                 if not k.startswith(("adapter.", "adapter_norm.", "decoder."))
                 and k != "borders"
             }
-        model.load_state_dict(weights, strict=True, assign=True)
-        return model.eval()
+        return cls._from_network_state(config, weights, assign=True, whole_model=True)
 
     def forward(self, x, y, *, seed=None, store=None, kv=None):
         """x is [batch, support + query rows, features], y contains only support labels."""

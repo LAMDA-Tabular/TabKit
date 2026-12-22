@@ -7,21 +7,17 @@ from __future__ import annotations
 import itertools
 import math
 import os
-import shutil
 import uuid
 import warnings
 import weakref
 from collections import OrderedDict
-from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 import numpy as np
-import psutil
 import torch
 from torch import Tensor
 
-from ._cgroup_memory import _cgroup_memory_headroom
 from .fit_offload import fit_chunk_bytes, host_buffer, offloading_fit
 
 
@@ -100,18 +96,6 @@ class OffloadMode(Enum):
     GPU = auto()  # Keep everything on GPU (fastest if it fits)
     CPU = auto()  # Offload to CPU pinned memory
     DISK = auto()  # Offload to disk via memory-mapped files
-    AUTO = auto()  # Automatically choose based on available memory
-
-
-@dataclass
-class OffloadReason:
-    """Structured reason for offload mode resolution."""
-
-    key: str
-    detail: Optional[str] = None
-
-    def __str__(self):
-        return f"{self.key}: {self.detail}" if self.detail else self.key
 
 
 class PinnedBufferPool:
@@ -432,12 +416,10 @@ class AsyncCopyManager:
 class ActivationManager:
     """Batch one encoder stage and place its output on the device, host or disk.
 
-    Each family supplies its cache type, device configuration, memory estimate
-    and forward loop. Cache writes stay separate from reads across all batches.
+    StageRunner supplies the device, budget and cache type.
     """
 
     cache_type: type
-    _unified_host = False
 
     def __init__(self, enc_name: str, out_dim: int, out_no_seq: bool = False):
         self.enc_name = enc_name
@@ -445,99 +427,10 @@ class ActivationManager:
         self.out_no_seq = out_no_seq
         self._is_configured = False
 
-        # Internal state
-        self._buffer_pool: Optional[PinnedBufferPool] = None
-        self._disk_finalizers: List[weakref.finalize] = []
-
-    def _normalize_offload(self, offload: Any) -> OffloadMode:
-        """Normalize various offload specifications to OffloadMode."""
-        if isinstance(offload, OffloadMode):
-            return offload
-        if offload is None or offload is False:
-            return OffloadMode.GPU
-        if offload is True:
-            return OffloadMode.CPU
-        if isinstance(offload, str):
-            s = offload.lower().strip()
-            if s == "gpu":
-                return OffloadMode.GPU
-            if s == "cpu":
-                return OffloadMode.CPU
-            if s == "disk":
-                return OffloadMode.DISK
-            if s == "auto":
-                return OffloadMode.AUTO
-        raise ValueError(
-            f"Invalid offload={offload!r}. Expected bool or one of 'auto', 'gpu', 'cpu', 'disk'."
-        )
-
-    def get_available_cpu_memory(self) -> float:
-        """Get available CPU memory in MB, respecting any cgroup limit."""
-        available = psutil.virtual_memory().available
-        headroom = _cgroup_memory_headroom()
-        if headroom is not None:
-            available = min(available, headroom)
-        return available / (1024 * 1024)
-
-    def _get_device_backend_api(self) -> Optional[Any]:
-        """Return torch backend module matching the execution device type."""
-        backend_name = self.exe_device.type
-        backend_api = getattr(torch, backend_name, None)
-        if backend_api is None:
-            return None
-
-        is_available = getattr(backend_api, "is_available", None)
-        if callable(is_available) and not is_available():
-            return None
-
-        return backend_api
-
-    def _empty_backend_cache(self, backend_api: Optional[Any] = None) -> None:
-        """Best-effort cache clearing for the current execution backend."""
-        if backend_api is None:
-            backend_api = self._get_device_backend_api()
-        if backend_api is None:
-            return
-
-        empty_cache = getattr(backend_api, "empty_cache", None)
-        if callable(empty_cache):
-            empty_cache()
-
     def _is_tensor_on_exe_device(self, tensor: Tensor) -> bool:
         """Return whether the tensor is already on the configured execution device."""
         return isinstance(tensor, torch.Tensor) and devices_match(
             tensor.device, self.exe_device
-        )
-
-    def get_available_disk_space(self, path: Optional[str]) -> float:
-        """Get available disk space at the specified path in MB."""
-        if path is None:
-            return 0.0
-        try:
-            os.makedirs(path, exist_ok=True)
-            return shutil.disk_usage(path).free / (1024 * 1024)
-        except OSError:
-            return 0.0
-
-    def _estimate_tensor_mb(
-        self, shape: Tuple[int, ...], dtype: torch.dtype, repeat: int = 1
-    ) -> float:
-        """Estimate tensor size in MB."""
-        bytes_per_element = torch.tensor([], dtype=dtype).element_size()
-        return bytes_per_element * math.prod(shape) * int(repeat) / (1024 * 1024)
-
-    def estimate_safe_batch_size(
-        self,
-        seq_len: int,
-        include_inputs: bool = True,
-        in_dim: Optional[int] = None,
-        max_bs: int = 50000,
-    ) -> Tuple[float, int]:
-        """Estimate safe batch size based on available GPU memory."""
-        available_mem = self.get_available_gpu_memory()
-        target_mem = available_mem * self.safety_factor
-        return available_mem, self._batch_size_for_budget(
-            target_mem, seq_len, include_inputs, in_dim, max_bs, self.min_batch_size
         )
 
     def _batch_size_for_budget(
@@ -562,199 +455,17 @@ class ActivationManager:
             safe_bs = min(safe_bs, max(1, tile))
         return safe_bs
 
-    def _resolve_offload_mode(
-        self,
-        output_mb: float,
-        gpu_free_mb: float,
-        cpu_free_mb: float,
-        disk_free_mb: float,
-    ) -> Tuple[OffloadMode, OffloadReason]:
-        """Choose output storage. Automatic CPU offload requires separate host memory."""
-        has_gpu = gpu_free_mb > 0
-        has_disk = self.disk_offload_dir is not None
-        effective_disk = max(0, disk_free_mb - self.disk_min_free_mb) if has_disk else 0
-
-        safe_cpu_mb = cpu_free_mb * self.cpu_safety_factor
-        safe_disk_mb = effective_disk * self.disk_safety_factor
-
-        gpu_fits = has_gpu and output_mb <= gpu_free_mb
-        cpu_fits = output_mb <= safe_cpu_mb
-        disk_fits = has_disk and output_mb <= safe_disk_mb
-
-        requested = self.offload_mode
-        if self.enc_name == "tf_col" and offloading_fit():
-            requested = OffloadMode.CPU
-        if requested != OffloadMode.AUTO:
-
-            if requested == OffloadMode.GPU:
-                if gpu_fits:
-                    return OffloadMode.GPU, OffloadReason(
-                        "user_gpu_fits",
-                        f"{output_mb:.0f}MB <= {gpu_free_mb:.0f}MB gpu free",
-                    )
-                elif cpu_fits and not self._unified_host:
-                    return OffloadMode.CPU, OffloadReason(
-                        "user_gpu_fails", "gpu (requested) tight -> cpu"
-                    )
-                elif disk_fits:
-                    skipped = "" if self._unified_host else ", cpu tight"
-                    return OffloadMode.DISK, OffloadReason(
-                        "user_gpu_fails", f"gpu (requested) tight{skipped} -> disk"
-                    )
-                elif not self._unified_host:
-                    return OffloadMode.CPU, OffloadReason(
-                        "user_gpu_fails",
-                        "gpu (requested) tight, cpu tight, disk tight -> cpu (swap)",
-                    )
-                else:
-                    return OffloadMode.GPU, OffloadReason(
-                        "user_gpu_fails",
-                        "gpu (requested) tight, but no other offload option available",
-                    )
-
-            if requested == OffloadMode.CPU:
-                if cpu_fits:
-                    return OffloadMode.CPU, OffloadReason(
-                        "user_cpu_fits",
-                        f"{output_mb:.0f}MB <= {safe_cpu_mb:.0f}MB safe cpu free",
-                    )
-                elif disk_fits:
-                    return OffloadMode.DISK, OffloadReason(
-                        "user_cpu_fails", "cpu (requested) tight -> disk"
-                    )
-                else:
-                    return OffloadMode.CPU, OffloadReason(
-                        "user_cpu_fails",
-                        "cpu (requested) tight, disk tight -> cpu (swap)",
-                    )
-
-            if requested == OffloadMode.DISK:
-                if not has_disk:
-                    raise ValueError(
-                        "Disk offload requested but disk_offload_dir is not configured. "
-                        "Please specify disk_offload_dir in the configuration."
-                    )
-
-                if disk_fits:
-                    return OffloadMode.DISK, OffloadReason(
-                        "user_disk_fits",
-                        f"{output_mb:.0f}MB <= {safe_disk_mb:.0f}MB safe disk free",
-                    )
-                elif not self._unified_host:
-                    return OffloadMode.CPU, OffloadReason(
-                        "user_disk_fails", "disk (requested) tight -> cpu (swap)"
-                    )
-                else:
-                    return OffloadMode.GPU, OffloadReason(
-                        "user_disk_fails",
-                        "disk (requested) tight -> falling back to gpu",
-                    )
-
-        # AUTO mode
-        output_pct = output_mb / max(gpu_free_mb, 1e-6) if has_gpu else 1.0
-        gpu_within_threshold = has_gpu and output_pct <= self.auto_offload_threshold
-
-        if gpu_within_threshold:
-            return OffloadMode.GPU, OffloadReason(
-                "auto_gpu_fits",
-                f"{output_mb:.0f}MB <= {self.auto_offload_threshold * gpu_free_mb:.0f}MB safe gpu free",
-            )
-        elif cpu_fits and not self._unified_host:
-            return OffloadMode.CPU, OffloadReason(
-                "auto_cpu_fits",
-                f"gpu tight -> cpu ({output_mb:.0f}MB <= {safe_cpu_mb:.0f}MB safe cpu free)",
-            )
-        elif disk_fits:
-            skipped = "" if self._unified_host else ", cpu tight"
-            return OffloadMode.DISK, OffloadReason(
-                "auto_disk_fits",
-                f"gpu tight{skipped} -> disk ({output_mb:.0f}MB <= {safe_disk_mb:.0f}MB safe disk free)",
-            )
-        elif not self._unified_host:
-            return OffloadMode.CPU, OffloadReason(
-                "auto_cpu_swap", "gpu tight, cpu tight, disk tight -> cpu (swap)"
-            )
-
-        return OffloadMode.GPU, OffloadReason(
-            "auto_gpu_fallback", "gpu tight, but no other offload option available"
-        )
-
-    def _allocate_output_buffer(
-        self,
-        mode: OffloadMode,
-        shape: Tuple[int, ...],
-        dtype: torch.dtype,
-        *,
-        allow_fallback: bool = True,
-    ) -> Tuple[Union[Tensor, DiskTensor], Dict[str, Any]]:
-        """Allocate output buffer according to mode."""
-        info: Dict[str, Any] = {"mode": mode.name, "shape": shape, "dtype": str(dtype)}
-        output_mb = self._estimate_tensor_mb(shape, dtype)
-
-        if mode == OffloadMode.GPU:
-            try:
-                out = torch.empty(shape, dtype=dtype, device=self.exe_device)
-                return out, info
-            except RuntimeError as e:
-                if not allow_fallback:
-                    raise
-                info["alloc_error"] = str(e)
-                if not self._unified_host:
-                    mode = OffloadMode.CPU
-                elif self.disk_offload_dir is not None:
-                    mode = OffloadMode.DISK
-                else:
-                    raise RuntimeError(
-                        f"Not enough memory for the {output_mb:.0f} MB {self.enc_name} output. "
-                        "Set `disk_offload_dir` to store outputs on disk."
-                    ) from e
-
-        if mode == OffloadMode.CPU:
-            try:
-                # Only use pinned memory for smaller allocations and only on discrete GPUs.
-                use_pinned = (
-                    output_mb <= self.max_pinned_memory_mb and not self._unified_host
-                )
-                if self.verbose and not use_pinned:
-                    print(
-                        f"  Using regular (non-pinned) CPU memory for {output_mb:.0f}MB output (max_pinned={self.max_pinned_memory_mb:.0f}MB)"
-                    )
-                out = host_buffer(shape, dtype, pin=use_pinned)
-                info["pinned"] = out.is_pinned()
-                return out, info
-            except RuntimeError as e:
-                if not allow_fallback:
-                    raise
-                info["alloc_error"] = str(e)
-                if self.disk_offload_dir is None:
-                    raise RuntimeError(
-                        f"CPU memory allocation failed ({e}) and disk offload is not available. "
-                        f"Please specify disk_offload_dir in the configuration to enable disk offloading, "
-                        f"or reduce the output size (estimated: {output_mb:.0f}MB)."
-                    ) from e
-                if self.verbose:
-                    print(f"  CPU allocation failed: {e}, falling back to disk")
-                mode = OffloadMode.DISK
-
-        # Disk mode
-        if self.disk_offload_dir is None:
-            raise RuntimeError(
-                "Disk offload requested but disk_offload_dir is not configured. "
-                "Please specify disk_offload_dir in the configuration."
-            )
-        fname = f"{self.disk_file_prefix}{self.enc_name}_{uuid.uuid4().hex}.mmap"
-        path = os.path.join(self.disk_offload_dir, fname)
-
-        storage_dtype = self.disk_dtype or dtype
-        disk_tensor = DiskTensor(shape, storage_dtype, path, cleanup=self.disk_cleanup)
-
-        if self.disk_cleanup:
-            self._disk_finalizers.append(disk_tensor._finalizer)
-            # Prune dead finalizers
-            self._disk_finalizers = [f for f in self._disk_finalizers if f.alive]
-
-        info.update({"path": path, "storage_dtype": str(storage_dtype)})
-        return disk_tensor, info
+    def _allocate_output_buffer(self, mode: OffloadMode, shape, dtype: torch.dtype) -> Tensor | DiskTensor:
+        """Allocate the requested storage. Only the stage runner decides when to split."""
+        if mode is OffloadMode.GPU:
+            return torch.empty(shape, dtype=dtype, device=self.exe_device)
+        if mode is OffloadMode.CPU:
+            nbytes = math.prod(shape) * dtype.itemsize
+            pin = self.exe_device.type == "cuda" and nbytes <= self.max_pinned_memory_mb * (1 << 20)
+            return host_buffer(shape, dtype, pin=pin)
+        name = f"{self.disk_file_prefix}{self.enc_name}_{uuid.uuid4().hex}.mmap"
+        path = os.path.join(self.disk_offload_dir, name)
+        return DiskTensor(shape, self.disk_dtype or dtype, path, cleanup=self.disk_cleanup)
 
     def _to_exe_device(self, tensor: Tensor) -> Tensor:
         """Move tensor to execution device if not already there."""

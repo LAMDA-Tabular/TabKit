@@ -9,9 +9,9 @@ from ...context import PreparedContext, icl_cache_mode
 from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from ...nn.attention import configure_attention_layer, group_setting
 from ...nn._backends import configure_operators
+from ...stage_batching import EncoderStages
 from .network import TabICLNetwork
 from .processing import TabICLContext
-from .inference import stage_config
 
 
 class TabICLFamilyBackbone(TabModel):
@@ -50,59 +50,20 @@ class TabICLFamilyBackbone(TabModel):
                 module.sdm_numerics = mode == "sdm"
 
     @classmethod
-    def from_native_checkpoint(
-        cls,
-        path,
-        *,
-        num_estimators=1,
-        seed=0,
-        estimator_batch_size=8,
-        preprocessing=None,
-        postprocessing=None,
-        attention_backend="native",
-        query_chunk_size=256,
-        layernorm_backend="torch",
-        rotary_backend="torch",
-        forward_numerics="tabicl",
-        kv_cache_dtype=None,
-        fp8_min_context=None,
-        fp8_query_scaling=None,
-    ):
+    def from_native_checkpoint(cls, path, **options):
         raw = torch.load(path, map_location="cpu", weights_only=True)
-        cfg = cls.config_class(
-            task=getattr(
-                cls,
-                "task",
-                "classification" if raw["config"]["max_classes"] else "regression",
-            ),
-            architecture=raw["config"],
-            **({"fp8_query_scaling": fp8_query_scaling} if fp8_query_scaling is not None else {}),
-            **(
-                {"fp8_min_context": fp8_min_context}
-                if fp8_min_context is not None
-                else {}
-            ),
-            **(
-                {"kv_cache_dtype": kv_cache_dtype} if kv_cache_dtype is not None else {}
-            ),
-            num_estimators=num_estimators,
-            seed=seed,
-            estimator_batch_size=estimator_batch_size,
-            attention_backend=attention_backend,
-            layernorm_backend=layernorm_backend,
-            rotary_backend=rotary_backend,
-            forward_numerics=forward_numerics,
-            preprocessing=preprocessing,
-            postprocessing=postprocessing,
-            query_chunk_size=query_chunk_size,
-        )
-        model = cls(cfg)
-        model.network.load_state_dict(raw["state_dict"])
-        return model.eval()
+        architecture = raw["config"]
+        task = "classification" if architecture["max_classes"] else "regression"
+        for name in ("fp8_query_scaling", "fp8_min_context", "kv_cache_dtype"):
+            if options.get(name) is None:
+                options.pop(name, None)
+        options.setdefault("task", getattr(cls, "task", task))
+        config = cls.config_class(architecture=architecture, **options)
+        return cls._from_network_state(config, raw["state_dict"])
 
     def forward(self, x, y):
         """Return the query-row representations that feed the native ICL decoder."""
-        cfg = stage_config(x.device, (y.size(-1), x.size(-1)))
+        cfg = EncoderStages.for_table(x.device, (y.size(-1), x.size(-1)))
         return self.network.query_embeddings(x, y, cfg)
 
 
@@ -120,7 +81,7 @@ class TabICLTaskHeadMixin(SupportSetPredictionMixin):
         if self.training:
             return self.network(x, y)
         return self.network(
-            x, y, inference_config=stage_config(x.device, (y.size(-1), x.size(-1)))
+            x, y, inference_config=EncoderStages.for_table(x.device, (y.size(-1), x.size(-1)))
         )
 
     def prepare_context(

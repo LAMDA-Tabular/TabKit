@@ -5,9 +5,7 @@
 from __future__ import annotations
 
 import os
-import warnings
 from pathlib import Path
-from collections import OrderedDict
 from typing import Optional, List, Dict
 
 import numpy as np
@@ -176,24 +174,15 @@ class LatticeClassifier(ClassifierMixin, LatticeBaseEstimator):
         - True / False: force on / off.
         - "auto": Automatically enable FA3 based on input data size using a simple heuristic (see above).
 
-    offload_mode : str or bool, default='auto'
-        Controls where column-wise embedding outputs are stored during inference.
-        Column-wise embedding produces a large tensor of shape
-        (batch_size, n_rows, n_columns, embed_dim) which is the main memory bottleneck.
-        Available options:
-        - ``'auto'``: Automatically choose based on available memory (default).
-        - ``'gpu'`` or ``False``: Keep on GPU. Fastest but limited by VRAM.
-        - ``'cpu'`` or ``True``: Offload to CPU memory.
-        - ``'disk'``: Offload to memory-mapped files (requires ``disk_offload_dir``).
+    memory_budget_mb : float, optional
+        Temporary workspace per encoder stage. The default uses the shared operation budget.
 
-        It only affects column-wise embedding (COL_CONFIG). For finer-grained control
-        over all components, use ``inference_config``.
+    offload_mode : str, optional
+        Keep column outputs on the execution device by default. Use "cpu" or "disk"
+        for explicit offload. This is independent of the fitted context cache.
 
-    disk_offload_dir : Optional[str], default=None
-        Directory for memory-mapped files used when ``offload_mode='disk'`` or when
-        ``offload_mode='auto'`` falls back to disk offloading.
-        It only affects column-wise embedding (COL_CONFIG). For finer-grained control
-        over all components, use ``inference_config``.
+    disk_offload_dir : str, optional
+        Directory for memory-mapped column outputs when offload_mode="disk".
 
     random_state : int or None, default=42
         Random seed for reproducibility of ensemble generation, affecting feature
@@ -207,29 +196,9 @@ class LatticeClassifier(ClassifierMixin, LatticeBaseEstimator):
     verbose : bool, default=False
         Whether to print detailed information during inference.
 
-    inference_config : Optional[InferenceConfig | Dict[str, Dict[str, Any]]], default=None
-        Configuration for inference settings. This parameter provides fine-grained control
-        over the three transformers in LatticeModel (column-wise, row-wise, and in-context learning).
-
-        WARNING: This parameter should only be used by advanced users who understand the internal
-        architecture of LatticeModel and need precise control over inference.
-
-        When None (default):
-            - A new InferenceConfig object is created with default settings
-            - The ``device``, ``use_amp``, ``use_fa3``, ``offload_mode``, ``disk_offload_dir``, and ``verbose``
-              parameters from the class initialization are applied to the relevant components
-
-        When Dict with allowed top-level keys "COL_CONFIG", "ROW_CONFIG", "ICL_CONFIG":
-            - A new InferenceConfig object is created with default settings
-            - Any values explicitly specified in the dictionary will override default defaults
-            - ``device``, ``use_amp``, ``use_fa3``, ``offload_mode``, ``disk_offload_dir``, and ``verbose``
-              from the class initialization are used if they are not specified in the dictionary
-
-        When InferenceConfig:
-            - The provided InferenceConfig object is used directly without modification
-            - ``device``, ``use_amp``, ``use_fa3``, ``offload_mode``, ``disk_offload_dir``, and ``verbose``
-              from the class initialization are ignored
-            - All settings must be explicitly defined in the provided InferenceConfig object
+    inference_config : InferenceConfig or dict, optional
+        Override stage settings with a dictionary keyed by "COL_CONFIG", "ROW_CONFIG"
+        or "ICL_CONFIG". A complete InferenceConfig replaces all stage defaults.
 
     preprocessing : {"auto", "lattice", "legacy"}, default="auto"
         Lattice-style support-fitted feature processing on the model's device.
@@ -287,7 +256,7 @@ class LatticeClassifier(ClassifierMixin, LatticeBaseEstimator):
         The resolved caching mode, set during ``fit()`` based on the ``kv_cache``
         init parameter. One of ``"kv"``, ``"repr"``, or ``None`` (no caching).
 
-    model_kv_cache_ : OrderedDict[str, LatticeCache] or None
+    model_kv_cache_ : dict[str, LatticeCache] or None
         Pre-computed KV caches for training data, keyed by normalization method.
         Created during ``fit()`` when ``kv_cache`` is enabled. When set,
         ``predict_proba()`` reuses the cached key-value projections instead of
@@ -313,7 +282,8 @@ class LatticeClassifier(ClassifierMixin, LatticeBaseEstimator):
         device: Optional[str | torch.device] = None,
         use_amp: bool | str = "auto",
         use_fa3: bool | str = "auto",
-        offload_mode: str | bool = "auto",
+        offload_mode: str | None = None,
+        memory_budget_mb: float | None = None,
         disk_offload_dir: Optional[str] = None,
         random_state: int | None = 42,
         n_jobs: Optional[int] = None,
@@ -342,6 +312,7 @@ class LatticeClassifier(ClassifierMixin, LatticeBaseEstimator):
         self.use_amp = use_amp
         self.use_fa3 = use_fa3
         self.offload_mode = offload_mode
+        self.memory_budget_mb = memory_budget_mb
         self.disk_offload_dir = disk_offload_dir
         self.n_jobs = n_jobs
         self.random_state = random_state
@@ -438,77 +409,8 @@ class LatticeClassifier(ClassifierMixin, LatticeBaseEstimator):
         self.batching_info_ = []
         self._fit_ensemble(X, y, classification=True)
 
-        self.model_kv_cache_ = None
-        if self.kv_cache:
-            self.cache_mode_ = "kv" if self.kv_cache is True else self.kv_cache
-            if self.cache_mode_ not in ("kv", "repr", "layer_repr"):
-                raise ValueError(f"Invalid Lattice cache mode {self.cache_mode_!r}")
-            self._build_kv_cache()
-            self._finish_cache_fit()
-
+        self._fit_context_cache()
         return self
-
-    def _build_kv_cache(self) -> None:
-        """Pre-compute KV caches for training data across all ensemble batches."""
-
-        if self._uses_adaptive_cache():
-            from .adaptive_batching import build_cache
-
-            return build_cache(self)
-
-        # X=None is required in transform() even though it is the default value
-        # because sklearn's _SetOutputMixin wraps transform() with a signature
-        # that enforces X as a positional argument.
-        train_data = self._ensemble_data(mode="train")
-        self.model_kv_cache_ = OrderedDict()
-
-        for norm_method, (Xs, ys) in train_data:
-            cat_masks = self._ensemble_cat_masks(norm_method)
-            batch_size = self._resolve_batch_size(Xs.shape[0], Xs.shape[1])
-            n_batches = int(np.ceil(Xs.shape[0] / batch_size))
-            Xs_split = torch.tensor_split(Xs, n_batches) if isinstance(Xs, torch.Tensor) else np.array_split(Xs, n_batches)
-            ys_split = torch.tensor_split(ys, n_batches) if isinstance(ys, torch.Tensor) else np.array_split(ys, n_batches)
-
-            caches = []
-            offset = 0
-            oom = False
-            for X_batch, y_batch in zip(Xs_split, ys_split):
-                end = offset + X_batch.shape[0]
-                cat_kwargs = self._cat_kwargs(cat_masks, offset, end)
-                offset = end
-                X_batch = torch.as_tensor(X_batch, dtype=torch.float32, device=self.device_)
-                y_batch = torch.as_tensor(y_batch, dtype=torch.float32, device=self.device_)
-                try:
-                    with torch.no_grad(), self._amp_context():
-                        self.model_.forward_with_cache(
-                            X_train=X_batch,
-                            y_train=y_batch,
-                            use_cache=False,
-                            store_cache=True,
-                            cache_mode=self.cache_mode_,
-                            inference_config=self.inference_config_,
-                            **cat_kwargs,
-                        )
-                except torch.cuda.OutOfMemoryError:
-                    oom = True
-                    break
-                caches.append(self.model_._cache)
-                self.model_.clear_cache()
-
-            if oom:
-                # If the full context does not fit, recompute it during prediction.
-                self.model_.clear_cache()
-                torch.cuda.empty_cache()
-                warnings.warn(
-                    "KV cache build ran out of GPU memory; falling back to uncached inference.",
-                    RuntimeWarning,
-                    stacklevel=2,
-                )
-                self.model_kv_cache_ = None
-                return
-
-            # Merge all batch caches into a single cache
-            self.model_kv_cache_[norm_method] = LatticeCache.concat(caches)
 
     def _batch_forward(
         self, Xs: np.ndarray, ys: np.ndarray, feature_shuffles: Optional[np.ndarray] = None,

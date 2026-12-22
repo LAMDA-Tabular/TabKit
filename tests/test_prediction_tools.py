@@ -57,15 +57,13 @@ def test_regression_ranking_handles_zero_and_changes_of_units():
     assert (tk.label_quality(y, y).quality == 1).all()
 
 
-@pytest.mark.parametrize("method", ["none", "residual"])
-def test_invalid_quality_method(method):
+def test_invalid_quality_method():
     with pytest.raises(ValueError, match="margin"):
-        tk.label_quality([1], [[0.3, 0.7]], classes=[0, 1], method=method)
+        tk.label_quality([1], [[0.3, 0.7]], classes=[0, 1], method="residual")
     with pytest.raises(ValueError, match="residual"):
         tk.label_quality([1], [1], method="margin")
 
 
-@pytest.mark.parametrize("tool", [tk.label_quality, tk.uncertainty_report])
 @pytest.mark.parametrize(
     "bad,classes",
     [
@@ -83,9 +81,9 @@ def test_invalid_quality_method(method):
         ([1], [0, 1]),
     ],
 )
-def test_invalid_outputs(tool, bad, classes):
+def test_invalid_outputs(bad, classes):
     with pytest.raises(ValueError):
-        tool([0], bad, classes=classes)
+        tk.label_quality([0], bad, classes=classes)
 
 
 @pytest.mark.parametrize("classes", [[0, 1], [0, 2], [0, 1, 2]])

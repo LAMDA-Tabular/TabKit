@@ -7,10 +7,10 @@ from typing import Literal
 from ....nn.embeddings import SkippableLinear
 from ....nn.layernorm import LayerNorm
 from ....nn.set_transformer import CachedSetTransformer
+from ....stage_batching import EncoderStages
 from ..columns import ColumnStage
 from .blocks import MultiheadAttentionBlock
 from .inference import InferenceManager
-from .inference_config import InferenceConfig
 
 
 class ColEmbedding(ColumnStage):
@@ -20,7 +20,7 @@ class ColEmbedding(ColumnStage):
     attention_block = MultiheadAttentionBlock
     norm_cls = LayerNorm
     manager_cls = InferenceManager
-    config_cls = InferenceConfig
+    config_cls = EncoderStages
 
     def __init__(
         self,

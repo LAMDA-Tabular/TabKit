@@ -12,7 +12,7 @@ from ...postprocessing import QuantileDistribution
 from ...preprocessing.columns import column_series, encoded_feature_matrix
 from ...task import RegressionPrediction, TabSchema, quantile_levels, regression_targets
 from .._numerical_support import CachedNumericalSupport
-from .configs import config_path
+from .configs import inference_members
 from .layers.quantile_dist import quantile_dist_mean_numpy, quantile_dist_mean_simple
 
 
@@ -75,22 +75,14 @@ class NoriSupport(ManagedCache):
 
     def _predictor(self):
         if self.predictor is None:
-            from .execution.predictor import NoriPredictor, read_inference_config
+            from .execution.predictor import NoriPredictor
 
             config = self.head.config
             device = next(self.head.parameters()).device
-            members = config.inference_members
-            if members is None and config.num_estimators != 8:
-                stored = config.stored_inference
-                members = stored["members"] if stored else read_inference_config(config_path())
-            if members is not None:
-                if config.num_estimators > len(members):
-                    raise ValueError("Nori requests more members than the inference recipe defines")
-                members = members[:config.num_estimators]
             self.predictor = NoriPredictor(
                 device=device,
                 model=self.head.network,
-                inference_config=members,
+                inference_config=inference_members(config),
                 augmentations=config.augmentations,
                 yj_skew_threshold=config.yj_skew_threshold,
                 quantile_collapse=config.quantile_collapse,

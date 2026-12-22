@@ -59,11 +59,7 @@
     "TabAbax": {
       "num_estimators": 8,
       "validation_context": "support",
-      "context_options": {
-        "recipe": "official"
-      },
-      "member_batch_size": null,
-      "query_batch_size": null
+      "cache_traversal": "member_first"
     },
     "TabH2O": {
       "cache_mode": "auto",

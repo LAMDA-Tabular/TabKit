@@ -1,16 +1,13 @@
 """Dual-stream column encoding, attention-residual row pooling and sparse MoE ICL."""
 
-import numpy as np
 import torch
 
-from ...tab_tensor import TabTensor
-from ...preprocessing.sklearn import TransformToNumerical
 from .._tabicl_shared.modeling import TabICLFamilyBackbone, TabICLTaskHeadMixin
 from .._tabicl_shared.network import TabICLNetwork
-from .._tabicl_shared.processing import TabICLContext
 from .attention_residual import TabLDMICLDecoder, TabLDMRowEncoder
 from .columns import DualStreamColumns
 from .configuration_tabldm import TabLDMConfig
+from .processing_tabldm import TabLDMContext
 
 
 class TabLDMNetwork(TabICLNetwork):
@@ -64,33 +61,8 @@ class TabLDMBackbone(TabICLFamilyBackbone):
             "task",
             "classification" if architecture["max_classes"] else "regression",
         )
-        model = cls(cls.config_class(task=task, architecture=architecture, **options))
-        model.network.load_state_dict(raw["state_dict"])
-        return model.eval()
-
-
-class TabLDMContext(TabICLContext):
-    @property
-    def keep_support_for_query_mask(self):
-        return self.task == "classification" and self.owner.config.preprocessing is None
-
-    def make_encoder(self):
-        if self.owner.config.preprocessing is None:
-            return TransformToNumerical(numeric_first=True, keep_empty_features=False)
-        return super().make_encoder()
-
-    def query_feature_mask(self, frame):
-        # Plain upstream classification removes columns missing across this entire query table.
-        if self.keep_support_for_query_mask:
-            if isinstance(frame, TabTensor):
-                missing = frame.all_missing_columns()
-            elif isinstance(frame, np.ndarray):
-                missing = np.isnan(frame).all(axis=0)
-            else:
-                missing = frame.isna().all(axis=0).to_numpy()
-            if missing.any():
-                return missing
-        return None
+        config = cls.config_class(task=task, architecture=architecture, **options)
+        return cls._from_network_state(config, raw["state_dict"])
 
 
 class TabLDMForTabClassification(TabICLTaskHeadMixin, TabLDMBackbone):

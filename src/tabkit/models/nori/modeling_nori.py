@@ -23,7 +23,6 @@ class NoriBackbone(TabModel):
         from .utils.loading import build_model
 
         self.network = build_model(dict(config.architecture, device=None, mask_prediction=False))
-        self.network.stored_inference_config = config.stored_inference
         for module in self.network.modules():
             if isinstance(module, RMSNorm):
                 module.use_native = True
@@ -60,12 +59,8 @@ class NoriBackbone(TabModel):
             size=size, architecture=architecture,
             stored_inference=get_stored_inference_config(payload, path), **options,
         )
-        model = cls(config)
-        model.network.load_state_dict(
-            {name.removeprefix("_orig_mod."): value for name, value in weights.items()},
-            strict=True,
-        )
-        return model.eval()
+        state = {name.removeprefix("_orig_mod."): value for name, value in weights.items()}
+        return cls._from_network_state(config, state)
 
 
 class NoriForTabRegression(SupportSetPredictionMixin, NoriBackbone):

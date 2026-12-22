@@ -8,6 +8,7 @@ import numpy as np
 import torch
 from sklearn.feature_selection import f_regression
 
+from ....batching import forward_in_chunks
 from ....callbacks import observe_members
 from ....postprocessing import mean_members
 from ..configuration_exaone_tabular import FEATURE_SELECTION
@@ -72,11 +73,11 @@ class _FittedRecipe:
                 ))
             layers = next(staged)
             part = slice(i, i + 1)
-            chunks = [
-                runner.decode_group(support[part], labels[part], rows, layers)
-                for rows in query[part].split(self.manifest.runtime.query_batch_limit, dim=1)
-            ]
-            outputs.append(torch.cat(chunks, dim=1))
+            outputs.append(forward_in_chunks(
+                lambda rows: runner.decode_group(support[part], labels[part], query[part, rows], layers),
+                rows=query.shape[1], batch_size=self.manifest.runtime.query_batch_limit,
+                device=self.device, dim=1,
+            ))
             start = i + 1
         if start < len(support):
             outputs.append(executor.forward(

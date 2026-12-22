@@ -288,7 +288,13 @@ class Tokenizer:
             column_values = pd.concat([X_context[c], X_query[c]])
 
             if str_dtype == 'object':
-                data['text_embeddings'][:, column_index] = self.texts_to_tensor(column_values.astype(str))
+                # On a cold text cache, unseen query strings must not change the
+                # FP16 encoder batch used to embed the support vocabulary.
+                texts = column_values.astype(str)
+                split = len(X_context)
+                embeddings = data['text_embeddings'][:, column_index]
+                embeddings[:split] = self.texts_to_tensor(texts.iloc[:split])
+                embeddings[split:] = self.texts_to_tensor(texts.iloc[split:])
             elif str_dtype.split('[')[0] in ['datetime64', 'date32', 'timestamp']:
                 data['date_year_month_day_weekday'][:, column_index, 0] = \
                     self.value_or_nan(column_values.dt.year.clip(2000, 2050) - 2000).int()

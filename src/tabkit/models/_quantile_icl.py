@@ -12,6 +12,7 @@ from ..inference.threads import prediction_threads
 from ..tab_tensor import TabTensor, is_cuda_table
 from ..modeling_outputs import fitted_tensor_output
 from ..prepared_query import PreparedQuery
+from ..stage_batching import EncoderStages
 from ..preprocessing.ensemble import member_feature_counts
 from ..preprocessing.sklearn import TransformToNumerical, encode_ordinal_table, fit_ordinal_table
 from ..callbacks import observe_members, observing_members, requesting_logits, retain_logits
@@ -34,51 +35,10 @@ from ..task import (
 from ..preprocessing.grouped_views import EnsembleGenerator
 
 
-def stage_config(
-    config_class,
-    device,
-    shape,
-    *,
-    use_amp="auto",
-    use_fa3="auto",
-    offload_mode="auto",
-    disk_offload_dir=None,
-    use_temp_offload=False,
-    memory_budget_mb=None,
-    verbose=False,
-    inference_config=None,
-):
-    if inference_config is not None and not isinstance(inference_config, dict):
-        return inference_config
-    rows, columns = shape
-    small = rows < 1024 and columns < 60
-    if use_amp == "auto":
-        use_amp = device.type != "cpu" and not small
-    if use_fa3 == "auto":
-        use_fa3 = (
-            device.type == "cuda" and not small and (not use_amp or rows >= 10_240)
-        )
-    defaults = dict(device=device, use_amp=use_amp, use_fa3=use_fa3, verbose=verbose)
-    if memory_budget_mb is not None:
-        defaults["memory_budget_mb"] = memory_budget_mb
-    stages = {
-        name: dict(defaults) for name in ("COL_CONFIG", "ROW_CONFIG", "ICL_CONFIG")
-    }
-    if use_temp_offload and disk_offload_dir is None:
-        from tempfile import gettempdir
-
-        disk_offload_dir = gettempdir()  # The stage creates a unique file per spill.
-    stages["COL_CONFIG"].update(offload=offload_mode, disk_offload_dir=disk_offload_dir)
-    for name, options in (inference_config or {}).items():
-        stages[name].update(options)
-    config = config_class()
-    config.update_from_dict(stages)
-    return config
-
-
 class QuantileICLContext(MemberBatchContext):
     """Grouped table views and quantile heads with family-specific KV and cell types."""
 
+    stage_config = EncoderStages.for_table
     keep_support_for_query_mask = False
     default_postprocessing = None
 

@@ -22,6 +22,52 @@ def _budget_device(device):
     return device
 
 
+@dataclass(frozen=True)
+class CudaMemoryBudget:
+    """One snapshot for planners that price persistent and temporary allocations separately."""
+
+    limit: int
+    allocated: int
+    reserved: int
+    free: int
+
+    @property
+    def available(self):
+        return max(0, self.limit - self.allocated)
+
+
+def cuda_memory_budget(device, *, ceiling=None):
+    """Count free and reusable allocator blocks within both allocation limits."""
+    device = _budget_device(device)
+    free, total = torch.cuda.mem_get_info(device)
+    allocated = torch.cuda.memory_allocated(device)
+    reserved = torch.cuda.memory_reserved(device)
+    allowed = int(total * torch.cuda.get_per_process_memory_fraction(device))
+    if ceiling is not None:
+        allowed = min(allowed, ceiling)
+    limit = min(allowed, free + max(allocated, reserved))
+    return CudaMemoryBudget(limit, allocated, reserved, free)
+
+
+def cuda_available_bytes(device, *, ceiling=None):
+    """Reclaimable bytes remaining after the process's live allocations."""
+    return cuda_memory_budget(device, ceiling=ceiling).available
+
+
+def transformer_workspace_per_token(width, element_bytes):
+    """Approximate a row or column block's live activations, including FP32 temporaries."""
+    return (15 if element_bytes <= 2 else 8) * width * element_bytes
+
+
+def batch_capacity(items, bytes_per_item, budget, *, balanced=False):
+    """Fit independent items in a byte or cell budget. A single item is indivisible."""
+    capacity = max(1, min(items, budget // max(1, bytes_per_item)))
+    if balanced and capacity < items:
+        groups = -(-items // capacity)
+        return -(-items // groups)
+    return capacity
+
+
 def chunk_memory_limit(device):
     """CUDA workspace ceiling for a single operation or score window."""
     device = _budget_device(device)
@@ -54,7 +100,7 @@ def request_batch_rows():
     return _request_batch_rows.get()
 
 
-def run_with_oom_backoff(run, size, *, device, retry_if=None, on_retry=None):
+def run_with_oom_backoff(run, size, *, device, retry_if=None, on_retry=None, max_attempts=None):
     """Retry the same work at half width, returning its result and successful width.
 
     The caller owns the row offset. Only explicit allocation failures are recoverable.
@@ -62,7 +108,11 @@ def run_with_oom_backoff(run, size, *, device, retry_if=None, on_retry=None):
     """
     if size < 1:
         raise ValueError("Batch size must be positive")
+    if max_attempts is not None and max_attempts < 1:
+        raise ValueError("max_attempts must be positive")
+    attempts = 0
     while True:
+        attempts += 1
         try:
             return run(size), size
         except (RuntimeError, MemoryError) as error:
@@ -70,13 +120,15 @@ def run_with_oom_backoff(run, size, *, device, retry_if=None, on_retry=None):
                 retry = device.type == "cuda" and isinstance(error, torch.cuda.OutOfMemoryError)
             else:
                 retry = retry_if(error)
-            if not retry or size <= 1:
+            if not retry or size <= 1 or (max_attempts is not None and attempts >= max_attempts):
                 raise
         # Leave the exception scope first so the traceback releases its tensors.
         gc.collect()
         if device.type == "cuda":
             with torch.cuda.device(device):
                 torch.cuda.empty_cache()
+        elif device.type == "mps":
+            torch.mps.empty_cache()
         size //= 2
         if on_retry is not None:
             on_retry(size)
@@ -96,6 +148,18 @@ def predict_chunks(predict_chunk, *, rows, batch_size, device, retry_if=None, on
         yield result
         del result
         start += batch_size
+
+
+def forward_in_chunks(forward, *, rows, batch_size, device, dim=0, retry_if=None):
+    """Concatenate matching tensor outputs without copying an unsplit result."""
+    if rows == 0:
+        return forward(slice(0, 0))
+    parts = list(predict_chunks(
+        forward, rows=rows, batch_size=batch_size, device=device, retry_if=retry_if,
+    ))
+    if len(parts) == 1:
+        return parts[0]
+    return tree_map(lambda *values: torch.cat(values, dim=dim), *parts)
 
 
 @dataclass
@@ -475,9 +539,5 @@ def workspace_budget(device, cap):
         if cap is None:
             raise ValueError("Set memory_budget_bytes for automatic batching on CPU")
         return cap
-    free, total = torch.cuda.mem_get_info(device)
-    allocated = torch.cuda.memory_allocated(device)
-    reusable = torch.cuda.memory_reserved(device) - allocated
-    allowed = total * torch.cuda.get_per_process_memory_fraction(device) - allocated
-    available = int(min(free + reusable, allowed)) // 2
+    available = cuda_available_bytes(device) // 2
     return available if cap is None else min(cap, available)

@@ -1,7 +1,6 @@
 """Published single-device no-retrieval recipe for LimiX-2. See NOTICE."""
 
 import random
-import warnings
 
 import numpy as np
 import pandas as pd
@@ -9,6 +8,7 @@ import torch
 from scipy.sparse.linalg import ArpackError
 from sklearn.decomposition import TruncatedSVD
 
+from ...batching import forward_in_chunks
 from ...context import CacheBlock, PreparedContext
 from ...inference.threads import bounded_jobs
 from ...member_cache import MemberBatchCache, iter_member_batches
@@ -134,31 +134,24 @@ class _Pipeline(NumericInputs):
         query = len(x) - n
         batch = min(query, self.max_query or query)
         y = torch.as_tensor(labels, dtype=torch.float32, device=self.device)[None]
-        pieces = []
-        start = 0
-        while start < query:
-            stop = min(start + batch, query)
-            try:
-                rows = np.concatenate((x[:n], x[n + start : n + stop]))
-                with torch.autocast(
-                    self.device.type, enabled=self.device.type == "cuda"
-                ):
-                    value = self.head(
-                        torch.as_tensor(rows, dtype=torch.float32, device=self.device)[
-                            None
-                        ],
-                        y, kv=kv, store=store,
-                    )[0].cpu()
-            except RuntimeError as error:
-                if not _cuda_resource_error(error, self.device) or stop - start <= 1:
-                    raise
-            else:
-                pieces.append(value)
-                start = stop
-                continue
-            batch = max(1, (stop - start + 1) // 2)
-            torch.cuda.empty_cache()
-        return torch.cat(pieces)
+
+        def forward(part):
+            rows = np.concatenate((x[:n], x[n + part.start : n + part.stop]))
+            # Publish support projections only after the forward has completed.
+            pending = [] if store is not None else None
+            with torch.autocast(self.device.type, enabled=self.device.type == "cuda"):
+                value = self.head(
+                    torch.as_tensor(rows, dtype=torch.float32, device=self.device)[None],
+                    y, kv=kv, store=pending,
+                )[0].cpu()
+            if store is not None:
+                store.extend(pending)
+            return value
+
+        return forward_in_chunks(
+            forward, rows=query, batch_size=batch, device=self.device,
+            retry_if=lambda error: _cuda_resource_error(error, self.device),
+        )
 
     def predict(self, support, labels, query, *, build=None, cache=None):
         if build is not None:
@@ -183,52 +176,27 @@ class _Pipeline(NumericInputs):
         groups = iter_member_batches(inputs, cache=cache, device=self.device)
         for index, ((values, categorical), kv) in enumerate(groups):
             target = permutations[index][labels] if cls else labels
-            omit_poly = False
-            while True:
-                x, cats = values.copy(), categorical.copy()
-                for pos, step in enumerate(self._steps(index)):
-                    if omit_poly and isinstance(step, PolynomialInteractionGenerator):
-                        step.set_runtime_interactions_enabled(False)
-                    x, cats = step.fit_transform(
-                        x, cats, self.seeds[index * 10 + pos], y=target
-                    )
-                try:
-                    layers = [] if build is not None else None
-                    logits = self._forward(x, target, store=layers, kv=kv)
-                    if build is not None:
-                        build.append(layers)
-                        self.member_features.append(x.shape[1])
-                except RuntimeError as error:
-                    if build is not None or cache is not None or not cls or not _cuda_resource_error(error, self.device):
-                        raise
-                    if (
-                        not omit_poly
-                        and "PolynomialInteractionGenerator" in self.members[index]
-                    ):
-                        omit_poly = True
-                    else:
-                        warnings.warn(
-                            f"Skipping LimiX member {index} after CUDA resource exhaustion",
-                            RuntimeWarning,
-                            stacklevel=2,
-                        )
-                        break
-                else:
-                    if cls:
-                        logits = logits[:, permutations[index]].float()
-                        outputs.append((logits / 0.9).softmax(-1) if self.head.config.postprocessing is None else logits)
-                    else:
-                        # The released decoder differences adjacent cumulative masses on the shared grid.
-                        probs = logits.softmax(-1)
-                        cdf = (probs.cumsum(-1) - probs).float() + probs.float()
-                        cdf[:, -1] = 1
-                        outputs.append(
-                            torch.nn.functional.pad(cdf, (1, 0)).diff().clamp_min(0)
-                        )
-                    break
-                torch.cuda.empty_cache()
-        if not outputs:
-            raise RuntimeError("All LimiX ensemble members exhausted CUDA memory")
+            x, cats = values.copy(), categorical.copy()
+            for pos, step in enumerate(self._steps(index)):
+                x, cats = step.fit_transform(
+                    x, cats, self.seeds[index * 10 + pos], y=target
+                )
+            layers = [] if build is not None else None
+            logits = self._forward(x, target, store=layers, kv=kv)
+            if build is not None:
+                build.append(layers)
+                self.member_features.append(x.shape[1])
+            if cls:
+                logits = logits[:, permutations[index]].float()
+                outputs.append((logits / 0.9).softmax(-1) if self.head.config.postprocessing is None else logits)
+            else:
+                # The released decoder differences adjacent cumulative masses on the shared grid.
+                probs = logits.softmax(-1)
+                cdf = (probs.cumsum(-1) - probs).float() + probs.float()
+                cdf[:, -1] = 1
+                outputs.append(
+                    torch.nn.functional.pad(cdf, (1, 0)).diff().clamp_min(0)
+                )
         policy = self.head.config.postprocessing
         if cls and policy is not None:
             probs = classification_probabilities(torch.stack(outputs), policy)
@@ -305,7 +273,7 @@ class _OfficialSupport(HostTabSupport):
         except RuntimeError as error:
             if not _cuda_resource_error(error, self.pipeline.device):
                 raise
-            # The released uncached predictor can reduce its query size and polynomial features.
+            # Retry without persistent projections, keeping the same members and features.
             return "support"
         self.cache = cache
         self.member_features = tuple(self.pipeline.member_features)

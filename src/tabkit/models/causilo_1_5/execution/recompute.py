@@ -8,6 +8,7 @@ from collections.abc import Callable
 import torch
 from torch import Tensor
 
+from ....batching import batch_capacity, run_with_oom_backoff
 from ....nn.kv_cache import projection_input
 from ..._causilo.cache import LayerInput, prediction_scale
 from ..nn.cache import BlockCache, KVPair
@@ -19,6 +20,7 @@ from .column import column_features, fit_column_context
 from .memory import (
     CUDA_MAX_BATCH_ITEMS,
     EXECUTION_MEMORY_FRACTION,
+    MAX_EXECUTION_ATTEMPTS,
     Stage,
     available_bytes,
     estimate_table_workspace_bytes,
@@ -72,7 +74,7 @@ class RecomputeRunner:
         room = self.budget() - pending
         if room <= 0:
             raise torch.cuda.OutOfMemoryError("Retained inference state exceeds the recomputation budget")
-        limit = max(1, min(total, CUDA_MAX_BATCH_ITEMS, room // max(1, per_item)))
+        limit = batch_capacity(min(total, CUDA_MAX_BATCH_ITEMS), per_item, room)
         return self._align(limit) if limit < total else limit
 
     def _align(self, limit: int) -> int:
@@ -89,40 +91,35 @@ class RecomputeRunner:
         destinations = None
         start = failures = 0
 
-        def attempt(section):
-            result = operation(section)
+        def attempt(width):
+            nonlocal destinations
+            size = self._align(width) if width < limit else width
+            result = operation(slice(start, start + size))
             outputs = result if isinstance(result, tuple) else (result,)
-            buffers = destinations
-            if buffers is None:
+            if destinations is None:
                 buffers = []
                 for value in outputs:
                     shape = list(value.shape)
                     shape[axis] = total
                     buffers.append(value.new_empty(shape))
-                buffers = tuple(buffers)
-            return outputs, buffers
+                destinations = tuple(buffers)
+            for output, destination in zip(outputs, destinations, strict=True):
+                destination.narrow(axis, start, size).copy_(output)
+            return size
+
+        def retry(width):
+            nonlocal failures
+            self._tile_retried = True
+            failures += 1
+            logger.info("Retrying inference tile with %d items", self._align(width))
 
         while start < total:
-            section = slice(start, min(total, start + limit))
-            try:
-                outputs, buffers = attempt(section)
-            except torch.cuda.OutOfMemoryError:
-                self._tile_retried = True
-                failures += 1
-            else:
-                destinations = buffers
-                for output, destination in zip(outputs, destinations, strict=True):
-                    destination.narrow(axis, start, section.stop - start).copy_(output)
-                outputs = buffers = output = destination = None
-                start = section.stop
-                continue
-            if section.stop - start == 1 or failures >= 7:
-                raise torch.cuda.OutOfMemoryError("Minimum recomputation tile or retry limit reached")
-            if self.device.type == "cuda":
-                with torch.cuda.device(self.device):
-                    torch.cuda.empty_cache()
-            limit = self._align((section.stop - start) // 2)
-            logger.info("Retrying inference tile with %d items", limit)
+            limit = min(limit, total - start)
+            limit, _ = run_with_oom_backoff(
+                attempt, limit, device=self.device, max_attempts=MAX_EXECUTION_ATTEMPTS - failures,
+                on_retry=retry, retry_if=lambda error: isinstance(error, torch.cuda.OutOfMemoryError),
+            )
+            start += limit
         return destinations[0] if len(destinations) == 1 else destinations
 
     def _embed(self, table: Tensor, ranks: Tensor, targets: Tensor | None = None) -> Tensor:

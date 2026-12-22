@@ -65,14 +65,14 @@ class SAPRPTOSSBackbone(TabModel):
     def from_native_checkpoint_on_device(cls, path, *, device, **options):
         if cls is not SAPRPTOSSBackbone:
             options.setdefault("task", cls.task)
-        model = cls(cls.config_class(**options))
+        from .inference import network_state
+
+        model = cls._from_network_state(cls.config_class(**options), network_state(path))
         device = torch.device(device)
         dtype = torch.float32
         if device.type == "cuda":
             dtype = torch.bfloat16 if torch.cuda.get_device_capability(device)[0] >= 8 else torch.float16
-        model = model.to(device=device, dtype=dtype)
-        model.network.load_weights(path, torch.device("cpu"))
-        return model.eval()
+        return model.to(device=device, dtype=dtype)
 
 
 class _SAPRPTTaskHead(SupportSetPredictionMixin, SAPRPTOSSBackbone):

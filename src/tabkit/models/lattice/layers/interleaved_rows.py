@@ -12,43 +12,31 @@ import torch
 from torch import nn, Tensor
 from torch.utils.checkpoint import checkpoint
 
-from .inference_config import _default_max_batch_cells
+from ....batching import batch_capacity, transformer_workspace_per_token
 from ....fit_offload import fit_chunk_bytes, offloading_fit
 from ....nn.kv_cache import KVCacheEntry
+from .inference_config import _default_max_batch_cells
 from .kv_cache import KVCache
 
 
-def _cell_budget(mgr_config=None) -> int:
-    """Cell budget for one chunk of a column or row block.
-
-    An explicit ``max_batch_cells`` on the row-stage config wins; otherwise the
-    ``LATTICE_INFER_CHUNK_CELLS`` environment variable (or its default) applies.
-    """
-    if isinstance(mgr_config, dict):
-        budget = mgr_config.get("max_batch_cells")
-    elif mgr_config is not None:
-        budget = getattr(mgr_config, "max_batch_cells", None)
-    else:
-        budget = None
-    return int(budget) if budget is not None else _default_max_batch_cells()
+def _cell_budget(embeddings, config):
+    """Respect both the interleaved grid cap and the encoder workspace target."""
+    if config is None:
+        return _default_max_batch_cells()
+    limit = config["max_batch_cells"] if "max_batch_cells" in config else _default_max_batch_cells()
+    budget = config.get("memory_budget_mb")
+    if not budget:
+        return limit
+    per_cell = transformer_workspace_per_token(embeddings.size(-1), embeddings.element_size())
+    cells = max(1, int(budget * (1 << 20)) // per_cell)
+    return min(cells, limit) if limit else cells
 
 
 def _chunk_len(total: int, seq_len: int, budget: int, batch: int = 1) -> int:
-    """Number of ``total`` items that keep the chunk under ``budget`` cells.
-
-    A chunk holds ``batch * items * seq_len`` cells, so the budget has to be
-    shared across the leading batch dimension as well (an ensemble of ``E``
-    tables otherwise overshoots it by ``E``). Chunks are kept equally sized, so
-    a table that barely exceeds the budget does not degenerate into one full
-    chunk plus a nearly empty tail.
-    """
+    """Balance tiles while counting every member against the same cell limit."""
     if budget <= 0 or seq_len <= 0 or total <= 0:
         return total
-    step = max(1, budget // (seq_len * max(1, batch)))
-    if step >= total:
-        return total
-    n_chunks = -(-total // step)
-    return -(-total // n_chunks)
+    return batch_capacity(total, seq_len * max(1, batch), budget, balanced=True)
 
 
 class InterleavedRowInteraction(nn.Module):
@@ -129,7 +117,8 @@ class InterleavedRowInteraction(nn.Module):
         if col_cache is None:
             for g0 in range(0, G, step):
                 chunk = features[:, :, g0 : g0 + step]
-                out = self.col_blocks[index](chunk.transpose(1, 2), train_size)
+                src = chunk.to(self.cls_tokens.device).transpose(1, 2)
+                out = self.col_blocks[index](src, train_size)
                 chunk.copy_(out.transpose(1, 2))
             return features
 
@@ -146,7 +135,7 @@ class InterleavedRowInteraction(nn.Module):
                 )
                 chunk = features[:, :, g0:g1]
                 out = self.col_blocks[index].forward_with_cache(
-                    chunk.transpose(1, 2), shim, index, train_size, True, False
+                    chunk.to(self.cls_tokens.device).transpose(1, 2), shim, index, train_size, True, False
                 )
                 chunk.copy_(out.transpose(1, 2))
             return features
@@ -250,14 +239,12 @@ class InterleavedRowInteraction(nn.Module):
         keys/values to the leading rows, preserving the baseline's
         information-leak guard inside the interleaved schedule.
         """
-        # mgr_config is accepted for signature compatibility with RowInteraction;
-        # this module uses a single execution path for training and evaluation.
         B, T, HC, E = embeddings.shape
 
         # Drop the reserved (-100) class-token slots: like the baseline, the
         # class tokens come from the learnable parameter, not the column pass.
         features = embeddings[:, :, self.num_cls :, :]  # (B, T, G, E)
-        cls = self.cls_tokens.to(features).expand(B, T, self.num_cls, self.embed_dim)
+        cls = self.cls_tokens.to(dtype=features.dtype).expand(B, T, self.num_cls, self.embed_dim)
 
         # Same padding-mask construction as RowInteraction (inactive when
         # d is None, e.g. the default --ignore_d True training configuration).
@@ -268,12 +255,12 @@ class InterleavedRowInteraction(nn.Module):
             key_mask = indices.expand(B, T, HC) >= d.view(B, 1, 1)  # (B, T, HC)
 
         last = self.num_blocks - 1
-        budget = _cell_budget(mgr_config)
-        if budget > 0 and not self.training and not torch.is_grad_enabled():
+        budget = _cell_budget(embeddings, mgr_config)
+        if not self.training and (features.device != cls.device or (budget > 0 and not torch.is_grad_enabled())):
             # Chunked evaluation writes back into the same feature buffer, so the
             # footprint stays flat as the table grows in rows or columns instead
             # of scaling with ``T x G``.
-            cls = cls.contiguous()
+            cls = cls.clone(memory_format=torch.contiguous_format)
             for i in range(self.num_blocks):
                 features = self._column_pass_chunked(features, train_size, i, budget)
                 cls, features = self._row_round(
@@ -342,7 +329,9 @@ class InterleavedRowInteraction(nn.Module):
                     row(chunk, rope=self._attention_rope, out=chunk)
         return self.out_ln(readout).flatten(-2)
 
-    def forward_with_cache(self, embeddings, col_cache, *, train_size=None, use_cache=False, store_cache=True):
+    def forward_with_cache(
+        self, embeddings, col_cache, *, train_size=None, use_cache=False, store_cache=True, mgr_config=None,
+    ):
         """Reuse each interleaved column block's support-side inducing states."""
         if use_cache == store_cache or (store_cache and train_size is None):
             raise ValueError("Select one cache operation and provide train_size when storing")
@@ -350,11 +339,11 @@ class InterleavedRowInteraction(nn.Module):
         features = embeddings[:, :, self.num_cls :, :]
         cls = self.cls_tokens.to(dtype=features.dtype).expand(B, T, self.num_cls, self.embed_dim)
         last = self.num_blocks - 1
-        budget = _cell_budget()
+        budget = _cell_budget(embeddings, mgr_config)
         if store_cache and offloading_fit():
             limit = max(1, fit_chunk_bytes(cls.device) // (self.embed_dim * features.element_size()))
             budget = min(budget, limit) if budget > 0 else limit
-        chunked = budget > 0 and not torch.is_grad_enabled()
+        chunked = features.device != cls.device or (budget > 0 and not torch.is_grad_enabled())
         if (use_cache and chunked and not self.training and embeddings.is_cuda
                 and embeddings.dtype == torch.float32 and embeddings.numel()
                 and embeddings.shape[2] > self.num_cls and getattr(self, "_shared_query_tokens", False)
@@ -365,7 +354,8 @@ class InterleavedRowInteraction(nn.Module):
                 # The chunked path below can run without a full row-major buffer.
                 pass
         if chunked:
-            cls = cls.contiguous()
+            # A single row can already be contiguous while aliasing the learned tokens.
+            cls = cls.clone(memory_format=torch.contiguous_format)
         for i, (col, row) in enumerate(zip(self.col_blocks, self.row_blocks)):
             if chunked:
                 features = self._column_pass_chunked(

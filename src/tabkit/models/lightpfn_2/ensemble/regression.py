@@ -32,10 +32,9 @@ from ....postprocessing import mean_members
 from ..layers._triton_ops import _is_oom
 from ....tab_tensor import TabTensor
 from ..._lightpfn_shared.preprocessing import column_index
-from ....batching import query_window_budget, query_windows, request_batch_rows
+from ....batching import cuda_available_bytes, query_window_budget, query_windows, request_batch_rows
 from ..._lightpfn_shared.batching import bounded_query_rows
 from ..._lightpfn_shared.layers import fuse_enabled
-from ..layers.blocks import cuda_spare_bytes
 from ..member_groups import CachedMembers, prediction_members
 from ..layers.network import LightPFN, PermutedTable
 from ..._lightpfn_shared.regression import TAUS
@@ -625,7 +624,7 @@ class V15Regressor:
             srt = srt.clone()
         else:
             need = srt.numel() * srt.element_size() + self._icl_bytes(net, X_gpu.shape[0])
-            if cuda_spare_bytes(tdev) < 1.15 * need:
+            if cuda_available_bytes(tdev) < 1.15 * need:
                 self._offload_contexts(0)
             else:
                 srt = srt.clone()
@@ -669,7 +668,7 @@ class V15Regressor:
         tdev = self._tensor_device()
         net = self._inference_net()
         if self._big_table(net, X, group):
-            spare = cuda_spare_bytes(tdev)
+            spare = cuda_available_bytes(tdev)
             x_bytes = X.nbytes
             r_bytes = X.size * 2
             icl_bytes = self._icl_bytes(net, len(X))
@@ -776,7 +775,7 @@ class V15Regressor:
                 n_sub, m_sub = x_sel.shape
                 if (n_sub * m_sub >= BIG_TABLE_CELLS and not self.cat_.any() and isinstance(net, LightPFN)
                         and fuse_enabled("bigtable") and fuse_enabled("sharestats")):
-                    spare = cuda_spare_bytes(tdev)
+                    spare = cuda_available_bytes(tdev)
                     use_r = fuse_enabled("rtrain")
                     x_b, r_b, icl_b = x_sel.numel() * 4, x_sel.numel() * 2, self._icl_bytes(net, n_sub)
                     offload_srt = (fuse_enabled("offloadsorted")
@@ -868,7 +867,7 @@ class V15Regressor:
                         need_vram = (1.15 * self._icl_bytes(net, n) if big
                                      else 1.25 * (len(self._feats[idx]) * n * m * getattr(net.cfg, "col_dim", 128) * 4
                                                   + self._icl_bytes(net, n)))
-                        if cuda_spare_bytes(tdev) < need_vram:
+                        if cuda_available_bytes(tdev) < need_vram:
                             self._offload_contexts(0, shared_ids)
                     if big and gviews.any() and X_iqr_gpu is None:
                         X_iqr_gpu, iqr_stats = self._iqr_table(net, X_gpu, raw_stats)
@@ -1147,7 +1146,7 @@ class V15Regressor:
         srt = ctx.stats.get("sorted")
         tdev = self._tensor_device()
         if (isinstance(srt, torch.Tensor) and srt.device.type == "cpu"
-                and srt.numel() * srt.element_size() > int(0.40 * cuda_spare_bytes(tdev))):
+                and srt.numel() * srt.element_size() > int(0.40 * cuda_available_bytes(tdev))):
             memo[id(srt)] = (srt, srt)
         return _to_device(ctx, tdev, memo=memo), memo
 

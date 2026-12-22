@@ -14,7 +14,7 @@ import torch
 from safetensors.torch import load_file
 from torch import Tensor, nn
 
-from ...batching import chunk_memory_limit
+from ...batching import batch_capacity, chunk_memory_limit, cuda_available_bytes, transformer_workspace_per_token
 from ...fit_offload import FitBuffer, offloading_fit
 from ...context import PreparedContext, icl_cache_mode
 from ...modeling_outputs import FeatureSite
@@ -194,12 +194,7 @@ class SeldonNetwork(nn.Module):
         )
 
     def _context_steps(self, X: Tensor) -> tuple[int, int, int]:
-        """Rows per slice of the cell embedding, columns per slice of a column block, rows per slice of a row block, for the context ``X`` ``(B, T, H)``.
-
-        As sdm slices Kumo Tabular's stages: each slice within sdm's chunk
-        memory limit (a share of the GPU), by the same per-item estimates, and
-        within the memory still free; everything at once off CUDA.
-        """
+        """Plan cell, column and row tiles against the same workspace snapshot."""
         from .architecture import FEATURE_GROUP_SIZE
 
         B, T, H = X.shape
@@ -215,12 +210,14 @@ class SeldonNetwork(nn.Module):
             2 * FEATURE_GROUP_SIZE * self.config.num_frequencies * cell_size
             + 2 * E * size
         )
-        # sdm's peak of a transformer block per sequence: factor x length x size x width.
-        factor = 15 if size <= 2 else 8
+        if X.device.type != "cuda" or torch.is_grad_enabled() or torch.compiler.is_compiling():
+            return max(T, 1), max(H, 1), max(T, 1)
+        budget = min(chunk_memory_limit(X.device), cuda_available_bytes(X.device))
+        block = B * transformer_workspace_per_token(E, size)
         return (
-            _split(T, B * H * cell, X.device),
-            _split(H, B * factor * T * size * E, X.device),
-            _split(T, B * factor * (K + H) * size * E, X.device),
+            batch_capacity(T, B * H * cell, budget, balanced=True),
+            batch_capacity(H, T * block, budget, balanced=True),
+            batch_capacity(T, (K + H) * block, budget, balanced=True),
         )
 
     def predict_query(
@@ -283,17 +280,6 @@ class SeldonNetwork(nn.Module):
         return state[:, :, self.row_interactor.num_cls :].transpose(1, 2)
 
 
-def _split(num_items: int, item_bytes: int, device: torch.device) -> int:
-    """Balance activation chunks within both the per-operation and free GPU budgets."""
-    if device.type != "cuda" or torch.is_grad_enabled() or item_bytes == 0:
-        return max(num_items, 1)
-    free = torch.cuda.mem_get_info(device)[0]
-    free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
-    capacity = max(min(chunk_memory_limit(device), free) // item_bytes, 1)
-    chunks = max(-(-num_items // capacity), 1)
-    return max(-(-num_items // chunks), 1)
-
-
 class SeldonBackbone(TabModel):
     supports_input_grad = True
     config_class = SeldonConfig
@@ -333,10 +319,7 @@ class SeldonBackbone(TabModel):
         config = cls.config_class(
             size=size, task=task or spec["head"]["task"], architecture=spec, **options
         )
-        with torch.device("meta"):
-            model = cls(config)
-        model.network.load_state_dict(load_file(str(path)), strict=True, assign=True)
-        return model.eval()
+        return cls._from_network_state(config, load_file(str(path)), assign=True)
 
     def forward(self, x, y, categorical_mask=None):
         """Normalized query representations before the task decoder."""

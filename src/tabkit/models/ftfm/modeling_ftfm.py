@@ -14,6 +14,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
+from ...batching import batch_capacity, cuda_available_bytes, run_with_oom_backoff
 from ...modeling_outputs import FeatureSite
 from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from ...nn.attention import ICLRowAttention
@@ -402,10 +403,7 @@ class FTFMBackbone(TabModel):
             path = path / "model.safetensors"
         release = json.loads(path.with_name("config.json").read_text(encoding="utf-8"))
         config = cls.config_class.from_release(release["model"], **options)
-        with torch.device("meta"):
-            model = cls(config)
-        model.load_state_dict(load_file(path), strict=True, assign=True)
-        return model.eval()
+        return cls._from_network_state(config, load_file(path), assign=True, whole_model=True)
 
 
 class FTFMForTabClassification(SupportSetPredictionMixin, FTFMBackbone):
@@ -427,25 +425,27 @@ class FTFMForTabClassification(SupportSetPredictionMixin, FTFMBackbone):
             return self._encode_support_dense(support, labels, stats)
 
         chunk_size, grid_device, dense = self._support_plan(support)
-        if grid_device.type == "cpu":
-            return self._encode_support_chunked(support, labels, stats, chunk_size, grid_device)
-        try:
-            if dense:
+
+        def encode(width):
+            if dense and width == chunk_size:
                 return self._encode_support_dense(support, labels, stats)
-            return self._encode_support_chunked(support, labels, stats, chunk_size, grid_device)
-        except torch.OutOfMemoryError:
-            # The available memory can change after planning. Retry after releasing the failed grid.
-            pass
-        return self._encode_support_chunked(
-            support, labels, stats, max(1, chunk_size // 2), torch.device("cpu")
-        )
+            # A failed device grid must not compete with the retry's workspace.
+            device = grid_device if width == chunk_size else torch.device("cpu")
+            return self._encode_support_chunked(support, labels, stats, width, device)
+
+        if chunk_size == 1 and grid_device.type == "cuda":
+            # A one-row tile cannot shrink, but the grid can still move to the host.
+            try:
+                return encode(1)
+            except torch.OutOfMemoryError:
+                pass
+            return self._encode_support_chunked(support, labels, stats, 1, torch.device("cpu"))
+        return run_with_oom_backoff(encode, chunk_size, device=support.device)[0]
 
     def _support_plan(self, support):
         batch, rows, columns = support.shape
         gib = 1 << 30
-        free, _ = torch.cuda.mem_get_info(support.device)
-        reusable = torch.cuda.memory_reserved(support.device) - torch.cuda.memory_allocated(support.device)
-        available = free + reusable
+        available = cuda_available_bytes(support.device)
         grid_dtype = support.dtype
         if grid_dtype != torch.float64 and torch.is_autocast_enabled("cuda"):
             grid_dtype = torch.get_autocast_dtype("cuda")
@@ -456,7 +456,7 @@ class FTFMForTabClassification(SupportSetPredictionMixin, FTFMBackbone):
         workspace_row_bytes = row_elements * max(4, support.element_size())
         per_row = max(8 * workspace_row_bytes, 8 * batch * rows * self.config.num_heads)
         workspace = min(2 * gib, available // 8)
-        chunk_size = max(1, min(1024, rows, workspace // per_row))
+        chunk_size = batch_capacity(min(1024, rows), per_row, workspace)
         dense = 8 * rows * workspace_row_bytes + kv_bytes <= available // 2
         keep_grid = dense or grid_bytes + kv_bytes + workspace <= 3 * available // 4
         return chunk_size, support.device if keep_grid else torch.device("cpu"), dense

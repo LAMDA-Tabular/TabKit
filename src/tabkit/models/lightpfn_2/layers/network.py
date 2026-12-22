@@ -30,6 +30,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from ....batching import cuda_available_bytes
 from ....modeling_outputs import record_attention_heads, record_query_layer
 from ....nn._backends import fused_kernels_enabled, with_fused_kernels
 from ....nn.attention import SDPA_MAX_BATCH
@@ -42,7 +43,7 @@ from . import _triton_ops as _triton
 from . import blocks as _layers
 from .blocks import (
     Block, HedgehogBlock, HybridHeadBlock, ISABBlock,
-    cuda_spare_bytes, flash_sdpa_lse,
+    flash_sdpa_lse,
 )
 from .catstats import N_COUNT, combined_stats, context_stats, query_stats
 
@@ -296,7 +297,7 @@ def _refine_chunk_rows(N_tot, m, E, device):
         return min(N_tot, SDPA_MAX_BATCH)
     cell_budget = 524_288
     if device.type == "cuda":
-        vram_cells = int(0.20 * cuda_spare_bytes(device)) // max(1, 8 * E)
+        vram_cells = int(0.20 * cuda_available_bytes(device)) // max(1, 8 * E)
         cell_budget = max(65_536, min(cell_budget, vram_cells))
     step = max(64, (cell_budget // max(1, m)) // 32 * 32)
     return min(N_tot, SDPA_MAX_BATCH, step)
@@ -2828,12 +2829,13 @@ class LightPFN(nn.Module):
         if device.type != "cuda" or not fuse_enabled("stream"):
             return 1 << 60
         if not fuse_enabled("bufretry"):
-            free, total = torch.cuda.mem_get_info(device)
+            free = cuda_available_bytes(device)
+            total = torch.cuda.get_device_properties(device).total_memory
             return int(free * (0.45 if total >= (48 << 30) else 0.35))
         # The one-buffer path is tried whenever the buffer fits within frac (default 80%) of spare VRAM,
         # without an artificial 40 GiB ceiling on 80-192 GB GPUs; any OOM inside falls back to streaming.
         frac = float(os.environ.get("LIGHTPFN_STREAM_BUF_FRAC", "0.8"))
-        return int(cuda_spare_bytes(device) * frac)
+        return int(cuda_available_bytes(device) * frac)
 
     def _train_rows_chunked(self, X, stats, y_slots, d, has_padding, chunk_cells, ci=None, labels=(None, None),
                             stride=1, sink=None):
@@ -2883,7 +2885,7 @@ class LightPFN(nn.Module):
         if X.is_cuda and B * n * m >= 1_000_000 and chunk_cells >= (1 << 20):
             # Scale chunk size with spare VRAM (respecting allocator reserve & process cap) for high GPU
             # occupancy on large tables without risking OOM; predictions are invariant to chunk size.
-            avail = max(0, cuda_spare_bytes(X.device) - buf_bytes)
+            avail = max(0, cuda_available_bytes(X.device) - buf_bytes)
             work_cells = max(524_288, min(8 << 20, avail // max(1, 48 * E)))
             col_work_cells = max(work_cells, min(16 << 20, avail // max(1, 28 * E)))
         else:
@@ -3167,7 +3169,7 @@ class LightPFN(nn.Module):
             # columns at once within ~35% of spare VRAM for higher GPU occupancy on wide tables.
             n_p1 = n if os.environ.get("LIGHTPFN_INDUCING_PASS1") == "exact" else n_ind
             col_bytes = max(1, B * n_p1 * E * 2)
-            cols_p1 = min(m, max(cols, min(64, int(cuda_spare_bytes(X.device) * 0.35) // col_bytes)))
+            cols_p1 = min(m, max(cols, min(64, int(cuda_available_bytes(X.device) * 0.35) // col_bytes)))
         else:
             cols_p1 = cols
 

@@ -220,15 +220,12 @@ class TabPFN3Backbone(TabPFNV3Backbone):
         config = cls.config_class(
             task=task, architecture=arch, inference_config=recipe, **options
         )
-        with torch.device("meta"):
-            model = cls(config)
         weights = {
             k: v
             for k, v in checkpoint["state_dict"].items()
             if not k.startswith("criterion.")
         }
-        model.network.load_state_dict(weights, assign=True, strict=True)
-        return model.eval()
+        return cls._from_network_state(config, weights, assign=True)
 
 
 class TabPFN3ForTabClassification(TabPFNTaskMixin, TabPFN3Backbone):

@@ -9,7 +9,7 @@ from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from .configuration_orionmsp import OrionMSPConfig
 from .inference import checkpoint_path
 from .layers.embedding import ColEmbedding
-from .layers.inference_config import InferenceConfig
+from ...stage_batching import EncoderStages
 from .layers.interaction import RowInteraction
 from .layers.learning import ICLearning
 
@@ -86,9 +86,7 @@ class OrionMSPBackbone(TabModel):
         ):
             raise ValueError("Expected an Orion-MSP config and state_dict checkpoint")
         config = cls.config_class(architecture=checkpoint["config"], **config_overrides)
-        model = cls(config)
-        model.load_state_dict(checkpoint["state_dict"], strict=True)
-        return model.eval()
+        return cls._from_network_state(config, checkpoint["state_dict"], whole_model=True)
 
     def forward(
         self,
@@ -115,15 +113,9 @@ class OrionMSPBackbone(TabModel):
             rows = self.row_interactor(embeddings, d=feature_counts)
             return self.icl_predictor(rows, y_train=y_context)
 
-        config = inference_config
-        if config is None:
-            config = InferenceConfig()
-            config.update_from_dict(
-                {
-                    stage: {"device": x.device}
-                    for stage in ("COL_CONFIG", "ROW_CONFIG", "ICL_CONFIG")
-                }
-            )
+        config = inference_config or EncoderStages.for_device(
+            x.device, use_amp=self.config.use_amp and x.is_cuda
+        )
         # Each manager controls AMP for its own stage. In particular, the
         # column position projection runs outside AMP, as in TabArena.
         with torch.autocast(x.device.type, enabled=False):

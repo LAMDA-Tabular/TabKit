@@ -1,6 +1,5 @@
 """TabSwift checkpoints, fitted preprocessing and query batching."""
 
-import os
 import pickle
 from dataclasses import asdict
 
@@ -100,23 +99,27 @@ def test_regression_split_and_retry(local_weights, monkeypatch):
     head = tk.AutoModelForTabRegression.from_native_checkpoint(
         "TabSwift", local_weights
     )
-    rows = torch.randn(3, 7, 5)
-    targets = torch.randn(3, 4)
+    rows = torch.randn(5, 7, 5)
+    targets = torch.randn(5, 4)
     with torch.no_grad():
         expected = head(rows, targets)
         monkeypatch.setattr(modeling_tabswift, "_regression_batch_size", lambda _: 2)
         decoder = head.network.icl_predictor._decode
         tried = []
 
-        def fail_first_batch(rows, targets, regression):
+        def fail_second_batch(rows, targets, regression):
             tried.append(len(rows))
             if len(tried) == 2:
                 raise torch.cuda.OutOfMemoryError("injected after first sub-batch")
             return decoder(rows, targets, regression)
 
-        monkeypatch.setattr(head.network.icl_predictor, "_decode", fail_first_batch)
+        monkeypatch.setattr(head.network.icl_predictor, "_decode", fail_second_batch)
         actual = head(rows, targets)
-    assert tried == [2, 1, 1, 1, 1]
+        assert tried == [2, 2, 1, 1, 1]
+        tried.clear()
+        with pytest.raises(torch.cuda.OutOfMemoryError, match="injected"):
+            head(rows[:3], targets[:3])
+        assert tried == [2, 1]
     torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-5)
 
 
@@ -138,32 +141,6 @@ def test_fitted_pca_context_can_move_after_restore(local_weights):
             np.testing.assert_allclose(scores.detach(), expected, atol=2e-5)
             grad, = torch.autograd.grad(scores[:, 0].sum(), values)
             assert grad.isfinite().all() and grad[1] == 0
-
-
-@pytest.mark.skipif(
-    not os.getenv("TABSWIFT_WEIGHTS"), reason="Provide the published swift.ckpt"
-)
-@pytest.mark.parametrize("classes", [3, 12, 0])
-def test_released_checkpoint(classes, block_model_sdks):
-    block_model_sdks("tabarena", "autogluon", "TALENT")
-    x, y, q = table(classes)
-    device = os.getenv("TEST_TAB_DEVICE", "cpu")
-    factory = (
-        tk.AutoModelForTabClassification
-        if classes
-        else tk.AutoModelForTabRegression
-    )
-    model = factory.from_name(
-        "TabSwift",
-        model_path=os.environ["TABSWIFT_WEIGHTS"],
-        device=device,
-        n_estimators=2,
-    ).fit(x, y)
-    architecture = model.backend_.head.config.network_config()
-    assert (architecture.icl_num_blocks, architecture.register_tokens) == (24, 64)
-    output = model.predict_proba(q) if classes else model.predict(q)
-    assert output.shape == ((len(q), classes) if classes else (len(q),))
-    assert np.isfinite(output).all()
 
 
 def test_offline_hub_weights(local_weights, tmp_path):

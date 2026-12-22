@@ -8,8 +8,9 @@ import torch
 from torch import Tensor, nn
 from torch.utils.checkpoint import checkpoint
 
+from ...batching import run_with_oom_backoff
 from .layers import RotaryEmbedding, SoftmaxScalingMLP
-from .runtime import chunked_evaluate_maybe_inplace
+from .runtime import chunked_evaluate_maybe_inplace, is_oom_error
 
 
 class InducedSelfAttentionBlock(nn.Module):
@@ -219,6 +220,77 @@ class ColumnAggregator(nn.Module):
 
 class TabPFNRowEncoder(nn.Module):
     """Shared column and row passes. Each generation groups and projects its own inputs."""
+
+    def _encode_groups(
+        self, rows, num_train, y_col_emb, hidden, *, num_columns, column_group,
+        row_group, options, return_hidden, row_chunk_size,
+    ):
+        """Build support summaries once, then encode whole rows against those summaries.
+
+        The callbacks select already grouped cells in v3 and gather just one tile of
+        scaled values, missing indicators and ranks in v3.5. Batch axes stay intact.
+        """
+        n_rows, batch, features = rows.shape
+        chunked = row_chunk_size is not None and row_chunk_size < n_rows
+
+        def encode_columns(width):
+            layers = [[] for _ in self.feature_distribution_embedder.layers]
+            for start in range(0, num_columns, width):
+                stop = min(start + width, num_columns)
+                summaries = self._process_col_chunk(
+                    x_grouped_chunk_BNCjG=column_group(start, stop, width),
+                    y_col_emb_BNE=y_col_emb,
+                    num_train=num_train,
+                    enable_torch_compile=options.enable_torch_compile,
+                )
+                for parts, summary in zip(layers, summaries, strict=True):
+                    parts.append(summary)
+            return [torch.cat(parts, dim=1).flatten(0, 1) for parts in layers]
+
+        if chunked and hidden is None:
+            width = self.inference_col_chunk_size or num_columns
+            hidden, used = run_with_oom_backoff(
+                encode_columns, width, device=rows.device, retry_if=is_oom_error,
+            )
+            if used != width:
+                self.inference_col_chunk_size = used
+
+        def encode_rows(width):
+            parts = []
+            summaries = None
+            for start in range(0, n_rows, width):
+                stop = min(start + width, n_rows)
+                embeddings, summaries = self._process_row_chunk(
+                    x_grouped_chunk_BRjCG=row_group(start, stop),
+                    y_col_emb=y_col_emb,
+                    chunk_start=start,
+                    chunk_end=stop,
+                    effective_num_train=num_train,
+                    precomputed_hidden=hidden,
+                    save_peak_memory_factor=options.save_peak_memory_factor,
+                    force_recompute_layer=options.force_recompute_layer,
+                    return_inducing_hidden=return_hidden,
+                    is_full_path=not chunked and hidden is None,
+                    enable_torch_compile=options.enable_torch_compile,
+                )
+                parts.append(embeddings)
+            output = parts[0] if len(parts) == 1 else torch.cat(parts, dim=1)
+            return output, hidden if chunked else summaries
+
+        if not chunked:
+            return encode_rows(n_rows)
+        result, used = run_with_oom_backoff(
+            encode_rows, row_chunk_size, device=rows.device, retry_if=is_oom_error,
+        )
+        if used != row_chunk_size:
+            self.inference_chunk_cells = used * batch * features
+        return result
+
+    def _row_chunk_size(self, rows, options):
+        """Count all members and input features against the same cell budget."""
+        if self.training or not options.use_chunkwise_inference:
+            return None
+        return max(1, self.inference_chunk_cells // (rows.size(1) * rows.size(2)))
 
     def _process_col_chunk(
         self,

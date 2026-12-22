@@ -10,9 +10,13 @@ from collections import OrderedDict
 import numpy as np
 import torch
 
-from ....batching import request_batch_rows
-
-from .cache_residency import available_bytes, evict_cache, on_cuda
+from ....batching import (
+    batch_capacity,
+    cuda_available_bytes as available_bytes,
+    request_batch_rows,
+    run_with_oom_backoff,
+)
+from .cache_residency import evict_cache, on_cuda
 from .cache_storage import CacheWriter
 
 
@@ -81,8 +85,8 @@ def choose_batch(estimator, members, support, query, columns, phase):
         # Uncached splitting repeats support processing. The S3 end-to-end
         # comparison found no reliable benefit from the KV shape caps here;
         # retain the original memory-only policy for this phase.
-        return max(1, min(members, (free // 2) // max(1, per_member))), free
-    limit = max(1, min(members, (free // 2) // max(1, per_member)))
+        return batch_capacity(members, per_member, free // 2), free
+    limit = batch_capacity(members, per_member, free // 2)
     rows = query if phase == "cached_predict" else support + query
     if phase == "cached_predict" and mode == "repr":
         rows += support
@@ -135,35 +139,30 @@ def build_cache(estimator):
         if estimator.batch_size != "auto":
             batch = estimator._resolve_batch_size(len(X), y.shape[1])
         offset, retries, writer = 0, 0, None
-        while offset < len(X):
-            end = min(offset + batch, len(X))
-            try:
-                writer = _cache_call(
-                    estimator,
-                    X[offset:end],
-                    y[offset:end],
-                    masks,
-                    offset,
-                    end,
-                    writer,
-                    len(X),
-                )
-                offset = end
-                continue
-            except torch.cuda.OutOfMemoryError:
-                estimator.model_.clear_cache()
-                if writer is not None and writer.resident:
-                    writer = writer.spill()
-                elif batch <= 1:
-                    raise  # Never silently turn a KV experiment into uncached inference.
-                else:
-                    batch = max(1, batch // 2)
-                    warnings.warn(
-                        f"Lattice KV build OOM: reducing member batch to {batch}",
-                        RuntimeWarning,
+
+        def build(width):
+            nonlocal writer, offset
+            while offset < len(X):
+                end = min(offset + width, len(X))
+                try:
+                    writer = _cache_call(
+                        estimator, X[offset:end], y[offset:end], masks, offset, end, writer, len(X),
                     )
-                retries += 1
-            torch.cuda.empty_cache()
+                except torch.cuda.OutOfMemoryError:
+                    estimator.model_.clear_cache()
+                    if writer is None or not writer.resident:
+                        raise
+                    # Keep completed members when the persistent output needs to spill.
+                    writer = writer.spill()
+                    continue
+                offset = end
+
+        def on_retry(width):
+            nonlocal retries
+            retries += 1
+            warnings.warn(f"Lattice KV build OOM: reducing member batch to {width}", RuntimeWarning)
+
+        _, batch = run_with_oom_backoff(build, batch, device=estimator.device_, on_retry=on_retry)
         estimator.model_kv_cache_[key] = writer.finish()
         record(
             estimator,
@@ -322,8 +321,7 @@ def predict(
 ):
     support = y.shape[1] if y is not None else cache.train_shape[1]
     query = X.shape[1] - (support if cache is None else 0)
-    # Uncached prediction starts with all query rows to avoid recomputing
-    # support; query splitting is an OOM fallback. Cached query work is bounded.
+    # Query slicing and allocation recovery are shared with the outer aggregation.
     rows = (
         query if cache is None else estimator._test_rows_per_forward(query, X.shape[2])
     )
@@ -334,64 +332,43 @@ def predict(
     if estimator.batch_size != "auto":
         batch = estimator._resolve_batch_size(len(X), rows)
     offset, retries, outputs = 0, 0, []
-    prefetch = (
-        cache is not None and estimator.device_.type == "cuda" and not on_cuda(cache)
-    )
-    while offset < len(X):
-        end = min(offset + batch, len(X))
-        permutations = (
-            None if shuffles is None else np.asarray(shuffles[offset:end]).tolist()
-        )
-        try:
-            if prefetch:
-                from .cache_prefetch import staged_members
 
-                for start, end, staged in staged_members(
-                    cache, offset, len(X), batch, estimator.device_
-                ):
-                    try:
-                        outputs.append(
-                            _predict_members(
-                                estimator, X[start:end], None, None, masks, start, end,
-                                rows, cache, staged_cache=staged, return_tensor=return_tensor,
-                            )
-                        )
-                        offset = end
-                    finally:
-                        del staged
-                continue
-            outputs.append(
-                _predict_members(
-                    estimator,
-                    X[offset:end],
-                    None if y is None else y[offset:end],
-                    permutations,
-                    masks,
-                    offset,
-                    end,
-                    rows,
-                    cache,
-                    return_tensor=return_tensor,
-                )
-            )
+    def run(width):
+        nonlocal offset
+        if cache is not None and estimator.device_.type == "cuda" and not on_cuda(cache):
+            from .cache_prefetch import staged_members
+
+            for start, end, staged in staged_members(cache, offset, len(X), width, estimator.device_):
+                outputs.append(_predict_members(
+                    estimator, X[start:end], None, None, masks, start, end, rows,
+                    cache, staged_cache=staged, return_tensor=return_tensor,
+                ))
+                offset = end
+                del staged
+            return
+        while offset < len(X):
+            end = min(offset + width, len(X))
+            permutations = None if shuffles is None else np.asarray(shuffles[offset:end]).tolist()
+            outputs.append(_predict_members(
+                estimator, X[offset:end], None if y is None else y[offset:end],
+                permutations, masks, offset, end, rows, cache, return_tensor=return_tensor,
+            ))
             offset = end
-            continue
+
+    def on_retry(width):
+        nonlocal retries
+        retries += 1
+        warnings.warn(f"Lattice prediction OOM: reducing member batch to {width}", RuntimeWarning)
+
+    if cache is not None and on_cuda(cache):
+        try:
+            run(batch)
         except torch.cuda.OutOfMemoryError:
-            if cache is not None and on_cuda(cache):
-                cache = evict_cache(estimator, cache)
-                prefetch = True
-            elif batch > 1:
-                batch = max(1, batch // 2)
-            elif rows > 1:
-                rows = max(1, rows // 2)
-            else:
-                raise
+            cache = evict_cache(estimator, cache)
             retries += 1
-            warnings.warn(
-                f"Lattice prediction OOM: members={batch}, query_rows={rows}",
-                RuntimeWarning,
-            )
-        torch.cuda.empty_cache()
+    if offset < len(X):
+        _, batch = run_with_oom_backoff(run, batch, device=estimator.device_, on_retry=on_retry)
+    prefetch = cache is not None and estimator.device_.type == "cuda" and not on_cuda(cache)
     record(estimator, phase, batch, rows, support, X.shape[2], available, retries)
     estimator.batching_info_[-1]["cache_prefetch"] = prefetch
     estimator.batching_info_[-1]["cache_resident"] = cache is not None and on_cuda(

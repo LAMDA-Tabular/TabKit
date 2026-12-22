@@ -2,6 +2,9 @@
 
 from contextlib import nullcontext
 
+import torch
+from torch import Tensor, nn
+
 from ...modeling_outputs import FeatureSite
 from ...modeling_utils import _track_input_grad
 from ...nn._backends import fused_kernels
@@ -9,10 +12,63 @@ from .._causilo.modeling import CausiloTaskHead
 from .configuration_causilo_1_5 import Causilo15Config
 from .execution.precision import supports_bf16
 from .execution.runner import ModelRunner
+from .nn.cache import BlockCache
+from .nn.column import ColumnBlock
+from .nn.ecdf import WeightedECDF
+from .nn.embeddings import FeatureEmbedding
+from .nn.frequency import FrequencyWeights
 from .nn.layers.feedforward import FeedForward
-from .nn.model import Model
-from .nn.model_config import ModelConfig
+from .nn.model_config import ROW_LATENTS, ModelConfig
+from .nn.prediction import PredictionBlock
+from .nn.row import RowBlock
 from .processing_causilo_1_5 import Causilo15Context
+
+
+class Causilo15Network(nn.Module):
+    """Register paired column and row layers, followed by query prediction."""
+
+    def __init__(self, config: ModelConfig) -> None:
+        super().__init__()
+        self.config = config
+        self.feature_embedding = FeatureEmbedding(config)
+        self.columns = ColumnBlock(config)
+        self.row = RowBlock(config)
+        self.prediction = PredictionBlock(config)
+
+    def encode_rows(
+        self,
+        features: Tensor,
+        targets: Tensor | None,
+        *,
+        stages: ModelRunner,
+        context: Tensor | WeightedECDF | None = None,
+        cache: BlockCache | None = None,
+        weights: FrequencyWeights | None = None,
+    ) -> Tensor:
+        """Interleave column updates and row refinement before pooling the final tokens."""
+        context_rows = targets.shape[-1] if targets is not None else None
+        # A cached query uses FP32 ECDF features even inside a mixed-precision replay.
+        with torch.autocast(stages.device.type, enabled=False) if cache is not None else nullcontext():
+            features = stages.feature_embedding(features, targets, context=context, weights=weights)
+        latents = None
+        last = self.config.column_depth - 1
+        for index in range(last + 1):
+            features = stages.columns(
+                features, index, context_rows, cache=cache, weights=weights,
+            )
+            updated = stages.row.refine(features, latents, index)
+            if index != last:
+                latents, features = updated.split((ROW_LATENTS, features.shape[-2]), dim=-2)
+                # Keep the latent prefix without retaining the full grid through the next row layer.
+                latents = latents.contiguous()
+                del updated
+        del features, latents
+        return stages.row.pool(updated)
+
+    def forward(self, x, y_context):
+        """Decode query rows against the labeled prefix of a single table batch."""
+        runner = ModelRunner(self, next(self.parameters()).device)
+        return runner.predict(x.float(), y_context.float(), num_classes=self.config.max_classes)
 
 
 def _refresh_projections(head, incompatible_keys=None):
@@ -45,7 +101,7 @@ class Causilo15Backbone(CausiloTaskHead):
             raise ValueError(
                 "Causilo 1.5 task is inconsistent with its prediction head"
             )
-        self.network = Model(dimensions)
+        self.network = Causilo15Network(dimensions)
         self._configure_prediction_attention()
         self.register_load_state_dict_post_hook(_refresh_projections)
 
@@ -62,9 +118,7 @@ class Causilo15Backbone(CausiloTaskHead):
     def forward(self, x, y_context):
         # Direct PyTorch calls can bypass forward_tables.
         with fused_kernels(self.config.fused_backend), _track_input_grad() if self.training else nullcontext():
-            return ModelRunner(self.network, self.device).predict(
-                x.float(), y_context.float(), num_classes=self.network.config.max_classes
-            )
+            return self.network(x, y_context)
 
 
 class Causilo15ForTabClassification(Causilo15Backbone):

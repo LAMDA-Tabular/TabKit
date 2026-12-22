@@ -187,14 +187,8 @@ class TabPFN35Backbone(TabPFNV3Backbone):
                 inference_config=recipe,
                 **options,
             )
-            with torch.device("meta"):
-                model = cls(config)
-            model.network.load_state_dict(
-                {name: file.get_tensor(name) for name in file.keys()},
-                assign=True,
-                strict=True,
-            )
-        return model.eval()
+            weights = {name: file.get_tensor(name) for name in file.keys()}
+        return cls._from_network_state(config, weights, assign=True)
 
 
 class _TabPFN35Task(TabPFNTaskMixin):

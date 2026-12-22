@@ -21,7 +21,7 @@ from .quantiles import regression_stats
 
 if TYPE_CHECKING:
     from ..data.dataset import FeatureTable, PreparedDataset
-    from ..nn.model import Model
+    from ..modeling_causilo_1_5 import Causilo15Network
     from .cache import ContextCache
 
 _ENSEMBLE_BATCH_SIZE = 8
@@ -66,7 +66,7 @@ class EnsembleRunner:
     """Run ordered, bounded groups of ensemble members on the selected device."""
 
     def __init__(
-        self, model: Model, device: torch.device, frequencies=None, *, memory_budget_bytes=None,
+        self, model: Causilo15Network, device: torch.device, frequencies=None, *, memory_budget_bytes=None,
         prediction_lock=None, member_batch_limit=_ENSEMBLE_BATCH_SIZE,
     ):
         from ..nn.frequency import FrequencyWeights

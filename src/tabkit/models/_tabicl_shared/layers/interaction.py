@@ -10,9 +10,9 @@ from torch import nn, Tensor
 from torch.utils.checkpoint import checkpoint
 
 from ....nn.layernorm import LayerNorm
+from ....stage_batching import EncoderStages, StageOptions
 from .encoders import Encoder
 from .inference import InferenceManager
-from .inference_config import MgrConfig, InferenceConfig
 
 
 class RowInteraction(nn.Module):
@@ -143,12 +143,12 @@ class RowInteraction(nn.Module):
         return representations  # (B, T, C*E)
 
     def _inference_forward(
-        self, embeddings: Tensor, mgr_config: MgrConfig = None
+        self, embeddings: Tensor, mgr_config: StageOptions | None = None
     ) -> Tensor:
         """Transform feature embeddings into row representations for inference."""
         # Configure inference parameters
         if mgr_config is None:
-            mgr_config = InferenceConfig().ROW_CONFIG
+            mgr_config = EncoderStages().ROW_CONFIG
         self.inference_mgr.configure(**mgr_config)
 
         B, T = embeddings.shape[:2]
@@ -169,7 +169,7 @@ class RowInteraction(nn.Module):
         self,
         embeddings: Tensor,
         d: Optional[Tensor] = None,
-        mgr_config: MgrConfig = None,
+        mgr_config: StageOptions | None = None,
     ) -> Tensor:
         """Transform feature embeddings into row representations."""
 

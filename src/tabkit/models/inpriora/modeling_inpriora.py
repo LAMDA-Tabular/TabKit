@@ -301,9 +301,7 @@ class InprioraBackbone(TabModel):
         ]
         config = cls.config_class(task=task, architecture=architecture, **options)
         with torch.random.fork_rng(devices=[]):
-            model = cls(config)
-        model.network.load_state_dict(load_file(str(path)))
-        return model.eval()
+            return cls._from_network_state(config, load_file(str(path)))
 
     def forward(self, x, y, ranks=None):
         return self.network.query_embeddings(x, y.float(), ranks)

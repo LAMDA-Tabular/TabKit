@@ -261,9 +261,9 @@ def test_parameter_change_invalidates_contexts(wrapper):
 
 
 @pytest.mark.parametrize("weights", [[0, 0], [1, -1], [np.nan, 1], [1], [[1], [2]]])
-def test_invalid_row_weights(wrapper, weights):
+def test_invalid_row_weights(weights):
     X, y = [[1], [2]], [[1, 3], [2, 4]]
-    wrapper.fit(X, y)
+    wrapper = tk.MultiOutputClassifier(DummyClassifier()).fit(X, y)
     with pytest.raises(ValueError):
         wrapper.score(X, y, sample_weight=weights)
 

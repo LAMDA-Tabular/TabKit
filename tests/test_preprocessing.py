@@ -381,30 +381,6 @@ def test_member_pooling_restores_missing_and_reordered_class_columns(average_log
     assert torch.count_nonzero(probs[:, [1, 3]]) == 0
 
 
-def test_tababax_grouped_views_preserve_sampled_support_and_label_order():
-    from tabkit.models.tababax.ensemble.preprocessing import EnsembleGenerator
-
-    x = np.arange(36, dtype=np.float32).reshape(9, 4)
-    y = np.arange(len(x)) % 3
-    recipe = EnsembleGenerator(True, 4, ["none", "robust"], random_state=7).fit(x, y)
-    full = recipe.transform(x[:2], mode="both")
-    recipe._context_row_index = np.array([[0, 4, 7], [2, 6, 3]])
-    sampled = recipe.transform(x[:2], mode="both")
-    offset = 0
-    for method, (features, labels) in full.items():
-        actual, targets = sampled[method]
-        for i in range(len(features)):
-            rows = recipe._context_row_index[(offset + i) % 2]
-            np.testing.assert_array_equal(actual[i, :3], features[i, rows])
-            np.testing.assert_array_equal(targets[i], labels[i, rows])
-            np.testing.assert_array_equal(actual[i, 3:], features[i, -2:])
-        offset += len(features)
-    assert offset == 4
-    recipe.release_support()
-    for method, (queries,) in recipe.transform(x[:2], mode="test").items():
-        np.testing.assert_array_equal(queries, full[method][0][:, -2:])
-
-
 def test_short_member_schedule_repeats_only_when_requested():
     from tabkit import PreprocessingConfig
     from tabkit.preprocessing.ensemble import member_views

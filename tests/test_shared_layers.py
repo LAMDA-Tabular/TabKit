@@ -31,30 +31,6 @@ def test_last_icl_readout_averages_query_heads_without_repeating_cached_keys():
     torch.testing.assert_close(torch.from_numpy(parts[0]), expected)
 
 
-@pytest.mark.parametrize("family", ["_tabicl_shared", "lattice", "tababax"])
-def test_activation_batches_keep_cache_write_mode(family):
-    from tabkit.nn.kv_cache import KVCacheEntry
-
-    layers = f"tabkit.models.{family}.layers"
-    manager = import_module(f"{layers}.inference").InferenceManager("tf_icl", 2)
-    manager.configure(device="cpu")
-    cache = import_module(f"{layers}.kv_cache")
-    entry = getattr(cache, "KVCacheEntry", KVCacheEntry)
-    rows = torch.arange(12.0).reshape(2, 3, 1, 1, 2)
-    inputs = {"rows": rows, "context": cache.KVCache()}
-    dims = rows.shape[:2]
-    writes = manager.cache_outputs(inputs)
-    for batch, indices in manager.create_multidim_batches(inputs, dims, [1, 2], writes):
-        assert not batch["context"].is_populated()
-        batch["context"].kv[0] = entry(batch["rows"], -batch["rows"])
-        manager.store_batch(inputs, batch, indices, dims, writes)
-
-    assert not manager.cache_outputs(inputs)
-    for batch, indices in manager.create_multidim_batches(inputs, dims, [2, 1], set()):
-        torch.testing.assert_close(batch["context"].kv[0].key, rows[indices])
-        torch.testing.assert_close(batch["context"].kv[0].value, -rows[indices])
-
-
 @pytest.fixture(params=["_tabicl_shared", "tababax"])
 def column_stage(request):
     module = import_module(f"tabkit.models.{request.param}.layers.embedding")

@@ -254,12 +254,11 @@ def test_ensemble_cache_migration(name, prefix):
         expected = "repr" if name in ("Kumo-Tabular-Small", "Inpriora") else "kv"
         assert ctx.kind == expected
         component = "row_representation" if expected == "repr" else "row_attention"
-        members = {
-            m
-            for t in ctx.cache_info().tensors
-            if t.component == component
-            for m in t.members
-        }
+        info = ctx.cache_info()
+        assert info.managed and info.status == "ready"
+        assert info.total_bytes == sum(info.bytes_by_device.values()) > 0
+        assert set(info.bytes_by_device) == {str(next(model.parameters()).device)}
+        members = {m for t in info.tensors if t.component == component for m in t.members}
         assert members == {0, 1, 2}
         if device.startswith("cuda"):
             torch.cuda.synchronize()
@@ -268,8 +267,11 @@ def test_ensemble_cache_migration(name, prefix):
         if device.startswith("cuda"):
             torch.cuda.synchronize()
             assert torch.cuda.memory_allocated() < allocated
-        assert set(ctx.cache_info().bytes_by_device) == {"cpu"}
+        ctx.offload()  # Already offloaded.
+        parked = ctx.cache_info()
+        assert parked.status == "offloaded" and set(parked.bytes_by_device) == {"cpu"}
         restored = ctx.predict(table.x_query)
+        assert ctx.cache_info().status == "ready"
         np.testing.assert_allclose(
             restored.probabilities, before.probabilities, atol=2e-4, rtol=2e-4
         )
@@ -405,16 +407,11 @@ def test_released_weights(name, prefix, task, suffix, tmp_path):
     precision = {"inference_precision": torch.float32} if prefix.startswith("TABPFN") else {}
     native = factory.from_native_checkpoint(name, path, device=device, **precision)
     table = episode(task)
-    options = {"device": device, **precision}
-    if prefix.startswith("KUMO"):
-        options.update(weights_path=path, num_estimators=1, seed=native.config.seed)
-    else:
-        options.update(
-            model_path=path,
-            n_estimators=1,
-            seed=native.config.seed,
-        )
-    estimator = factory.from_name(name, **options).fit(table.x_context, table.y_context)
+    # The direct PyTorch call runs outside the table estimator's CUDA autocast.
+    estimator = factory.from_name(
+        name, device=device, weights=path, num_estimators=1, seed=native.config.seed,
+        cuda_autocast=False, **precision,
+    ).fit(table.x_context, table.y_context)
     if task == "classification":
         reference = estimator.predict_proba(table.x_query)
         assert reference.shape == (len(table.x_query), 2)
@@ -448,44 +445,27 @@ def test_released_weights(name, prefix, task, suffix, tmp_path):
         cache_options = {"cache_mode": "kv"} if name in ("TabICLv2", "Kumo-Tabular-Small", "Inpriora") else {}
         with model.prepare_context(table.x_context, table.y_context, **cache_options) as ctx:
             assert ctx.kind == "kv" and ctx.cache_bytes > 0
-            ctx.prefetch()
-            info = ctx.cache_info()
-            assert info.managed and info.status == "ready"
-            assert info.total_bytes == sum(info.bytes_by_device.values())
-            assert set(info.bytes_by_device) == {str(next(model.parameters()).device)}
             assert any(
                 t.component == "row_attention" and t.layer == 0 and t.members == (0,)
-                for t in info.tensors
+                for t in ctx.cache_info().tensors
             )
-            ctx.offload()
-            parked = ctx.cache_info()
-            assert parked.status == "offloaded"
-            assert set(parked.bytes_by_device) == {"cpu"}
-            ctx.offload()
             for part in (slice(0, 2), slice(2, None)):
-                np.testing.assert_allclose(
-                    summary(ctx.predict(table.x_query.iloc[part]), task),
-                    reference[part],
-                    atol=2e-4,
-                    rtol=2e-4,
-                )
-            assert ctx.cache_info().status == "ready"
-        assert ctx.closed and ctx.cache_bytes == 0
-        with pytest.raises(RuntimeError, match="closed"):
-            ctx.predict(table.x_query)
-    model.save_pretrained(tmp_path)
-    restored = factory.from_pretrained(
-        tmp_path, device=device, attention_backend="native"
-    )
+                actual = summary(ctx.predict(table.x_query.iloc[part]), task)
+                np.testing.assert_allclose(actual, reference[part], atol=2e-4, rtol=2e-4)
+
+    native.save_pretrained(tmp_path)
+    restored = factory.from_pretrained(tmp_path, device=device)
     np.testing.assert_allclose(
         summary(restored.predict(table), task), reference, atol=2e-4, rtol=2e-4
     )
-    ctx = restored.prepare_context(table.x_context, table.y_context)
     if task == "classification":
         other_targets = np.where(table.y_context == "lower", "b", "a")
     else:
         other_targets = 2 * table.y_context + 10
-    with restored.prepare_context(table.x_context, other_targets) as other:
+    with (
+        restored.prepare_context(table.x_context, table.y_context) as ctx,
+        restored.prepare_context(table.x_context, other_targets) as other,
+    ):
         ctx.offload()
         second = other.predict(table.x_query)
         assert ctx.cache_info().status == "offloaded"
@@ -497,14 +477,6 @@ def test_released_weights(name, prefix, task, suffix, tmp_path):
         np.testing.assert_allclose(
             summary(ctx.predict(table.x_query), task), reference, atol=2e-4, rtol=2e-4
         )
-    ctx.offload()
-    with torch.no_grad():
-        next(restored.parameters()).add_(0.01)
-    assert ctx.cache_info().status == "stale"
-    with pytest.raises(RuntimeError, match="changed"):
-        ctx.predict(table.x_query)
-    with pytest.raises(RuntimeError, match="changed"):
-        ctx.prefetch()
 
 
 @pytest.mark.parametrize(

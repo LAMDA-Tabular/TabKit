@@ -92,28 +92,6 @@ class TabDPTModel(nn.Module):
 
         return pred
 
-    @classmethod
-    def load(cls, model_state, config, use_flash, clip_sigma: float = 4.):
-        assert config.model.max_num_classes > 2
-        model = TabDPTModel(
-            dropout=config.training.dropout,
-            n_out=config.model.max_num_classes,
-            nhead=config.model.nhead,
-            nhid=config.model.emsize * config.model.nhid_factor,
-            ninp=config.model.emsize,
-            nlayers=config.model.nlayers,
-            num_features=config.model.max_num_features,
-            use_flash=use_flash,
-            clip_sigma=clip_sigma
-        )
-
-        model_state = {k.replace("_orig_mod.", ""): v for k, v in model_state.items()}
-        model_state = {k.replace("model.", ""): v for k, v in model_state.items()}
-        model.load_state_dict(model_state)
-        model.to(config.env.device)
-        model.eval()
-        return model
-
 
 class TransformerEncoderLayer(TabDPTRowLayer):
     def __init__(self, embed_dim, num_heads, ff_dim):

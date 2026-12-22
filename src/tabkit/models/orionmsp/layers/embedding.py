@@ -9,8 +9,7 @@ from torch import Tensor, nn
 from ....nn.embeddings import SkippableLinear
 from ....nn.set_transformer import SetTransformer
 from .layers import MultiheadAttentionBlock
-from .inference import InferenceManager
-from .inference_config import MgrConfig
+from ....stage_batching import StageOptions, StageRunner
 
 
 class ColEmbedding(nn.Module):
@@ -79,7 +78,7 @@ class ColEmbedding(nn.Module):
                 f"Unknown feature_pos_emb: {feature_pos_emb}. Use 'subspace', 'learned', or None"
             )
 
-        self.inference_mgr = InferenceManager(enc_name="tf_col", out_dim=embed_dim)
+        self.inference_mgr = StageRunner(enc_name="tf_col", out_dim=embed_dim)
 
     @staticmethod
     def map_feature_shuffle(
@@ -238,7 +237,7 @@ class ColEmbedding(nn.Module):
         X: Tensor,
         train_size: int | None = None,
         feature_shuffles: list[list[int]] | None = None,
-        mgr_config: MgrConfig = None,
+        mgr_config: StageOptions = None,
     ) -> Tensor:
         """Transform input table into embeddings for inference.
 
@@ -260,8 +259,8 @@ class ColEmbedding(nn.Module):
             When provided, indicates that X contains the same table with different feature orders.
             In this case, embeddings are computed once and then shuffled accordingly.
 
-        mgr_config : MgrConfig, default=None
-            Configuration for InferenceManager
+        mgr_config : StageOptions, default=None
+            Configuration for StageRunner
 
         Returns
         -------
@@ -272,15 +271,7 @@ class ColEmbedding(nn.Module):
         """
         # Configure inference parameters
         if mgr_config is None:
-            mgr_config = MgrConfig(
-                min_batch_size=1,
-                safety_factor=0.8,
-                offload="auto",
-                auto_offload_pct=0.5,
-                device=None,
-                use_amp=True,
-                verbose=False,
-            )
+            mgr_config = StageOptions(device=X.device, use_amp=X.is_cuda)
         self.inference_mgr.configure(**mgr_config)
 
         if feature_shuffles is None:
@@ -312,7 +303,6 @@ class ColEmbedding(nn.Module):
                 inputs=OrderedDict(
                     [("features", features), ("train_size", train_size)]
                 ),
-                output_repeat=B,
             )  # (H+C, T, E)
 
             # Apply shuffles for tables after the first one
@@ -338,7 +328,7 @@ class ColEmbedding(nn.Module):
         d: Tensor | None = None,
         train_size: int | None = None,
         feature_shuffles: list[list[int]] | None = None,
-        mgr_config: MgrConfig = None,
+        mgr_config: StageOptions = None,
     ) -> Tensor:
         """Transform input table into embeddings.
 
@@ -363,8 +353,8 @@ class ColEmbedding(nn.Module):
             When provided, indicates that X contains the same table with different feature orders.
             In this case, embeddings are computed once and then shuffled accordingly.
 
-        mgr_config : MgrConfig, default=None
-            Configuration for InferenceManager. Used only in inference mode.
+        mgr_config : StageOptions, default=None
+            Configuration for StageRunner. Used only in inference mode.
 
         Returns
         -------

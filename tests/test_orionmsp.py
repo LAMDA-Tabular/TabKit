@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 import torch
 
+
 def table(classes, width, named):
     rng = np.random.default_rng(17)
     x = rng.normal(size=(36, width)).astype(np.float32)
@@ -59,6 +60,7 @@ def test_native_classifier(checkpoint, classes, width, members, named, source):
         device="cpu",
         n_estimators=members,
         norm_methods=["none", "power"],
+        inference_config={"COL_CONFIG": {"max_batch_cells": 72}, "ROW_CONFIG": {"max_batch_cells": 128}},
         n_jobs=2,
     ).fit(x, y)
     result = model.predict_proba(q)

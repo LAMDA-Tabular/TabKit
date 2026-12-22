@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import logging
 from functools import partial
 
 import torch
@@ -29,7 +28,6 @@ from .._tabpfn_shared.row_encoder import (
 from .._tabpfn_shared.runtime import (
     PerformanceOptions,
     TorchStandardScaler,
-    is_oom_error,
 )
 from .configuration_tabpfn_v3_5 import TabPFNV3p5Config
 from .layers import (
@@ -38,8 +36,6 @@ from .layers import (
     TransformerBlock,
     _DtypeMatchingRMSNorm,
 )
-
-_logger = logging.getLogger(__name__)
 
 
 class TabPFN35RowEncoder(TabPFNRowEncoder):
@@ -197,50 +193,6 @@ class TabPFN35RowEncoder(TabPFNRowEncoder):
             dim=-1,
         )
 
-    def _compute_all_inducing_hidden(
-        self,
-        dist_embedder_layers: nn.ModuleList,
-        x_train_BNC: torch.Tensor,
-        nan_ind_train_BNC: torch.Tensor,
-        ecdf_train_BNC: torch.Tensor,
-        y_col_emb_BNE: torch.Tensor | None,
-        col_chunk_size: int,
-        *,
-        enable_torch_compile: bool,
-    ) -> list[torch.Tensor]:
-        """Pre-compute inducing hidden states for every dist-embedder block.
-
-        Processes columns in chunks of *col_chunk_size* to avoid
-        materialising `(B*C_out, N_train, embedding_size)` all at once.
-        Takes the ungrouped train rows and groups each column chunk on the
-        fly, so the full grouped tensor is never resident.
-
-        Returns one `(B*C, num_inducing, embedding_size)` tensor per block.
-        """
-        num_columns = x_train_BNC.shape[2]
-        num_train = x_train_BNC.shape[1]
-        num_blocks = len(dist_embedder_layers)
-        # I: num inducing vectors.
-        # Collect (B, Cj, I, E) per column-chunk, per block
-        hidden_per_block: list[list[torch.Tensor]] = [[] for _ in range(num_blocks)]
-
-        for c0 in range(0, num_columns, col_chunk_size):
-            c1 = min(c0 + col_chunk_size, num_columns)
-            x_grouped_chunk_BNCjG = self._group_feature_cols(
-                x_train_BNC, nan_ind_train_BNC, ecdf_train_BNC, c0, c1
-            )
-            chunk_outputs_BCjIE = self._process_col_chunk(
-                x_grouped_chunk_BNCjG=x_grouped_chunk_BNCjG,
-                y_col_emb_BNE=y_col_emb_BNE,
-                num_train=num_train,
-                enable_torch_compile=enable_torch_compile,
-            )
-            for blk_idx, h in enumerate(chunk_outputs_BCjIE):
-                hidden_per_block[blk_idx].append(h)
-
-        # Concatenate and flatten column chunks (B * C_out, I, E) per block.
-        return [torch.cat(chunks, dim=1).flatten(0, 1) for chunks in hidden_per_block]
-
     def _preprocess_and_group(
         self,
         rows_RiBC: torch.Tensor,
@@ -315,17 +267,6 @@ class TabPFN35RowEncoder(TabPFNRowEncoder):
         (chunked path, where it is always computed as an intermediate).
         """
         num_train = y.shape[0]
-        if performance_options.use_chunkwise_inference and not self.training:
-            # A chunk holds a fixed number of cells summed over the batch, so a batch
-            # of ensemble members costs the memory of a single one and narrow inputs
-            # take more rows per chunk.
-            _, batch, columns = x_RiBC.shape
-            row_chunk_size = max(1, self.inference_chunk_cells // (batch * columns))
-            col_chunk_size = self.inference_col_chunk_size
-        else:
-            row_chunk_size = None
-            col_chunk_size = None
-
         if kv_cache is not None and not kv_cache.is_empty():
             rows_RiBC = x_RiBC if x_is_test_only else x_RiBC[num_train:]
             assert kv_cache.scaler_cache is not None
@@ -342,111 +283,38 @@ class TabPFN35RowEncoder(TabPFNRowEncoder):
             precomputed_hidden = None
             effective_num_train = num_train
 
-        num_rows, C = rows_RiBC.shape[0], rows_RiBC.shape[2]
-        use_chunks = row_chunk_size is not None and row_chunk_size < num_rows
-
-        # --- Preprocess + y col-embed (+ feature grouping on the full path). ---
-        # The chunked path defers grouping to the per-chunk loops so the full
-        # (B, Ri, C, G) tensor is never resident.
-        x_grouped_BRiCG: torch.Tensor | None = None
-        x_BRiC: torch.Tensor | None = None
-        nan_ind_BRiC: torch.Tensor | None = None
-        ecdf_BRiC: torch.Tensor | None = None
-        if use_chunks:
-            x_BRiC, nan_ind_BRiC, ecdf_BRiC, y_col_emb_BNE, scaler_stats = (
-                self._preprocess_no_group(
-                    rows_RiBC, y, num_train, scaler_cache, task_type
-                )
-            )
-        else:
-            x_grouped_BRiCG, y_col_emb_BNE, scaler_stats = self._preprocess_and_group(
+        row_chunk_size = self._row_chunk_size(rows_RiBC, performance_options)
+        columns = rows_RiBC.size(2)
+        if row_chunk_size is not None and row_chunk_size < len(rows_RiBC):
+            values, missing, ranks, targets, scaler_stats = self._preprocess_no_group(
                 rows_RiBC, y, num_train, scaler_cache, task_type
             )
 
-        # --- Phase 1: compute inducing hidden when chunking w/o a pre-built cache. ---
-        if use_chunks and precomputed_hidden is None:
-            eff_col_chunk = col_chunk_size if col_chunk_size is not None else C
-            while True:
-                try:
-                    precomputed_hidden = self._compute_all_inducing_hidden(
-                        self.feature_distribution_embedder.layers,
-                        x_BRiC[:, :num_train],
-                        nan_ind_BRiC[:, :num_train],
-                        ecdf_BRiC[:, :num_train],
-                        y_col_emb_BNE,
-                        eff_col_chunk,
-                        enable_torch_compile=performance_options.enable_torch_compile,
-                    )
-                    break
-                except RuntimeError as e:
-                    if not is_oom_error(e) or eff_col_chunk <= 1:
-                        raise
-                    torch.cuda.empty_cache()
-                    # `torch.mps.empty_cache()` raises where there is no MPS
-                    # backend, which would turn a recoverable OOM into a crash.
-                    if torch.backends.mps.is_available():
-                        torch.mps.empty_cache()
-                    eff_col_chunk //= 2
-                    _logger.warning("OOM: halving col_chunk_size to %d", eff_col_chunk)
-                    self.inference_col_chunk_size = eff_col_chunk
-
-        # --- Shared per-chunk loop: embed → dist-embedder → column-aggregator ---
-        # When not chunking, the single iteration covers all rows. force_recompute_layer
-        # and return_hidden only apply on the full path (see below).
-        is_full_path = not use_chunks and precomputed_hidden is None
-        effective_chunk_size = row_chunk_size if use_chunks else num_rows
-
-        while True:
-            parts: list[torch.Tensor] = []
-            inducing_hidden: list[torch.Tensor] | None = None
-            try:
-                for row_chunk_start in range(0, num_rows, effective_chunk_size):
-                    row_chunk_end = min(
-                        row_chunk_start + effective_chunk_size, num_rows
-                    )
-                    if x_grouped_BRiCG is not None:
-                        x_grouped_chunk = x_grouped_BRiCG[
-                            :, row_chunk_start:row_chunk_end
-                        ]
-                    else:
-                        x_grouped_chunk = self._group_features(
-                            x_BRiC[:, row_chunk_start:row_chunk_end],
-                            nan_ind_BRiC[:, row_chunk_start:row_chunk_end],
-                            ecdf_BRiC[:, row_chunk_start:row_chunk_end],
-                        )
-                    row_embedding_chunk, chunk_hidden = self._process_row_chunk(
-                        x_grouped_chunk_BRjCG=x_grouped_chunk,
-                        y_col_emb=y_col_emb_BNE,
-                        chunk_start=row_chunk_start,
-                        chunk_end=row_chunk_end,
-                        effective_num_train=effective_num_train,
-                        precomputed_hidden=precomputed_hidden,
-                        save_peak_memory_factor=performance_options.save_peak_memory_factor,
-                        force_recompute_layer=performance_options.force_recompute_layer,
-                        enable_torch_compile=performance_options.enable_torch_compile,
-                        return_inducing_hidden=return_inducing_hidden,
-                        is_full_path=is_full_path,
-                    )
-                    if chunk_hidden is not None:
-                        inducing_hidden = chunk_hidden
-                    parts.append(row_embedding_chunk)
-                break
-            except RuntimeError as e:
-                if not is_oom_error(e) or not use_chunks or effective_chunk_size <= 1:
-                    raise
-                parts.clear()
-                torch.cuda.empty_cache()
-                effective_chunk_size //= 2
-                _logger.warning(
-                    "OOM: halving row_chunk_size to %d", effective_chunk_size
+            def column_group(start, stop, width):
+                return self._group_feature_cols(
+                    values[:, :num_train], missing[:, :num_train], ranks[:, :num_train], start, stop
                 )
-                # Stored as cells summed over the batch, as it is configured.
-                self.inference_chunk_cells = effective_chunk_size * batch * columns
 
-        if use_chunks:
-            inducing_hidden = precomputed_hidden
-        x_BRiClE = parts[0] if len(parts) == 1 else torch.cat(parts, dim=1)
-        return x_BRiClE, inducing_hidden, scaler_stats
+            def row_group(start, stop):
+                return self._group_features(
+                    values[:, start:stop], missing[:, start:stop], ranks[:, start:stop]
+                )
+        else:
+            grouped, targets, scaler_stats = self._preprocess_and_group(
+                rows_RiBC, y, num_train, scaler_cache, task_type
+            )
+            column_group = None
+
+            def row_group(start, stop):
+                return grouped[:, start:stop]
+
+        embeddings, summaries = self._encode_groups(
+            rows_RiBC, effective_num_train, targets, precomputed_hidden,
+            num_columns=columns, column_group=column_group, row_group=row_group,
+            options=performance_options, return_hidden=return_inducing_hidden,
+            row_chunk_size=row_chunk_size,
+        )
+        return embeddings, summaries, scaler_stats
 
 
 ECDF_CONTEXT_DTYPE: torch.dtype = torch.float32

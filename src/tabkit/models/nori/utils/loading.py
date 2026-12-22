@@ -2,22 +2,7 @@ from __future__ import annotations
 
 import os
 
-import torch
 from tabkit.models.nori.layers.transformer import FeaturesTransformer
-
-
-def _safe_torch_load(path):
-    """Load a checkpoint without executing code embedded in it.
-
-    ``weights_only=True`` uses torch's restricted unpickler — it reconstructs
-    only tensors and plain data (dicts/lists/primitives), never arbitrary
-    classes or callables — so a malicious checkpoint cannot run code on load.
-    The public checkpoint is slim (``model_config`` dict + state-dict tensors)
-    and loads under this restriction with no allowlist.
-
-    The local runtime accepts public weights and plain architecture metadata.
-    """
-    return torch.load(path, map_location="cpu", weights_only=True)
 
 
 # The attention-scale flags and their defaults. ``finalize_arch_config`` stamps
@@ -190,76 +175,3 @@ def get_stored_inference_config(checkpoint: dict, model_path) -> dict | None:
             f"got {type(stored).__name__}"
         )
     return {"name": str(stored.get("name", "unnamed")), "members": stored["members"]}
-
-
-def load_model(model_path, mask_prediction: bool = False, base_config_path: str = None, native_rms_norm: bool = True):
-    """Load a Nori checkpoint for inference.
-
-    ``native_rms_norm`` selects PyTorch's fused ``F.rms_norm`` over the
-    decomposed pow/mean/rsqrt/mul chain. It defaults to True because every
-    inference and evaluation path reaches the model through this function, so
-    this is the one place that turns the kernel on everywhere. Measured on
-    1k/4k/8k-row tables: R2 shift <= 2e-5, largest per-row difference one bf16
-    ulp under autocast. Pass False to reproduce the historical path bit-for-bit.
-
-    Training does NOT come through here (the trainer builds via build_model),
-    so this default cannot silently change a training run.
-    """
-    state_dict = _safe_torch_load(model_path)
-
-    # Support both pretrained (.ckpt) and training checkpoint (.pt) formats
-    if "model_config" in state_dict:
-        # Training checkpoint format (new): has architecture config embedded.
-        # `model_config` is the architecture record -- read it and nothing else.
-        # `state_dict['config']` is the TrainingConfig (hyperparameters, no
-        # architecture); merging it in here would make the resolved QASS mode a
-        # function of the container format instead of the model.
-        config = state_dict["model_config"]
-        weights = state_dict.get("ema_state_dict") or state_dict["model_state_dict"]
-    elif "model_state_dict" in state_dict:
-        # Training checkpoint format (legacy): no model_config saved
-        # Fall back to extracting config from base pretrained checkpoint
-        if base_config_path is None:
-            raise KeyError(
-                f"Training checkpoint at {model_path} does not contain 'model_config'. "
-                "Provide base_config_path pointing to the pretrained .ckpt file."
-            )
-        print(f"Loading model architecture config from {base_config_path}")
-        base_state = _safe_torch_load(base_config_path)
-        config = base_state["config"]
-        weights = state_dict.get("ema_state_dict") or state_dict["model_state_dict"]
-    else:
-        # Pretrained .ckpt format: {'state_dict': ..., 'config': ...}
-        config = state_dict["config"]
-        weights = state_dict["state_dict"]
-
-    # Copy before mutating: `config` is a dict embedded in the loaded checkpoint,
-    # and callers (e.g. the eval harness) reuse that object.
-    config = dict(config)
-    if mask_prediction and bool(config.get("omit_feature_decoder", False)):
-        raise ValueError(
-            "mask_prediction=True requires a checkpoint with feature_decoder; "
-            "this checkpoint explicitly omits that head"
-        )
-    config["mask_prediction"] = mask_prediction
-
-    # Strip torch.compile "_orig_mod." prefix if present
-    if any(k.startswith("_orig_mod.") for k in weights):
-        weights = {k.removeprefix("_orig_mod."): v for k, v in weights.items()}
-
-    model = build_model(config)
-    model.load_state_dict(weights)
-    # A release checkpoint may carry the inference config it was evaluated with
-    # ({"name": ..., "members": [...]}, written by ci/convert_checkpoint.py). The predictor
-    # uses it when the caller passes no config; None means the file carries none.
-    model.stored_inference_config = get_stored_inference_config(state_dict, model_path)
-
-    if native_rms_norm:
-        from tabkit.models.nori.layers.layer import RMSNorm
-
-        for module in model.modules():
-            if isinstance(module, RMSNorm):
-                module.use_native = True
-
-    model.eval()
-    return model

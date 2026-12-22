@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from typing import TYPE_CHECKING
 
 import torch
 from torch import Tensor
 
 from ....modeling_utils import input_grad_enabled
-from ..nn.cache import BlockCache
 from ..nn.ecdf import WeightedECDF
 from ..nn.frequency import FrequencyWeights
-from ..nn.model import Model
-from ..nn.model_config import ROW_LATENTS
 from .cache import ContextCache
 from .chunks import retain_tiled_direct_outputs
 from .column import ColumnRunner, FeatureEmbeddingRunner, column_features, fit_column_context
@@ -26,6 +24,10 @@ from .recompute import RecomputeRunner
 from .row import RowRunner
 
 
+if TYPE_CHECKING:
+    from ..modeling_causilo_1_5 import Causilo15Network
+
+
 class ModelRunner:
     """Run one model's column, row and prediction stages.
 
@@ -33,7 +35,7 @@ class ModelRunner:
     predictions on that model. Stage plans belong to each call.
     """
 
-    def __init__(self, model: Model, device: torch.device):
+    def __init__(self, model: Causilo15Network, device: torch.device):
         if not input_grad_enabled() and any(block.training for block in model.modules()):
             raise ValueError("ModelRunner requires model.eval().")
         self.model = model
@@ -42,34 +44,6 @@ class ModelRunner:
         self.row = RowRunner(model.row, device)
         self.columns = ColumnRunner(model.columns, device)
         self.prediction = PredictionRunner(model.prediction, device)
-
-    def _encode_rows(
-        self,
-        features: Tensor,
-        targets: Tensor | None,
-        *,
-        context: Tensor | WeightedECDF | None = None,
-        cache: BlockCache | None = None,
-        weights: FrequencyWeights | None = None,
-    ) -> Tensor:
-        context_rows = targets.shape[-1] if targets is not None else None
-        # A cached query uses FP32 ECDF features even inside a mixed-precision replay.
-        with torch.autocast(self.device.type, enabled=False) if cache is not None else nullcontext():
-            features = self.feature_embedding(features, targets, context=context, weights=weights)
-        latents = None
-        last = self.model.config.column_depth - 1
-        for index in range(last + 1):
-            features = self.columns(
-                features, index, context_rows, cache=cache, weights=weights,
-            )
-            updated = self.row.refine(features, latents, index)
-            if index != last:
-                latents, features = updated.split((ROW_LATENTS, features.shape[-2]), dim=-2)
-                # Keep the latent prefix without retaining the full grid through the next row layer.
-                latents = latents.contiguous()
-                del updated
-        del features, latents
-        return self.row.pool(updated)
 
     def predict(
         self,
@@ -115,7 +89,7 @@ class ModelRunner:
     ) -> Tensor:
         context_rows = targets.shape[1]
         assert context_rows <= table.shape[1], "Number of training samples exceeds total samples"
-        rows = self._encode_rows(column_features(table), targets, weights=weights)
+        rows = self.model.encode_rows(column_features(table), targets, stages=self, weights=weights)
         return self.prediction(rows, targets, num_classes=num_classes, weights=weights)
 
     def build_cache(
@@ -156,7 +130,9 @@ class ModelRunner:
             column_ecdf_context=context.values if weighted_ecdf else context,
             column_ecdf_cumulative=context.cumulative if weighted_ecdf else None,
         )
-        rows = self._encode_rows(features, targets, context=context, cache=cache.columns, weights=weights)
+        rows = self.model.encode_rows(
+            features, targets, stages=self, context=context, cache=cache.columns, weights=weights,
+        )
         cache.prediction = self.prediction.build_cache(rows, targets, weights=weights, cache_mode=cache_mode)
         return cache
 
@@ -183,7 +159,9 @@ class ModelRunner:
             WeightedECDF(cache.column_ecdf_context, cache.column_ecdf_cumulative)
             if cache.column_ecdf_cumulative is not None else cache.column_ecdf_context
         )
-        return self._encode_rows(column_features(table), None, context=context, cache=cache.columns, weights=weights)
+        return self.model.encode_rows(
+            column_features(table), None, stages=self, context=context, cache=cache.columns, weights=weights,
+        )
 
     @staticmethod
     def host_prediction_bytes(cache: ContextCache) -> int:

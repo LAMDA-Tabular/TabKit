@@ -12,7 +12,7 @@ import torch
 from torch import Tensor
 from torch.utils._pytree import tree_map_only
 
-from ....nn.kv_cache import KVCache as LayerKVCache, KVCacheEntry, LayerInputCache
+from ....nn.kv_cache import KVCache as LayerKVCache, KVCacheEntry, LayerInputCache, QuantizedProjection
 
 
 @dataclass
@@ -248,35 +248,13 @@ class LatticeCache:
             num_classes=self.num_classes,
         )
 
-    @staticmethod
-    def concat(caches: List[LatticeCache], dim: int = 0) -> LatticeCache:
-        """Concatenate multiple LatticeCache objects along the batch dimension.
 
-        Parameters
-        ----------
-        caches : List[LatticeCache]
-            Caches to concatenate.
-
-        dim : int, default=0
-            Dimension to concatenate along (batch dimension).
-
-        Returns
-        -------
-        LatticeCache
-            New cache with concatenated ``col_cache`` and ``icl_cache`` tensors.
-        """
-        col_caches = [c.col_cache for c in caches if c.col_cache is not None]
-        row_reprs = [c.row_repr for c in caches if c.row_repr is not None]
-        icl_caches = [c.icl_cache for c in caches if c.icl_cache is not None]
-
-        total_batch = sum(c.train_shape[0] for c in caches)
-        train_size = caches[0].train_shape[1]
-        n_features = caches[0].train_shape[2]
-
-        return LatticeCache(
-            col_cache=KVCache.concat(col_caches, dim=dim) if col_caches else KVCache(),
-            row_repr=torch.cat(row_reprs, dim=dim) if row_reprs else None,
-            icl_cache=type(icl_caches[0]).concat(icl_caches, dim=dim) if icl_caches else KVCache(),
-            train_shape=(total_batch, train_size, n_features),
-            num_classes=caches[0].num_classes,
-        )
+def cache_on_device(cache, device):
+    """Stage an explicit replay cache without changing the fitted state."""
+    if cache is None or not cache.kv:
+        return cache
+    entry = next(iter(cache.kv.values()))
+    key = entry["rows"] if isinstance(cache, LayerInputCache) else entry.key
+    if isinstance(key, QuantizedProjection):
+        key = key.data
+    return cache if key is None or key.device == device else cache.to(device)

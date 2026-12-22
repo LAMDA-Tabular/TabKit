@@ -5,9 +5,9 @@ from __future__ import annotations
 import torch
 
 from ...._pinned_memory import try_pin
+from ....batching import cuda_available_bytes
 from ..layers.kv_cache import LatticeCache
-
-from .cache_residency import available_bytes, on_cuda
+from .cache_residency import on_cuda
 
 
 class CacheWriter:
@@ -20,13 +20,16 @@ class CacheWriter:
     def __init__(self, reference: LatticeCache, members: int, *, destination="cpu"):
         self.members = members
         self.written = 0
-        self.device = next(reference.tensors()).device
         self.destination = torch.device(destination)
+        # Offloaded column outputs can leave support state on both CPU and CUDA.
+        self.copy_device = self.destination if self.resident else next(
+            (t.device for t in reference.tensors() if t.is_cuda), self.destination
+        )
         self.cache = None
         self._non_blocking = self.resident
         if self.resident and reference.train_shape[0] == members:
             return
-        if not self.resident and self.device.type == "cuda":
+        if not self.resident and self.copy_device.type == "cuda":
             size = reference.size_bytes() // reference.train_shape[0] * members
             self.cache = try_pin(size, lambda: self._allocate(reference, pin=True))
             self._non_blocking = self.cache is not None
@@ -55,13 +58,16 @@ class CacheWriter:
 
     @classmethod
     def for_fit(cls, estimator, source, members):
+        if not estimator._uses_adaptive_cache():
+            # A fixed resident group should not take a trip through host memory.
+            return cls(source, members, destination=estimator.device_)
         if estimator.device_.type == "cuda" and estimator.kv_cache_device == "auto":
             device = next(source.tensors()).device
             if device.type == "cuda" and all(t.device == device for t in source.tensors()):
                 existing = estimator.model_kv_cache_.values()
                 resident = sum(cache.size_bytes() for cache in existing if on_cuda(cache))
                 incoming = source.size_bytes() // source.train_shape[0] * members
-                budget = (available_bytes(device) + resident) // 4
+                budget = (cuda_available_bytes(device) + resident) // 4
                 if incoming + sum(cache.size_bytes() for cache in existing) <= budget:
                     if source.train_shape[0] == members:
                         return cls(source, members, destination=device)
@@ -84,8 +90,8 @@ class CacheWriter:
         if self.cache is None:
             if source.train_shape[0] != self.members or end != self.members:
                 raise ValueError("Direct cache requires all ensemble members")
-            self.cache = self._make_cache(source, torch.Tensor.contiguous)
-            torch.cuda.current_stream(self.device).synchronize()
+            self.cache = self._make_cache(source, lambda t: t.to(self.destination).contiguous())
+            torch.cuda.current_stream(self.copy_device).synchronize()
             self.written = end
             return
         if source.train_shape != (end - start, *self.cache.train_shape[1:]):
@@ -101,8 +107,8 @@ class CacheWriter:
             for dst, src in pairs:
                 dst.copy_(src, non_blocking=self._non_blocking)
         finally:
-            if self.device.type == "cuda":
-                torch.cuda.current_stream(self.device).synchronize()
+            if self.copy_device.type == "cuda":
+                torch.cuda.current_stream(self.copy_device).synchronize()
         self.written = end
 
     def spill(self):

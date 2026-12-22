@@ -68,7 +68,7 @@ Use [model metadata](models.md#find-a-model) to check declared capabilities. Aft
 | Per-member views and order | [NumericalViews](../src/tabkit/preprocessing/transforms.py), [EnsembleMember and fit_feature_orders](../src/tabkit/preprocessing/ensemble.py), [gather_columns](../src/tabkit/preprocessing/column_ops.py) |
 | Prediction pooling and distributions | [Postprocessing](../src/tabkit/postprocessing.py), [task results](../src/tabkit/task.py), [predictive distributions](../src/tabkit/distributions.py) |
 | Observing member outputs | [Callbacks](../src/tabkit/callbacks.py), including `observe_members`, `grouped_members` and `member_block` |
-| Scheduling and transfers | [Batch sizing](../src/tabkit/batching.py), [contexts](../src/tabkit/context.py), [member caches](../src/tabkit/member_cache.py), [CPU thread limits](../src/tabkit/inference/threads.py) |
+| Scheduling and transfers | [Batch sizing](../src/tabkit/batching.py), [encoder stages](../src/tabkit/stage_batching.py), [contexts](../src/tabkit/context.py), [member caches](../src/tabkit/member_cache.py), [CPU thread limits](../src/tabkit/inference/threads.py) |
 | Encoder activation storage | [Fit workspaces](../src/tabkit/fit_offload.py) for cached fits and [ActivationManager](../src/tabkit/activation_offload.py) for staged encoders |
 | Transformer blocks | [Packed multi-head attention](../src/tabkit/nn/multihead.py), [projections and residuals](../src/tabkit/nn/transformer.py), [RoPE](../src/tabkit/nn/rotary.py), [query scaling](../src/tabkit/nn/ssmax.py), [SwiGLU](../src/tabkit/nn/swiglu.py) |
 | Attention, KV formats and compilation | [Attention dispatcher](../src/tabkit/nn/attention.py), [KV codecs](../src/tabkit/nn/kv_cache.py), [compile regions](../src/tabkit/compilation.py) |
@@ -81,11 +81,13 @@ Use [model metadata](models.md#find-a-model) to check declared capabilities. Aft
 
 ## Model implementations
 
-Start in a family's `modeling_<family>.py` for task heads and checkpoint loading. The links below go to the modules that define the computation. For a new variant, change the stage that differs and keep its inputs, outputs and cache layout explicit.
+Start in `modeling_<family>.py` for the network and task heads. [`TabModel.forward_tables`](../src/tabkit/modeling_utils.py) takes encoded features shaped `[batch, support + query rows, columns]` and labels for the support prefix. Output starts with `[batch, query rows]`. Adapt a different native layout in `_forward_tables` so callers can switch models without transposing inputs.
+
+Keep dimensions in `configuration_<family>.py`, checkpoint sources and presets in `inference.py`, and fitted transforms, ensembles and context assembly in `processing_<family>.py`. Decode family-specific checkpoint keys before calling `TabModel._from_network_state`. Its strict load targets `model.network` by default. Pass `whole_model=True` for layers registered directly on the backbone. Keep the neural computation visible in the model and delegate scheduling to the shared runtime. The links below point to the layers that distinguish each architecture.
 
 | Family | Where to change the architecture |
 |---|---|
-| [Causilo](../src/tabkit/models/causilo/model.py) and [1.5](../src/tabkit/models/causilo_1_5/nn/model.py) | Each generation assembles its own column, row and prediction layers under `nn/`. |
+| [Causilo](../src/tabkit/models/causilo/model.py) and [1.5](../src/tabkit/models/causilo_1_5/modeling_causilo_1_5.py) | Follow `Causilo15Network.encode_rows` for interleaved column and row updates. The [runner](../src/tabkit/models/causilo_1_5/execution/runner.py) selects direct execution or recomputation. |
 | [EXAONE-Tabular](../src/tabkit/models/exaone_tabular/modeling_exaone_tabular.py) | Set `label_encoder_class` to choose how targets enter the cross-axis transformer. |
 | [FTFM](../src/tabkit/models/ftfm/modeling_ftfm.py) | Follow `FactorizedLayer` from summary attention to the row update and `ClassificationReadout`. |
 | [Inpriora](../src/tabkit/models/inpriora/layers/stages.py) | Inspect the column, row, refinement and ICL stages. The [network](../src/tabkit/models/inpriora/modeling_inpriora.py) gates the refinement update. |
@@ -97,7 +99,7 @@ Start in a family's `modeling_<family>.py` for task heads and checkpoint loading
 | [Orion-MSP](../src/tabkit/models/orionmsp/layers/attention.py) | Split support and query attention over the same labeled prefix. |
 | [SAP-RPT-OSS](../src/tabkit/models/sap_rpt_oss/layers/torch_model.py) | `RPT` combines cell embeddings with two-dimensional attention. |
 | [Seldon](../src/tabkit/models/seldon/attention.py) | Inspect query scaling and the output projection used by joint and cached attention. |
-| [TabAbax](../src/tabkit/models/tababax/layers/model.py) | Follow the [Fourier projection](../src/tabkit/models/tababax/layers/embedding.py) through row interaction to the ICL decoder. |
+| [TabAbax](../src/tabkit/models/tababax/layers/model.py) | Follow the [Fourier projection](../src/tabkit/models/tababax/layers/embedding.py) through two passes of column and row attention. The [context](../src/tabkit/models/tababax/processing_tababax.py) retains both column caches in one group. |
 | [TabDPT](../src/tabkit/models/tabdpt/network.py), [Turbo](../src/tabkit/models/tabdpt_turbo/modeling_tabdpt_turbo.py) and [1.3](../src/tabkit/models/tabdpt_v1_3/modeling_tabdpt_v1_3.py) | Turbo and 1.3 define their target encoders separately. Override `block_class` to specialize their [row transformer](../src/tabkit/models/_tabdpt_shared/v2_layers.py). |
 | [TabFM](../src/tabkit/models/tabfm/layers.py) | `Block.forward` applies post-attention normalization before residual addition and supports masked attention. |
 | [TabH2O](../src/tabkit/models/tabh2o/layers/model.py) | Inspect how column embedding, row interaction and ICL use the target encoders. |
@@ -106,7 +108,7 @@ Start in a family's `modeling_<family>.py` for task heads and checkpoint loading
 | [TabPFN-3](../src/tabkit/models/tabpfn_v3/modeling_tabpfn_v3.py) and [3.5](../src/tabkit/models/tabpfn_v3_5/modeling_tabpfn_v3_5.py) | Each generation defines its row encoder, ICL stack and task decoding around a [shared forward pass](../src/tabkit/models/_tabpfn_shared/v3_backbone.py). |
 | [TabSil-1.5](../src/tabkit/models/tabsil_1_5/network.py) | `TabSilNetwork` assembles Fourier cells, target encoders and a retrieval decoder. |
 | [TabSwift](../src/tabkit/models/tabswift/modeling_tabswift.py) | `GatedAttention` applies a headwise or elementwise gate to ICL attention. |
-| [Xiaomi-TabLDM](../src/tabkit/models/tabldm/modeling_tabldm.py) | The network supplies dual-stream columns, attention residuals and a mixture of experts through the TabICL stage builders. |
+| [Xiaomi-TabLDM](../src/tabkit/models/tabldm/modeling_tabldm.py) | The network supplies dual-stream columns, attention residuals and a mixture of experts. Its [processor](../src/tabkit/models/tabldm/processing_tabldm.py) masks columns missing across the query table. |
 
 ## Shared operators
 
@@ -125,6 +127,7 @@ For tensor-only work, implement the [forward contract](native-model-adaptation.m
 | Numerical classification logits or regression means | `NumericalICLConfig`, `NumericalICLModel` or `CachedNumericalICLModel` | `forward` for joint execution or `encode_support` and `decode_query` for cached execution. [Example](../examples/add_model.py) |
 | Numerical data with fixed support rows | [NumericalEnsembleSupport and CachedNumericalSupport](../src/tabkit/models/_numerical_support.py) | Output kind, optional `can_cache_support` and KV layout. See [TabDPT](../src/tabkit/models/_tabdpt_shared/context.py) and [TabPFN](../src/tabkit/models/_tabpfn_shared/processing.py). |
 | One member recipe for joint forward, prefill and cached queries | [MemberwiseKVContext](../src/tabkit/models/_member_icl.py) | Fitted recipe, group `_run` and `_pool`. See [Kumo](../src/tabkit/models/kumo/processing_kumo.py) and [TabFM](../src/tabkit/models/tabfm/processing_tabfm.py). |
+| Independent column, row or ICL batches | [EncoderStages and StageRunner](../src/tabkit/stage_batching.py) | Resolve `EncoderStages.for_table` at fit or reload. Supply the stage forward, independent axes and cache writes. |
 | Column encoder, row encoder, ICL and quantile head | [QuantileICLContext](../src/tabkit/models/_quantile_icl.py) | Stage settings and cache packing. See [TabICLv2](../src/tabkit/models/_tabicl_shared/processing.py) and [Lattice](../src/tabkit/models/lattice/processing_lattice.py). |
 | Numerical views with cyclic label shifts | [ShiftedMemberContext](../src/tabkit/models/_member_icl.py) | Label schedule, group forward and cache. See [TabSwift](../src/tabkit/models/tabswift/processing_tabswift.py) and [OrionMSP](../src/tabkit/models/orionmsp/processing_orionmsp.py). |
 | Specialized networks or retrieval | [MemberBatchContext](../src/tabkit/context.py) | Group state and query decoding. For query-dependent retrieval, cache only the reusable support rows or index. |

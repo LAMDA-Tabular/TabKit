@@ -42,10 +42,9 @@ from tabkit.models.lightpfn.device import kind, resolve_device
 from ..member_groups import CachedMembers, prediction_members
 from ..layers.network import LightPFN, PermutedTable
 from ..layers._triton_ops import _is_oom
-from ....batching import request_batch_rows
+from ....batching import cuda_available_bytes, request_batch_rows
 from ..._lightpfn_shared.batching import bounded_query_rows
 from ..._lightpfn_shared.layers import fuse_enabled
-from ..layers.blocks import cuda_spare_bytes
 from ..._lightpfn_shared.precision import (owned_for_move, shared_fp16_view,
                                 shared_inference_nets, source_state)
 from .views import (MAX_FEATURES, WIDE_FEATURE_CAP, _EMPTY_CAT_PERM, _EMPTY_VIEW, active_columns, apportion,
@@ -117,7 +116,7 @@ def _dynamic_gpu_group(n, m, n_members, net, device, batch_cells):
     icl_dim = int(getattr(cfg, "icl_dim", 256))
     # Per-member peak working bytes: fp16 cell buffer + norm scratch + fp32 ICL activations.
     est_bytes = n * m * E * 4 + n * icl_dim * 12
-    budget = int(0.30 * cuda_spare_bytes(device))
+    budget = int(0.30 * cuda_available_bytes(device))
     g = max(1, budget // max(1, est_bytes))
     max_rows = GPU_BATCH_ROWS
     try:
@@ -136,7 +135,7 @@ def _gpu_query_rows(n_q, m, B, base_rows, default_rows, net, device, oom_rows=No
         return base_rows
     if kind(str(device).strip().lower()) != "cuda":
         return base_rows
-    spare = cuda_spare_bytes(device)
+    spare = cuda_available_bytes(device)
     E = int(getattr(getattr(net, "cfg", None), "col_dim", 128))
     target_cells = 2_000_000 if spare >= (20 << 30) else 512_000
     cell_rows = target_cells // max(1, B * max(1, m))
@@ -1090,7 +1089,7 @@ class LightPFNClassifier(LightPFNClassPooling, ClassifierMixin, BaseEstimator):
         tdev = self._tensor_device()
         y_gpu = _to_gpu(y, tdev).long()
         if big:  # the IQR table replaces X_gpu in place after the raw members (_iqr_table)
-            spare = cuda_spare_bytes(tdev)
+            spare = cuda_available_bytes(tdev)
             x_bytes = X.nbytes
             r_bytes = X.size * 2
             icl_bytes = self._icl_bytes(net, len(X))
@@ -1138,7 +1137,7 @@ class LightPFNClassifier(LightPFNClassPooling, ClassifierMixin, BaseEstimator):
             srt = srt.clone()
         else:
             need = srt.numel() * srt.element_size() + self._icl_bytes(net, X_gpu.shape[0])
-            if cuda_spare_bytes(tdev) < 1.15 * need:
+            if cuda_available_bytes(tdev) < 1.15 * need:
                 self._offload_contexts(0)
             else:
                 srt = srt.clone()
@@ -1266,7 +1265,7 @@ class LightPFNClassifier(LightPFNClassPooling, ClassifierMixin, BaseEstimator):
                 n_sub, m_sub = x_sel.shape
                 if (n_sub * m_sub >= BIG_TABLE_CELLS and acat is None and isinstance(net, LightPFN)
                         and fuse_enabled("bigtable") and fuse_enabled("sharestats")):
-                    spare = cuda_spare_bytes(tdev)
+                    spare = cuda_available_bytes(tdev)
                     use_r = fuse_enabled("rtrain")
                     x_b, r_b, icl_b = x_sel.numel() * 4, x_sel.numel() * 2, self._icl_bytes(net, n_sub)
                     offload_srt = (fuse_enabled("offloadsorted")
@@ -1349,7 +1348,7 @@ class LightPFNClassifier(LightPFNClassPooling, ClassifierMixin, BaseEstimator):
                         need_vram = (1.15 * self._icl_bytes(net, n_ctx) if big
                                      else 1.25 * (len(part) * n_ctx * m_act * getattr(net.cfg, "col_dim", 128) * 4
                                                   + self._icl_bytes(net, n_ctx)))
-                        if cuda_spare_bytes(tdev) < need_vram:
+                        if cuda_available_bytes(tdev) < need_vram:
                             self._offload_contexts(0, shared_ids)
                     if big and gviews.any() and X_iqr_gpu is None:
                         X_iqr_gpu, iqr_stats = self._iqr_table(net, X_gpu, raw_stats)
@@ -1535,7 +1534,7 @@ class LightPFNClassifier(LightPFNClassPooling, ClassifierMixin, BaseEstimator):
             spare = 0
             onepass_cells = cells
             if on_cuda and is_torch_net:
-                spare = cuda_spare_bytes(tdev)
+                spare = cuda_available_bytes(tdev)
                 if X_tr.nbytes <= int(0.25 * spare):
                     X_tr_gpu = _to_gpu(X_tr, tdev)
                 if X_test.nbytes <= min(QUERY_RESIDENT_BYTES, int(0.15 * spare)):
@@ -2163,7 +2162,7 @@ class LightPFNClassifier(LightPFNClassPooling, ClassifierMixin, BaseEstimator):
                 memo = {k: v for k, v in memo.items() if k in shared}  # the statistics of the previous estimator
                 srt = ctx.stats.get("sorted")
                 keep_srt_cpu = (isinstance(srt, torch.Tensor) and srt.device.type == "cpu"
-                                and srt.numel() * srt.element_size() > int(0.40 * cuda_spare_bytes(tdev)))
+                                and srt.numel() * srt.element_size() > int(0.40 * cuda_available_bytes(tdev)))
                 if keep_srt_cpu:
                     memo[id(srt)] = (srt, srt)  # keep sorted table on CPU only when VRAM is tight
                 ctx = _to_device(ctx, tdev, memo=memo)

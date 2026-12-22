@@ -4,7 +4,6 @@ from ...batching import forward_query_batches, request_batch_rows
 from ...nn.kv_cache import LayerInputCache
 from ...task import DEFAULT_QUANTILES
 from .._quantile_icl import QuantileICLContext
-from .inference import stage_config
 
 
 def _cache_tree(cache):
@@ -44,7 +43,6 @@ def _as_cache(tree):
 
 
 class TabICLContext(QuantileICLContext):
-    stage_config = staticmethod(stage_config)
     pack_cache = staticmethod(_cache_tree)
     unpack_cache = staticmethod(_as_cache)
 

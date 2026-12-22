@@ -21,8 +21,7 @@ from torch import Tensor, nn
 from ....nn.embeddings import ScaledBiasLinear
 from ....nn.set_transformer import CachedSetTransformer
 from ..._tabicl_shared.layers.embedding import ColEmbedding as TabICLColEmbedding
-from .inference import InferenceManager
-from .inference_config import InferenceConfig
+from ....stage_batching import EncoderStages, StageRunner
 from .layers import MultiheadAttentionBlock
 
 
@@ -140,7 +139,7 @@ class ColInteraction(nn.Module):
 
         self.out_proj = nn.Linear(embed_dim, embed_dim)
         self.out_ln = nn.LayerNorm(embed_dim, bias=not bias_free_ln)
-        self.inference_mgr = InferenceManager(
+        self.inference_mgr = StageRunner(
             enc_name="tf_col", out_dim=embed_dim, out_no_seq=False
         )
 
@@ -162,7 +161,7 @@ class ColInteraction(nn.Module):
             out = self._compute_chunk(**inputs)
         else:
             if mgr_config is None:
-                mgr_config = InferenceConfig().COL_CONFIG
+                mgr_config = EncoderStages().COL_CONFIG
             self.inference_mgr.configure(**mgr_config)
             out = self.inference_mgr(self._compute_chunk, inputs=inputs)
         return out.transpose(1, 2)
@@ -174,5 +173,4 @@ class ColEmbedding(TabICLColEmbedding):
     projection_cls = FourierFeatureEmbedding
     attention_block = MultiheadAttentionBlock
     norm_cls = nn.LayerNorm
-    manager_cls = InferenceManager
-    config_cls = InferenceConfig
+    manager_cls = StageRunner

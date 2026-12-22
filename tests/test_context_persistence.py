@@ -83,6 +83,15 @@ def test_fitted_context_roundtrip_and_invalidation():
     with pytest.raises(RuntimeError, match="Model changed"):
         pickle.dumps(restored_ctx)
 
+    # A weight update also invalidates an offloaded context before its next transfer.
+    with torch.no_grad():
+        next(head.parameters()).add_(0.01)
+    assert ctx.cache_info().status == "stale"
+    with pytest.raises(RuntimeError, match="Model changed"):
+        ctx.predict(x[:2])
+    with pytest.raises(RuntimeError, match="Model changed"):
+        ctx.prefetch()
+
 
 def _fit_tiny_kumo(
     tmp_path,
@@ -303,53 +312,3 @@ def test_tabarena_retained_and_discarded_fold(tmp_path, monkeypatch, cache_conte
     gc.collect()
     assert head() is None and data() is None
     assert type(model).load(restored.save()).model is None
-
-
-@pytest.mark.parametrize("task", ["classification", "regression"])
-@pytest.mark.parametrize("cache_context", [False, True])
-def test_tabarena_tabiclv2_release_roundtrip(tmp_path, task, cache_context):
-    import os
-
-    path = os.getenv(
-        "TABICL_CLASSIFIER" if task == "classification" else "TABICL_REGRESSOR"
-    )
-    if not path:
-        pytest.skip("Set TABICL_CLASSIFIER and TABICL_REGRESSOR to the release weights")
-    pytest.importorskip("autogluon.tabular")
-    from tabkit.integrations.tabarena import NativeTabArenaModel
-
-    classification = task == "classification"
-    forward_numerics = "sdm" if cache_context else "tabicl"
-    model = NativeTabArenaModel(
-        path=str(tmp_path),
-        name="TabICLv2",
-        problem_type="binary" if classification else "regression",
-        eval_metric="roc_auc" if classification else "root_mean_squared_error",
-        hyperparameters={
-            "model_name": "TabICLv2",
-            "forward_numerics": forward_numerics,
-            "weights_dir": path,
-            "cache_device": "cpu_members",
-            "cache_context": cache_context,
-            "num_estimators": 2,
-            "estimator_batch_size": 1,
-        },
-    )
-    x = pd.DataFrame(
-        {"value": np.arange(24, dtype=float), "kind": pd.Categorical(["a", "b"] * 12)}
-    )
-    y = pd.Series(np.arange(len(x)) % 2 if classification else np.sin(x.value))
-    model.fit(X=x, y=y, num_cpus=2, num_gpus=0)
-    assert model.model.context.kind == ("repr" if cache_context else "support")
-    assert (model.model.context._state.network is model.model.head.network) == (
-        not cache_context
-    )
-    with model.model.head.prepare_support(x, y) as public_context:
-        assert public_context._state.network is not model.model.head.network
-    assert (model.model.context.cache_bytes > 0) == cache_context
-    expected = model.predict_proba(x.iloc[:4])
-    assert expected.shape == (4,) and np.isfinite(expected).all()
-    restored = type(model).load(model.save())
-    assert restored.model.head.config.forward_numerics == forward_numerics
-    assert restored.model.head.network.row_interactor.tf_row.rope.sdm_numerics == cache_context
-    np.testing.assert_array_equal(restored.predict_proba(x.iloc[:4]), expected)

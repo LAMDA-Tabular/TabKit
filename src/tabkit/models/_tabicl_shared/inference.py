@@ -7,17 +7,21 @@ from ...weights import HubWeights
 
 
 def serving_batch_sizing(head, shape, classes, device):
-    arch = head.config.network_config()
+    return encoder_sizing(head.config.network_config(), shape, head.config.num_estimators, classes, device)
+
+
+def encoder_sizing(arch, shape, members, classes, device, *, column_passes=1):
+    """Both column passes retain inducing states, but can reuse the same workspace."""
     return ServingBatchSizing.row_encoder(
         shape,
-        head.config.num_estimators,
+        members,
         classes or arch.num_quantiles,
         device,
         cell_width=arch.embed_dim,
         row_width=arch.row_num_cls * arch.embed_dim,
         readouts=arch.row_num_cls,
         inducing_points=arch.col_num_inds,
-        column_layers=arch.col_num_blocks,
+        column_layers=arch.col_num_blocks * column_passes,
         icl_layers=arch.icl_num_blocks,
     )
 
@@ -87,16 +91,3 @@ def member_batch(rows, columns, members):
         if cells <= limit:
             return min(size, members)
     return 1
-
-
-def stage_config(device, shape, *, offload_mode=None, memory_budget_mb=None, **options):
-    from .._quantile_icl import stage_config as make_stage_config
-    from .layers.inference_config import InferenceConfig, stage_budget_mb
-
-    # Resolve once per fitted device. The forward loop can reuse this budget.
-    if memory_budget_mb is None:
-        memory_budget_mb = stage_budget_mb(device)
-    return make_stage_config(
-        InferenceConfig, device, shape, offload_mode=offload_mode,
-        memory_budget_mb=memory_budget_mb, **options,
-    )

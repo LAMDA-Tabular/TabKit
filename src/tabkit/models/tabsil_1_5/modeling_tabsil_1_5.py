@@ -62,15 +62,14 @@ class TabSil15Backbone(SupportSetPredictionMixin, TabModel):
         ):
             raise ValueError("TabSil release and checkpoint recipe do not match")
         task = options.pop("task", getattr(cls, "task", "classification"))
-        with torch.device("meta"):
-            model = cls(cls.config_class(task=task, network=record["model"], **options))
+        config = cls.config_class(task=task, network=record["model"], **options)
         state = load_file(str(path))
         borders = state.pop("borders")
+        model = cls._from_network_state(config, state, assign=True)
         if borders.shape != model.borders.shape or not (borders.diff() > 0).all():
             raise ValueError("Invalid TabSil regression borders")
         model.borders = borders
-        model.network.load_state_dict(state, strict=True, assign=True)
-        return model.eval()
+        return model
 
     def forward(self, x, y_context=None, *, n_classes=None, cache=None, store=False):
         """Use joint rows for ordinary episodes, or replay a refit cache on test rows."""

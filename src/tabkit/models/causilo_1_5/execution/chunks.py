@@ -10,13 +10,13 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
+from ....batching import batch_capacity, run_with_oom_backoff
 from ..nn.cache import BlockCache
 from .memory import (
     CUDA_MAX_BATCH_ITEMS,
     FP32_BYTES,
     MAX_EXECUTION_ATTEMPTS,
     Workload,
-    empty_device_cache,
     execution_budget,
     is_out_of_memory,
     reserve_host_spill,
@@ -43,9 +43,7 @@ class ChunkPlan:
 
     items: int
     limit: int
-    device: torch.device
     keep_on_device: bool
-    failures: int = 0
 
     @classmethod
     def choose(cls, items: int, workload: Workload, device: torch.device):
@@ -57,17 +55,12 @@ class ChunkPlan:
             keep_on_device = output_bytes + item_bytes <= budget
         retained = output_bytes if keep_on_device else items * workload.cache_elements * FP32_BYTES
         kernel_limit = CUDA_MAX_BATCH_ITEMS if device.type == "cuda" else items
-        limit = max(1, min(items, kernel_limit, max(0, budget - retained) // item_bytes))
-        return cls(items, limit, device, keep_on_device)
+        limit = batch_capacity(min(items, kernel_limit), item_bytes, budget - retained)
+        return cls(items, limit, keep_on_device)
 
     def slices(self):
         for start in range(0, self.items, self.limit):
             yield slice(start, min(start + self.limit, self.items))
-
-    def shrink(self):
-        self.failures += 1
-        self.limit = max(1, self.limit // 2)
-        empty_device_cache(self.device)
 
 
 def batch_items(value: Tensor, leading: tuple[int, ...], section: slice | None) -> Tensor:
@@ -124,48 +117,38 @@ class ChunkRunner:
         leading = tuple(rows.shape[:-2])
         items = math.prod(leading)
         plan = ChunkPlan.choose(items, workload, self.device)
-        while True:
-            destination = result = None
-            reservations = None
-            try:
-                if plan.limit >= items:
-                    part = rows.to(self.device, non_blocking=True)
-                    result = run_inference(
-                        self.device, operation, part, None, stage=workload.stage,
-                    )
-                    if self.device.type == "cuda" and not plan.keep_on_device and result.device.type != "cpu":
-                        with reserve_host_spill(result.nbytes):
-                            return result.cpu()
-                    return result
+
+        def run(width):
+            plan.limit = width
+            if width >= items:
+                part = rows.to(self.device, non_blocking=True)
+                result = run_inference(self.device, operation, part, None, stage=workload.stage)
+                if self.device.type == "cuda" and not plan.keep_on_device and result.device.type != "cpu":
+                    with reserve_host_spill(result.nbytes):
+                        return result.cpu()
+                return result
+            with ExitStack() as reservations:
+                destination = None
                 for section in plan.slices():
                     part = batch_items(rows, leading, section).to(self.device, non_blocking=True)
-                    result = run_inference(
-                        self.device, operation, part, section, stage=workload.stage,
-                    )
+                    result = run_inference(self.device, operation, part, section, stage=workload.stage)
                     if destination is None:
-                        reservations = ExitStack()
                         destination = self._allocate_output_buffer(
                             (items, *result.shape[1:]), result.dtype, plan.keep_on_device, reservations,
                         )
+                        if self.device.type == "cuda" and destination.is_pinned():
+                            # Finish outstanding copies before releasing a failed attempt's host buffers.
+                            reservations.callback(torch.cuda.current_stream(self.device).synchronize)
                     destination[section].copy_(result, non_blocking=destination.is_pinned())
-                    part = result = None
-                if self.device.type == "cuda" and destination.device.type == "cpu" and destination.is_pinned():
-                    torch.cuda.current_stream(self.device).synchronize()
+                    del part, result
                 return destination.reshape(*leading, *destination.shape[1:])
-            except RuntimeError as error:
-                if not is_out_of_memory(error, self.device):
-                    raise
-                if plan.limit <= 1 or plan.failures >= MAX_EXECUTION_ATTEMPTS - 1:
-                    raise
-                if destination is not None and self.device.type == "cuda" and destination.is_pinned():
-                    torch.cuda.current_stream(self.device).synchronize()
-                part = destination = result = None
-            finally:
-                if reservations is not None:
-                    reservations.close()
-            if on_retry is not None:
-                on_retry()
-            plan.shrink()
+
+        result, _ = run_with_oom_backoff(
+            run, plan.limit, device=self.device, max_attempts=MAX_EXECUTION_ATTEMPTS,
+            retry_if=lambda error: is_out_of_memory(error, self.device),
+            on_retry=(lambda _: on_retry()) if on_retry is not None else None,
+        )
+        return result
 
 
 class CacheRunner:

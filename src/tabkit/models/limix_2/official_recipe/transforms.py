@@ -1304,11 +1304,6 @@ class PolynomialInteractionGenerator(BasePreprocess):
         self.secondary_factor_indices: np.ndarray | None = None
         self.feature_normalizer = SkipAllNaNStandardScaler(with_mean=False)
         self.categorical_features = None
-        self.runtime_interactions_enabled = True
-
-    def set_runtime_interactions_enabled(self, enabled: bool) -> None:
-        """Enable or disable appending interaction columns for this inference call without changing configured max_interactions."""
-        self.runtime_interactions_enabled = bool(enabled)
 
     @override
     def fit(
@@ -1340,11 +1335,6 @@ class PolynomialInteractionGenerator(BasePreprocess):
                     f"training row count {n_train} is outside [1, {x.shape[0]}]"
                 )
         self.feature_normalizer.fit(x[:n_train])
-        if not getattr(self, "runtime_interactions_enabled", True):
-            self.primary_factor_indices = np.empty(0, dtype=np.int64)
-            self.secondary_factor_indices = np.empty(0, dtype=np.int64)
-            self.categorical_features = categorical_features
-            return categorical_features
         self._generate_interaction_pairs(
             feature_count, actual_interaction_count, random_engine
         )
@@ -1379,8 +1369,6 @@ class PolynomialInteractionGenerator(BasePreprocess):
         if x.size == 0:
             return (x, [])
         standardized_features = self.feature_normalizer.transform(x)
-        if not getattr(self, "runtime_interactions_enabled", True):
-            return (standardized_features, self.categorical_features)
         interaction_features = (
             standardized_features[:, self.primary_factor_indices]
             * standardized_features[:, self.secondary_factor_indices]

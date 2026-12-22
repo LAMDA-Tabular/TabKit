@@ -76,9 +76,8 @@ class ReleasedTabBackbone(SupportSetPredictionMixin, TabModel):
     @classmethod
     def from_native_checkpoint(cls, path, **options):
         network_config, state = cls.read_checkpoint(Path(path))
-        model = cls(cls.config_class(task=cls.task, network=network_config, **options))
-        model.network.load_state_dict(state, strict=True)
-        return model.eval()
+        config = cls.config_class(task=cls.task, network=network_config, **options)
+        return cls._from_network_state(config, state)
 
     @with_table_views
     def prepare_support(self, x_context, y_context, *, categorical_columns=None,

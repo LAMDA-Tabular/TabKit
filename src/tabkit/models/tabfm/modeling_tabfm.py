@@ -95,14 +95,11 @@ class _TabFMHead(TabFMBackbone):
         options.setdefault("channels", channels)
         options.setdefault("num_readout_tokens", tokens)
         config = cls.config_class(task=cls.task, **options)
-        with torch.device("meta"):
-            model = cls(config)
         if config.forward_numerics == "google":
             # Match the released BF16 weights before folding the one-hot label projection.
             raw = {key: value.to(torch.bfloat16) for key, value in raw.items()}
         weights = remap_ckpt(raw, is_classifier=cls.task == "classification")
-        model.network.load_state_dict(weights, strict=True, assign=True)
-        return model.eval()
+        return cls._from_network_state(config, weights, assign=True)
 
     @torch.no_grad()
     def prepare_support(self, x, y, *, categorical_columns=None, recipe=None):

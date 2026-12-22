@@ -9,7 +9,6 @@ attention matrix is never materialized.
 from __future__ import annotations
 
 from contextlib import contextmanager
-import gc
 import logging
 import math
 import types
@@ -17,6 +16,7 @@ from typing import Iterator
 
 import numpy as np
 
+from ....batching import cuda_memory_budget
 from ..configuration_exaone_tabular import FeatureSelectionConfig, AttentionScorer
 from ..layers.memory import PeakMemoryMode, feedforward_token_counts
 from ..modeling_exaone_tabular import _CASTNetwork
@@ -54,7 +54,6 @@ def _attention_feedforward_token_chunk(
     model, support, query, max_vram_bytes: int | None
 ) -> int:
     """Plan C for the feature-attention pre-pass's fixed Nq=1, E=1 call."""
-    import torch
 
     members, support_rows, feature_count = support.shape
     query_rows = query.shape[1]
@@ -71,13 +70,7 @@ def _attention_feedforward_token_chunk(
     if parameter.device.type != "cuda":
         return maximum_useful_chunk
 
-    device = parameter.device
-    free_bytes, total_bytes = torch.cuda.mem_get_info(device)
-    allocated_bytes = int(torch.cuda.memory_allocated(device))
-    reserved_bytes = int(torch.cuda.memory_reserved(device))
-    target_vram_bytes = min(int(total_bytes), int(free_bytes) + reserved_bytes)
-    if max_vram_bytes is not None:
-        target_vram_bytes = min(target_vram_bytes, int(max_vram_bytes))
+    budget = cuda_memory_budget(parameter.device, ceiling=max_vram_bytes)
 
     def estimate(token_chunk: int):
         return model.estimated_peak(
@@ -87,10 +80,10 @@ def _attention_feedforward_token_chunk(
             members=members,
             feedforward_token_chunk=token_chunk,
             mode=PeakMemoryMode.JOINED,
-            max_vram_bytes=target_vram_bytes,
-            baseline_allocated_bytes=allocated_bytes,
-            baseline_reserved_bytes=reserved_bytes,
-            free_bytes=int(free_bytes),
+            max_vram_bytes=budget.limit,
+            baseline_allocated_bytes=budget.allocated,
+            baseline_reserved_bytes=budget.reserved,
+            free_bytes=budget.free,
         )
 
     minimum = estimate(1)
@@ -440,9 +433,6 @@ def _attention_scores(model, features, targets, config, max_vram_bytes) -> np.nd
                 ) from error
         finally:
             del tensor_x, tensor_y, query
-            gc.collect()
-            if device.type == "cuda":
-                torch.cuda.empty_cache()
         scorer_values = [
             _compute_capture_score(capture, spec) for spec in config.scorers
         ]

@@ -7,7 +7,7 @@ import warnings
 import numpy as np
 import torch
 
-from ....batching import predict_chunks, request_batch_rows
+from ....batching import batch_capacity, predict_chunks, query_window_budget, request_batch_rows
 from ....postprocessing import mean_members
 from .adaptive_batching import predict
 
@@ -84,13 +84,9 @@ def predict_lattice(estimator, X, keys, alphas, feature_mask=None):
         )
     rows = len(X)
     if estimator.device_.type == "cuda":
-        free, _ = torch.cuda.mem_get_info(estimator.device_)
-        free += torch.cuda.memory_reserved(
-            estimator.device_
-        ) - torch.cuda.memory_allocated(estimator.device_)
         # Reserve space for all members plus sorting/concatenation temporaries.
         bytes_per_row = estimator.n_estimators * estimator.model_.num_quantiles * 4 * 8
-        rows = max(1, min(rows, free // 4 // bytes_per_row))
+        rows = batch_capacity(rows, bytes_per_row, query_window_budget(estimator.device_))
     parts = list(predict_chunks(
         lambda part: _predict_chunk(estimator, X[part], keys, alphas),
         rows=len(X), batch_size=rows, device=estimator.device_,

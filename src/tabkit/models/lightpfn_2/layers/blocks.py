@@ -12,6 +12,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from ....batching import cuda_available_bytes
 from ....nn.attention import SDPA_MAX_BATCH, batched_sdpa as sdpa
 from ....nn.kv_cache import KVCacheEntry, prepare_context_kv
 from ..._lightpfn_shared.layers import (
@@ -27,21 +28,6 @@ ICL_CHUNK_TOKENS = 1 << 17
 ICL_CHUNK_MIN_ROWS = 2048  # ROCm picks the RMSNorm kernel by tensor size: chunks stay on the same side of it
 
 
-def cuda_spare_bytes(device):
-    """Bytes a new tensor can use on a CUDA/ROCm device: free memory plus the allocator's unused reserve, within
-    the process cap of torch.cuda.set_per_process_memory_fraction when one is set."""
-    free, total = torch.cuda.mem_get_info(device)
-    allocated = torch.cuda.memory_allocated(device)
-    spare = free + torch.cuda.memory_reserved(device) - allocated
-    get_frac = getattr(torch.cuda, "get_per_process_memory_fraction", None)
-    if get_frac is not None:
-        dev = torch.device(device) if not isinstance(device, int) else torch.device("cuda", device)
-        frac = get_frac(dev.index if dev.index is not None else torch.cuda.current_device())
-        if frac < 1.0:
-            spare = min(spare, int(frac * total) - allocated)
-    return max(0, spare)
-
-
 def _kv_head_groups(nbytes, heads, device):
     """Groups of heads whose keys/values over the whole context exist at the same time (Block.anchor_ctx_inplace):
     1 when nbytes (all heads) fit in 40% of the spare VRAM, else the smallest divisor of heads that does.
@@ -51,7 +37,7 @@ def _kv_head_groups(nbytes, heads, device):
         return max(g for g in range(1, heads + 1) if heads % g == 0 and g <= max(1, int(env)))
     if device.type != "cuda" or nbytes < (1 << 28) or not fuse_enabled("kvgroups"):
         return 1
-    budget = 0.4 * cuda_spare_bytes(device)  # the attention kernel may copy its keys/values once
+    budget = 0.4 * cuda_available_bytes(device)  # the attention kernel may copy its keys/values once
     return next((g for g in range(1, heads + 1) if heads % g == 0 and nbytes / g <= budget), heads)
 
 

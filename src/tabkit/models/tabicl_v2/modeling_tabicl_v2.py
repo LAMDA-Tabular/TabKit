@@ -3,13 +3,16 @@
 from .._tabicl_shared.modeling import TabICLFamilyBackbone, TabICLTaskHeadMixin
 from .._tabicl_shared.network import (
     TabICLNetwork as TabICLV2Network,
-)  # persisted models
+)
 from .configuration_tabicl_v2 import TabICLV2Config
 from .processing_tabicl_v2 import TabICLV2Context
 
 
 class TabICLV2Backbone(TabICLFamilyBackbone):
+    """Encode target-aware columns, pool cells into rows and attend to labeled rows."""
+
     config_class = TabICLV2Config
+    network_class = TabICLV2Network
     default_cache_mode = "auto"
 
 

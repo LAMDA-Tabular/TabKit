@@ -125,19 +125,23 @@ A shared `context_selector` runs first. `context_indices_` describes that shared
 | `query_batch_size` | `native["independent_queries"]` | Limit query rows when independent batching is safe |
 | `memory_budget_bytes` | `model.inference_info()` | Bound the planner's estimate. Actual peak memory depends on tensors and kernels. |
 
-Check `independent_queries` before splitting a request. EXAONE-Tabular, Nori, OrionMSP, SAP-RPT-OSS, TabAbax, TabH2O, TabSwift and Xiaomi-TabLDM manage their own batches. Xiaomi-TabLDM detects missing columns across a batch and some EXAONE transforms depend on its length. Custom steps must also preserve row independence.
+Check `independent_queries` before splitting a request. EXAONE-Tabular, Nori, OrionMSP, SAP-RPT-OSS, TabH2O, TabSwift and Xiaomi-TabLDM manage their own batches. Xiaomi-TabLDM detects missing columns across a batch and some EXAONE transforms depend on its length. Custom steps must also preserve row independence.
 
-#### TabICL stage memory
+#### Encoder stage memory
 
-TabICL and TabICLv2 also split work inside the column encoder, row encoder and ICL transformer. Each stage targets the CUDA operation budget (`SDM_CHUNK_MEMORY_FRACTION`, default 5% of the process allowance) or 1,024 MiB on other devices. Set `context_options={"memory_budget_mb": 2048}` to change this target. A stage-specific value in `context_options["inference_config"]` takes precedence. These estimates cover temporary activations. Stage outputs, model weights and fitted caches use additional memory.
+TabICL, TabICLv2, Xiaomi-TabLDM, TabAbax, OrionMSP and Lattice share [stage settings and scheduling](../src/tabkit/stage_batching.py) for column, row and ICL work. Each stage targets the CUDA operation budget (`SDM_CHUNK_MEMORY_FRACTION`, default 5% of the process allowance) or 1,024 MiB on other devices. Set `context_options={"memory_budget_mb": 2048}` to override the target. Temporary activations count toward this estimate. Stage outputs, model weights and fitted caches need additional memory.
 
-Column outputs stay on the execution device by default. Set `context_options={"offload_mode": "cpu"}` or specify `"disk"` with `disk_offload_dir`. For fit-only placement, use `fit(..., offload="cpu")`. Stages keep the requested placement and pass allocation errors to the table runtime for [query recovery](#cuda-memory-recovery).
+Use `context_options["inference_config"]` to override `COL_CONFIG`, `ROW_CONFIG` or `ICL_CONFIG` separately. For example, `{"ROW_CONFIG": {"memory_budget_mb": 512}}` changes only the row encoder. A positive `max_batch_cells` sets an additional limit for independent sequences. Lattice defaults to 2 million cells each for column and row work and splits its interleaved blocks along the independent axis.
+
+Column outputs stay on the execution device by default. Set `context_options={"offload_mode": "cpu"}` or specify `"disk"` with `disk_offload_dir`. For fit-only placement on families listed by `tk.list_models(requires="fit_offload")`, use `fit(..., offload="cpu")`. These options affect intermediate activations. Use `cache_device` to place the fitted context used by future predictions.
+
+TabAbax uses the same selected training rows and columns for validation and refit. Refit keeps both column passes and the ICL projections in each member group. Use `context_selector` to limit training rows explicitly. The stage budget only changes how the network processes those rows.
 
 #### Reusing a member group
 
 With `cache_traversal="member_first"`, a staged group serves several query batches before the next group loads. `query_first` processes all members for each batch. Both preserve query order. Reuse ends with the prediction request.
 
-TabICL, TabICLv2 and both LightPFN generations use member-first traversal for fixed groups with `cpu_members`. For example, five groups serving seven batches in one window need five group transfers instead of 35. A joint regression head can already fit in one group. Hierarchies and LightPFN-2's auxiliary multiclass heads keep their own query schedules. Check `model.inference_info()["cache_traversal"]` after fitting to see the schedule for that layout.
+TabICL, TabICLv2, TabAbax and both LightPFN generations use member-first traversal for fixed groups with `cpu_members`. For example, five groups serving seven batches in one window need five group transfers instead of 35. A joint regression head can already fit in one group. Hierarchies and LightPFN-2's auxiliary multiclass heads keep their own query schedules. Check `model.inference_info()["cache_traversal"]` after fitting to see the schedule for that layout.
 
 TabPFN-3.5 and TabPFN-3.5-Fast batch adjacent members with matching preprocessed shapes in one forward per group during cache construction and one per group per query batch during prediction. Automatic grouping respects the device budget and the checkpoint limits for a multi-member forward (32,768 rows and 768,000,000 cells by default). Large tables can fall back to one member per group. Set `member_batch_size=1` to run cached members individually.
 
@@ -147,13 +151,17 @@ Each window covers whole query batches, with at least one batch even under memor
 
 ### CUDA memory recovery
 
-During cache construction, TabPFN-3.5 and Fast halve the member group size after a CUDA out-of-memory error. They keep completed groups and propagate the error if a single member cannot fit.
+The CUDA planner counts free memory and reusable allocator blocks, subject to the process allocation limit. Each family estimates work from its own tensor shapes. TabPFN-3 and 3.5 can shrink column and row tiles independently. Causilo-1.5 keeps completed tiles when retrying its recomputation path.
+
+The same [batching helpers](../src/tabkit/batching.py) can split different axes. TabSwift regression retries the failed member group. FTFM can move its support grid to the CPU and shrink row tiles. EXAONE splits members and query rows after preprocessing so a retry keeps the original features. LimiX-2 retains every member and polynomial feature when reducing the query batch. A failed single row or member propagates the error.
+
+During cache construction, TabPFN-3.5, Fast and Lattice can halve the member group size after a CUDA out-of-memory error. They keep completed members and propagate the error if a single member cannot fit.
 
 For models with independent query rows, the table estimator and the native TabArena adapter retry a failed prediction forward at half the query batch size after a CUDA out-of-memory error. The smaller limit lasts for the rest of that request. A new request starts with its normal plan. If one row still fails, the error propagates.
 
 Caller-managed batches keep completed rows. A model that owns the inner loop replays the current forward with a smaller row limit, so it can still share each staged member group across query chunks. The shared retry keeps the fitted context and ensemble intact. Smaller batches can change floating-point rounding.
 
-The shared retry excludes fitting, differentiable prediction, member observations, embeddings and attention readout. In `tk.record_inference()`, `trace.metrics()["query_oom_retries"]` counts table-level retries and `trace.batches` reports `retry_query_batch_size` on affected batches. Models can also recover internally before an error reaches the table runtime. These internal retries are outside the counter.
+The table-level query retry excludes fitting, differentiable prediction, member observations, embeddings and attention readout. In `tk.record_inference()`, `trace.metrics()["query_oom_retries"]` counts table-level retries and `trace.batches` reports `retry_query_batch_size` on affected batches. Models can also recover internally before an error reaches the table runtime. These internal retries are outside the counter.
 
 ### Planned versus actual transfers
 

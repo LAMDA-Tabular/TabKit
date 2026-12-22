@@ -152,3 +152,24 @@ def test_exaone_official_wide_classification():
         other[:, np.setdiff1d(np.arange(x.shape[1]), selected)] = 1e3
         np.testing.assert_array_equal(fitted.predict(other).probabilities, probabilities)
         np.testing.assert_allclose(probabilities.sum(axis=1), 1.0, atol=1e-6)
+
+
+@torch.inference_mode()
+def test_exaone_encoded_tiles_keep_member_and_query_order():
+    from tabkit.models.exaone_tabular.configuration_exaone_tabular import InferenceManifest, RuntimeConfig
+    from tabkit.models.exaone_tabular.execution import _CudaExecutionPlan, _InferenceExecutor
+
+    config = tk.EXAONETabularConfig(
+        task="classification", width=16, head_count=2, block_count=2, feedforward_widths=32,
+        feature_summary_count=2, item_summary_count=2, num_estimators=3,
+    )
+    net = tk.AutoModelForTabClassification.from_config(config).eval().network
+    runtime = RuntimeConfig(3, "float32", 42, 100, 100)
+    executor = _InferenceExecutor(InferenceManifest(config, runtime, None), device="cpu", max_vram_bytes=None)
+    x, q = torch.randn(3, 12, 5), torch.randn(3, 7, 5)
+    y = torch.arange(12).remainder(3).expand(3, -1).float()
+    reference = net(x, y, q, feedforward_token_chunk=128)
+    for options in ({}, {"support_only_cache": True}, {"query_cache": True, "compact_cache": True}):
+        plan = _CudaExecutionPlan(ensemble_step=2, query_step=3, feedforward_token_chunk=128, **options)
+        actual = executor._run_execution_plan(net, x, y, q, plan)
+        torch.testing.assert_close(actual, reference, atol=1e-5, rtol=1e-5)

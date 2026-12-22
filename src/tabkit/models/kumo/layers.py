@@ -26,7 +26,7 @@ from ...nn.kv_cache import context_projections, map_projection, prepare_context_
 from ...nn.fourier import FourierCellEmbedding
 from ...nn.rmsnorm import AutocastRMSNorm
 from .attention import Attention, QueryScaling, Rotary
-from ...batching import chunk_memory_limit
+from ...batching import batch_capacity, chunk_memory_limit, transformer_workspace_per_token
 
 
 def _block_batch_limit(inputs, length):
@@ -37,9 +37,8 @@ def _block_batch_limit(inputs, length):
         if torch.is_autocast_enabled("cuda")
         else inputs.dtype
     )
-    # SDM's peak workspace estimate for a Kumo transformer block, per batch element.
-    peak = (15 if dtype.itemsize <= 2 else 8) * length * inputs.size(-1) * dtype.itemsize
-    return max(1, min(65_535, chunk_memory_limit(inputs.device) // max(peak, 1)))
+    peak = length * transformer_workspace_per_token(inputs.size(-1), dtype.itemsize)
+    return batch_capacity(65_535, peak, chunk_memory_limit(inputs.device))
 
 
 def _column_batches(shape, limit, device):

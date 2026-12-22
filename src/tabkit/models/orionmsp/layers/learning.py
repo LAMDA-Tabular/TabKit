@@ -9,8 +9,7 @@ from torch import Tensor, nn
 
 from ....nn.readout import MLPReadout, hierarchical_probabilities
 from .encoders import Encoder
-from .inference import InferenceManager
-from .inference_config import MgrConfig
+from ....stage_batching import StageOptions, StageRunner
 from .layers import OneHotAndLinear
 
 # -------------------- Perceiver-style latent memory -------------------- #
@@ -267,7 +266,7 @@ class ICLearning(nn.Module):
         else:
             self.thinking_tokens = None
 
-        self.inference_mgr = InferenceManager(enc_name="tf_icl", out_dim=max_classes)
+        self.inference_mgr = StageRunner(enc_name="tf_icl", out_dim=max_classes)
 
     # --- internals --- #
 
@@ -348,20 +347,12 @@ class ICLearning(nn.Module):
         y_train: Tensor,
         return_logits: bool = True,
         softmax_temperature: float = 0.9,
-        mgr_config: MgrConfig | None = None,
+        mgr_config: StageOptions | None = None,
         n_classes: int | None = None,
         class_indices: torch.Tensor | None = None,
     ) -> Tensor:
         if mgr_config is None:
-            mgr_config = MgrConfig(
-                min_batch_size=1,
-                safety_factor=0.8,
-                offload=False,
-                auto_offload_pct=0.5,
-                device=None,
-                use_amp=True,
-                verbose=False,
-            )
+            mgr_config = StageOptions(device=R.device, use_amp=R.is_cuda)
         self.inference_mgr.configure(**mgr_config)
 
         # How many classes are in this task?
@@ -418,7 +409,7 @@ class ICLearning(nn.Module):
         y_train: Tensor,
         return_logits: bool = True,
         softmax_temperature: float = 0.9,
-        mgr_config: MgrConfig | None = None,
+        mgr_config: StageOptions | None = None,
         n_classes: int | None = None,
         class_indices: torch.Tensor | None = None,
     ) -> Tensor:

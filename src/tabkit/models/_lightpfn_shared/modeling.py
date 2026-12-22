@@ -22,26 +22,19 @@ class LightPFNFamilyBackbone(ReleasedTabBackbone):
     restore_fp16 = True
 
     def forward(self, x, y, categorical_mask=None):
-        regression = self.config.task == "regression"
-        options = (
-            {"regression": True} if regression else {"n_classes": int(y.max()) + 1}
-        )
-        context = self.network.encode(
-            x[:, : y.shape[1]], y, cat=categorical_mask, **options
-        )
-        query = x[:, y.shape[1] :]
-        if regression:
+        """Encode the labeled prefix once, then score every query in input order."""
+        support, query = x[:, : y.size(1)], x[:, y.size(1) :]
+        if self.config.task == "regression":
+            context = self.network.encode(support, y, cat=categorical_mask, regression=True)
             return self.network.predict_quantiles(context, query)
+        context = self.network.encode(support, y, cat=categorical_mask, n_classes=int(y.max()) + 1)
         return self.network.predict_logits(context, query)
 
     def table_backend(self, **options):
         options.setdefault("device", str(self.device))
         options.setdefault("random_state", self.config.seed)
         options.setdefault("n_estimators", self.config.num_estimators)
-        return self._build_backend(options)
-
-    def _build_backend(self, options):
-        raise NotImplementedError
+        return self.table_processing.build_ensemble(self, options)
 
     def table_embedding_networks(self, backend):
         # Both releases may build a folded or half-precision inference copy.
@@ -64,11 +57,7 @@ class LightPFNFamilyBackbone(ReleasedTabBackbone):
         fitted = self.prepare_support(
             x, y, categorical_columns=categorical_columns, **options
         )
-        state = self._cache_state(fitted._state, stream_from_cpu=stream_from_cpu)
+        state = self.table_processing.cache_members(self, fitted._state, stream_from_cpu=stream_from_cpu)
         if state is None:
             return fitted
         return PreparedContext(state, kind="kv", rows=len(x), owner=self)
-
-    def _cache_state(self, state, *, stream_from_cpu):
-        """Return the member cache, or None for a fitted output-code ensemble."""
-        raise NotImplementedError

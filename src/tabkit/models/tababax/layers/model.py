@@ -27,150 +27,16 @@ from ....postprocessing import QuantileToDistribution
 from ..._tabicl_shared.network import TabICLNetworkBase
 from ..._tabicl_shared.readout import TabICLReadout
 from .embedding import ColEmbedding, ColInteraction
-from .inference import InferenceManager
-from .inference_config import InferenceConfig
+from ....stage_batching import EncoderStages, StageRunner
 from .interaction import RowInteraction
 from .kv_cache import TabAbaxCache
 from .layers import Encoder
 
 
 class TabAbax(TabICLNetworkBase):
-    """Transformer for in-context learning on one table.
-
-    The module reads a table in three stages:
-
-    1. Column-wise embedding creates distribution-aware embeddings
-    2. Row-wise interaction captures interactions between features within each row
-    3. Dataset-wise in-context learning predicts from the labeled rows
-
-    Do not construct this module directly. Use
-    :class:`tababax.TabAbaxClassifier` or
-    :class:`tababax.TabAbaxRegressor`, which preprocess features
-    and postprocess predictions.
-
-    Parameters
-    ----------
-    max_classes : int, default=10
-        Determines the task type and output behavior:
-        - If max_classes=0: The model performs regression using quantile prediction.
-        - If max_classes>0: The model performs classification. This value specifies
-          the number of classes the model supports natively. If the number of classes
-          in the dataset exceeds this value, mixed-radix ensembling is used during
-          column-wise embedding and hierarchical classification is used during in-context learning.
-
-    num_quantiles : int, default=999
-        Number of quantiles to predict for regression tasks. Only used when max_classes=0.
-        The model directly predicts these quantile values.
-
-    embed_dim : int, default=128
-        Model dimension used in the column / row embedding transformers. For the in-context
-        learning transformer, the dimension is this value multiplied by the number of CLS tokens.
-
-    col_num_blocks : int, default=3
-        Number of induced self-attention blocks in the column embedding transformer.
-
-    col_nhead : int, default=8
-        Number of attention heads in the column embedding transformer.
-
-    col_num_inds : int, default=128
-        Number of inducing points in the column embedding transformer.
-
-    col_affine : bool, default=False
-        If True, computes embeddings as: :math:`\\text{features} \\times W + b`.
-        If False, directly uses the set transformer output as embeddings.
-
-    col_feature_group : bool or Literal["same", "valid"], default="same"
-        Feature grouping mode:
-        - False: No grouping
-        - True or "same": Group through circular permutation (output has same number of groups as features)
-        - "valid": Group through padding and reshaping (output may have fewer groups)
-
-    col_feature_group_size : int, default=3
-        Number of features per group when feature grouping is enabled.
-
-    col_target_aware : bool, default=True
-        If True, incorporates target information into column-wise embeddings.
-
-    col_ssmax : bool or str, default="qassmax-mlp-elementwise"
-        Type of scalable softmax to use in the column embedding transformer. Note that only the first
-        attention layer of the induced self-attention blocks uses SSMax.
-        If True, equivalent to "qassmax-mlp-elementwise".
-        If False, equivalent to "none".
-        If a string, uses the specified scalable softmax type.
-        Options include:
-            - "none": No scaling applied
-            - "ssmax": :math:`q_{\\text{scaled}} = q \\cdot (s \\cdot \\log n)` where s is learnable per-head parameter
-            - "ssmax-mlp": Uses MLP to compute scaling factors based on sequence length
-            - "ssmax-mlp-elementwise": Elementwise scaling per head dimension using MLP
-            - "qassmax-mlp": Query-aware scaling: :math:`\\text{scale} = \\text{base\\_mlp}(\\log n) \\cdot (1 + \\tanh(\\text{query\\_mlp}(q)))`
-            - "qassmax-mlp-elementwise": Elementwise query-aware scaling
-
-    row_num_blocks : int, default=3
-        Number of attention blocks in the row interaction transformer.
-
-    row_nhead : int, default=8
-        Number of attention heads in the row interaction transformer.
-
-    row_num_cls : int, default=4
-        Number of learnable CLS tokens used to aggregate feature information per row.
-
-    row_rope_base : float, default=100000
-        Base scaling factor for rotary position encoding in the row interaction transformer.
-
-    row_rope_interleaved : bool, default=True
-        If True, uses interleaved rotation where dimension pairs are (0,1), (2,3), etc.
-        (the TabICLv1 variant). If False, uses non-interleaved rotation where the
-        embedding is split into first half [0:d//2] and second half [d//2:d]
-        (the TabICLv2 variant). The two variants are not equivalent; checkpoint
-        configs store this flag explicitly.
-
-    icl_num_blocks : int, default=12
-        Number of transformer blocks in the in-context learning transformer.
-
-    icl_nhead : int, default=8
-        Number of attention heads in the in-context learning transformer.
-
-    icl_ssmax : bool or str, default="qassmax-mlp-elementwise"
-        Type of scalable softmax to use in the in-context learning transformer.
-        If True, equivalent to "qassmax-mlp-elementwise".
-        If False, equivalent to "none".
-        If a string, uses the specified scalable softmax type.
-        Options include:
-            - "none": No scaling applied
-            - "ssmax": :math:`q_{\\text{scaled}} = q \\cdot (s \\cdot \\log n)` where s is learnable per-head parameter
-            - "ssmax-mlp": Uses MLP to compute scaling factors based on sequence length
-            - "ssmax-mlp-elementwise": Elementwise scaling per head dimension using MLP
-            - "qassmax-mlp": Query-aware scaling: :math:`\\text{scale} = \\text{base\\_mlp}(\\log n) \\cdot (1 + \\tanh(\\text{query\\_mlp}(q)))`
-            - "qassmax-mlp-elementwise": Elementwise query-aware scaling
-
-    ff_factor : int, default=2
-        Expansion factor for feedforward networks across all components.
-
-    dropout : float, default=0.0
-        Dropout probability across all components.
-
-    activation : str or unary callable, default="gelu"
-        Activation function used throughout the model.
-
-    norm_first : bool, default=True
-        If True, uses pre-norm architecture across all components.
-
-    bias_free_ln : bool, default=False
-        If True, removes bias from all LayerNorm layers (sets bias=False in nn.LayerNorm).
-
-    zero_init : bool, default=True
-        If True, zero-initializes the attention output projections and the second
-        feedforward linear layer in every transformer block, so residual branches
-        start as identity (TabICLv1 behavior). Set to False for standard PyTorch
-        initialization (used for TabICLv2 pre-training). Only affects freshly
-        constructed models; irrelevant when loading a trained checkpoint.
-
-    recompute : bool, default=False
-        If True, uses gradient checkpointing to save memory at the cost of additional computation.
-    """
+    """Encode Fourier cells with two column and row passes before the ICL decoder."""
 
     cache_class = TabAbaxCache
-    inference_config_class = InferenceConfig
     cache_modes = ("kv", "repr")
 
     def __init__(
@@ -360,12 +226,15 @@ class TabAbax(TabICLNetworkBase):
             out_dim=out_dim,
             d_model=icl_dim,
             norm=nn.LayerNorm(icl_dim, bias=not bias_free_ln) if norm_first else None,
-            inference_mgr=InferenceManager(enc_name="tf_icl", out_dim=out_dim),
-            inference_config=InferenceConfig,
+            inference_mgr=StageRunner(enc_name="tf_icl", out_dim=out_dim),
+            inference_config=EncoderStages,
         )
 
         # KV cache for efficient inference
         self._cache: Optional[TabAbaxCache] = None
+
+    def _column_state(self, cache):
+        return cache.col_cache, cache.second_col_cache
 
     def encode_rows(
         self,
@@ -378,9 +247,9 @@ class TabAbax(TabICLNetworkBase):
         feature_shuffles=None,
         column_cache=None,
         store_cache=False,
-        second_cache=None,
     ):
         """Alternate column and row interactions, preserving the release cache layout."""
+        first_cache, second_cache = (None, None) if column_cache is None else column_cache
         col_config = config.COL_CONFIG if config is not None else None
         row_config = config.ROW_CONFIG if config is not None else None
         train_size = y_train.size(1) if y_train is not None else None
@@ -391,12 +260,9 @@ class TabAbax(TabICLNetworkBase):
             embed_with_test=embed_with_test,
             feature_shuffles=feature_shuffles,
             mgr_config=col_config,
-            col_cache=column_cache,
+            col_cache=first_cache,
         )
         cells = self.row_interactor(cells, d=d, mgr_config=row_config)
-        if column_cache is not None and second_cache is None:
-            # The single-cache recipe only runs the first column and row pair.
-            return cells
         cells = self.col_interactor_2(
             cells,
             train_size=None if embed_with_test and column_cache is None else train_size,

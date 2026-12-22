@@ -35,7 +35,7 @@ Trace a prediction from `tk.AutoModel.from_name` through the estimator's `fit` a
 | Table representation, context selection and transforms | `tab_tensor.py`, `selection.py`, `processing_config.py`, `processors.py`, `preprocessing/`, `postprocessing.py` |
 | Networks, task heads, outputs and fine-tuning | `models/<family>/`, `modeling_utils.py`, `modeling_outputs.py`, `training.py` |
 | Shared layers, attention and KV formats | `nn/`, `kernels/triton/` |
-| Context lifetime, batch planning and transfers | `context.py`, `batching.py`, `member_cache.py` |
+| Context lifetime, batch planning and transfers | `context.py`, `batching.py`, `stage_batching.py`, `member_cache.py` |
 | Benchmark adapters | `integrations/`. Keep suite commands and scoring under [benchmarks](benchmarks/README.md). |
 
 ## Design and implementation

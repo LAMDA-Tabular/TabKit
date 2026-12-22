@@ -11,12 +11,12 @@ from torch.utils.checkpoint import checkpoint
 
 from ...nn.kv_cache import KVCacheEntry
 from ...nn.rotary import RotaryEmbedding
+from ...stage_batching import EncoderStages
 from .._tabicl_shared.layers.blocks import (
     MultiheadAttention,
     MultiheadAttentionBlock,
 )
 from .._tabicl_shared.layers.inference import InferenceManager
-from .._tabicl_shared.layers.inference_config import InferenceConfig
 from .._tabicl_shared.layers.kv_cache import LayerInputCache
 from .._tabicl_shared.readout import TabICLReadout
 from .experts import SparseMoEFeedForward
@@ -241,7 +241,7 @@ class TabLDMRowEncoder(nn.Module):
                 >= (d + self.num_cls)[:, None, None]
             )
             return self._aggregate(x, mask)
-        settings = InferenceConfig().ROW_CONFIG if mgr_config is None else mgr_config
+        settings = EncoderStages().ROW_CONFIG if mgr_config is None else mgr_config
         self.inference_mgr.configure(**settings)
         return self.inference_mgr(self._aggregate, inputs=OrderedDict(embeddings=x))
 
@@ -261,5 +261,5 @@ class TabLDMICLDecoder(TabICLReadout):
             d_model=width,
             norm=RMSNorm(width) if config.norm_first else None,
             inference_mgr=InferenceManager(enc_name="tf_icl", out_dim=outputs),
-            inference_config=InferenceConfig,
+            inference_config=EncoderStages,
         )

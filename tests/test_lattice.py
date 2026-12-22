@@ -383,6 +383,23 @@ def test_official_adaptive_cache_reloads_on_cpu():
         torch.testing.assert_close(loaded, original.cpu(), rtol=0, atol=0)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA destination")
+def test_resident_cache_collects_offloaded_stages():
+    from tabkit.models.lattice.layers.kv_cache import LatticeCache
+    from tabkit.models.lattice.official_recipe.cache_storage import CacheWriter
+
+    rows = torch.randn(3, 5, 8)
+    source = LatticeCache(row_repr=rows, train_shape=(3, 5, 2))
+    for width in (2, 3):
+        writer = CacheWriter(source.slice_batch(0, width), 3, destination="cuda")
+        for start in range(0, 3, width):
+            end = min(start + width, 3)
+            writer.append(source.slice_batch(start, end), start, end)
+        resident = writer.finish().row_repr
+        assert resident.is_cuda
+        torch.testing.assert_close(resident.cpu(), rows)
+
+
 def test_lattice_gate_preserves_scores_and_replay_of_normalized_keys():
     from tabkit.models.lattice.layers.gated_attention import GatedMultiheadAttention
     from tabkit.nn import RotaryEmbedding
@@ -402,3 +419,37 @@ def test_lattice_gate_preserves_scores_and_replay_of_normalized_keys():
     torch.testing.assert_close(new_scores, scores)
     reference = (scores.softmax(-1) @ value).transpose(1, 2).reshape_as(query)
     torch.testing.assert_close(gated, layer.out_proj(reference * query.sigmoid()))
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@torch.inference_mode()
+def test_chunked_cache_only_and_explicit_replay(lattice_checkpoint, device):
+    from tabkit.models.lattice.processing_lattice import stage_config
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires a CUDA encoder with CPU activations")
+    model = AutoModelForTabClassification.from_native_checkpoint(
+        "Lattice-tiny", lattice_checkpoint, size="tiny"
+    ).network.to(device)
+    x = torch.randn(3, 17, 5, device=device)
+    y = torch.arange(11, device=device).remainder(3).float().repeat(3, 1)
+    config = stage_config(x.device, (11, 5), memory_budget_mb=512)
+    expected = model(x, y, inference_config=config)
+    config.update_from_dict({
+        "COL_CONFIG": {"max_batch_cells": 22, "offload": "cpu"},
+        "ROW_CONFIG": {"max_batch_cells": 22},
+        "ICL_CONFIG": {"max_batch_cells": 22},
+    })
+    model.forward_with_cache(X_train=x[:, :11], y_train=y, inference_config=config)
+    cache = model._cache
+    model.clear_cache()
+    for _ in range(2):
+        actual = model.forward_with_cache(X_test=x[:, 11:], cache=cache, inference_config=config)
+        assert model._cache is None
+        torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-5)
+
+    # The final group and last query can both be singletons.
+    tokens = model.row_interactor.cls_tokens.clone()
+    last = model.forward_with_cache(X_test=x[:1, -1:], cache=cache.slice_batch(0, 1), inference_config=config)
+    torch.testing.assert_close(last, expected[:1, -1:], rtol=1e-4, atol=1e-5)
+    torch.testing.assert_close(model.row_interactor.cls_tokens, tokens, rtol=0, atol=0)

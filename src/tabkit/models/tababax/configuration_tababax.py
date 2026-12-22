@@ -2,11 +2,11 @@
 
 from dataclasses import dataclass
 
-from ...configuration import ReleasedNetworkConfig
+from ...configuration import CacheTraversalMixin, ReleasedNetworkConfig
 
 
 @dataclass(frozen=True, kw_only=True)
-class TabAbaxConfig(ReleasedNetworkConfig):
+class TabAbaxConfig(CacheTraversalMixin, ReleasedNetworkConfig):
     model_type = "tababax"
     member_fields = {
         "outlier_threshold": "context.outlier_threshold",

@@ -10,6 +10,7 @@ from .._lightpfn_shared.batching import LightPFNQueryMixin
 from .._lightpfn_shared.classification import configure_class_pooling
 from .._lightpfn_shared.tensor_query import encode_query, predict_members
 from .._numerical_support import ManyClassSupport
+from .device import resolve_device
 from .ensemble.regression import LightPFNRegressor
 from .ensemble.classification import LightPFNClassifier
 
@@ -162,3 +163,29 @@ class LightPFNMemberCache(LightPFNQueryMixin, MemberBatchContext):
                 self.engine.members_ = []
             else:
                 self.engine.__dict__.pop("ctx_", None)
+
+
+def build_ensemble(head, options):
+    """Bind the configured member transforms and task decoder to the network."""
+    options["device"] = resolve_device(options["device"])
+    limit = options.pop("estimator_batch_size", head.config.estimator_batch_size)
+    if limit == "auto":
+        limit = None
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError("member_batch_size must be a positive integer or 'auto'")
+    if head.config.task == "classification":
+        return Classifier(head, options, limit)
+    if limit is not None and limit < options["n_estimators"]:
+        raise ValueError(
+            "LightPFN regression encodes its target transforms in one member group"
+        )
+    backend = Regressor(model=head.network, **options)
+    backend.member_policy = head.config.postprocessing
+    return backend
+
+
+def cache_members(head, state, *, stream_from_cpu):
+    """Wrap reusable member state in the shared cache lifecycle."""
+    if head.task == "classification" and state.model.backend_.coded:
+        return None
+    return LightPFNMemberCache(head, state, stream_from_cpu=stream_from_cpu)

@@ -9,95 +9,6 @@ from tiny_models import small_icl_architecture
 import tabkit as tk
 
 
-def test_layer_inputs_survive_member_splitting():
-    from tabkit.models._tabicl_shared.layers.inference import InferenceManager
-    from tabkit.models._tabicl_shared.layers.kv_cache import LayerInputCache
-
-    manager = InferenceManager("tf_icl", out_dim=4)
-    manager.configure(device="cpu")
-    stored = LayerInputCache()
-    inputs = {"context": stored}
-    rows = torch.arange(12).reshape(3, 4)
-    for batch, indices in manager.create_multidim_batches(inputs, (3,), [2], {"context"}):
-        part = batch["context"]
-        assert not part.is_populated()
-        part.kv[0] = {"rows": rows[indices]}
-        if not stored.is_populated():
-            stored.preallocate(part, (3,))
-        stored[indices] = part
-    for batch, indices in manager.create_multidim_batches(inputs, (3,), [1], set()):
-        torch.testing.assert_close(batch["context"].kv[0]["rows"], rows[indices])
-
-
-def test_stage_budget_and_explicit_output_placement(tmp_path):
-    from tabkit.activation_offload import MemoryEstimator
-    from tabkit.models._tabicl_shared.inference import stage_config
-    from tabkit.models._tabicl_shared.layers.inference import InferenceManager
-
-    values = torch.randn(5, 7, 4)
-    # A budget between two and three columns forces an uneven last batch.
-    budget = np.mean([
-        MemoryEstimator.estimate_peak_mem(n, 7, "tf_col", include_inputs=False)
-        for n in (2, 3)
-    ]).item()
-    config = stage_config(
-        values.device, (7, 5), memory_budget_mb=512,
-        offload_mode="disk", disk_offload_dir=str(tmp_path),
-        inference_config={"COL_CONFIG": {"memory_budget_mb": budget, "disk_cleanup": False}},
-    )
-    assert config.ROW_CONFIG.memory_budget_mb == config.ICL_CONFIG.memory_budget_mb == 512
-    assert config.ROW_CONFIG.offload is config.ICL_CONFIG.offload is None
-    manager = InferenceManager("tf_col", out_dim=4)
-    manager.configure(**config.COL_CONFIG)
-    calls = []
-
-    def project(x):
-        calls.append(len(x))
-        return x.half()
-
-    result = manager(project, inputs={"x": values})
-    assert calls == [2, 2, 1]
-    torch.testing.assert_close(result, values.half())
-    assert next(tmp_path.glob("*.mmap")).stat().st_size == result.nbytes
-    with pytest.raises(ValueError, match="disk_offload_dir"):
-        manager.configure(device="cpu", offload="disk")
-    with pytest.raises(ValueError, match="memory_budget_mb"):
-        manager.configure(device="cpu", memory_budget_mb=0)
-
-
-def test_stage_propagates_allocation_failure_without_retry(monkeypatch):
-    from tabkit.models._tabicl_shared.layers.inference import InferenceManager
-
-    manager = InferenceManager("tf_col", out_dim=4)
-    manager.configure(device="cpu", use_amp=False, memory_budget_mb=144)
-    values = torch.randn(20, 10, 4)
-    calls = []
-
-    def allocate(*args, **kwargs):
-        calls.append(kwargs["device"])
-        raise torch.OutOfMemoryError("stage allocation")
-
-    monkeypatch.setattr(torch, "empty", allocate)
-    with pytest.raises(torch.OutOfMemoryError, match="stage allocation"):
-        manager(lambda x: x, inputs={"x": values})
-    assert calls == [values.device]
-
-
-def test_fit_offload_keeps_stage_output_precision_on_cuda(monkeypatch):
-    from tabkit.fit_offload import fit_offload
-    from tabkit.models._tabicl_shared.layers.inference import InferenceManager
-
-    if not torch.cuda.is_available():
-        pytest.skip("requires CUDA activation staging")
-    manager = InferenceManager("tf_col", out_dim=4)
-    manager.configure(device="cuda")
-    monkeypatch.setattr("tabkit.activation_offload.fit_chunk_bytes", lambda _: 128)
-    values = torch.randn(3, 5, 7, 4, device="cuda")
-    with fit_offload("cpu", values.device):
-        result = manager(lambda x: x.half(), inputs={"x": values})
-    torch.testing.assert_close(result, values.half().cpu())
-
-
 def test_release_scaler_preserves_numpy_reductions():
     from tabkit.preprocessing.sklearn import CustomStandardScaler
 
@@ -303,6 +214,38 @@ def _v2_checkpoint(tmp_path, task):
         {"config": config.architecture, "state_dict": head.network.state_dict()}, path
     )
     return path
+
+
+@pytest.mark.tabarena_cpu
+@pytest.mark.parametrize("task,cached", [("classification", False), ("regression", True)])
+def test_v2_tabarena_network_ownership_and_numerics(tmp_path, task, cached):
+    pytest.importorskip("autogluon.tabular")
+    from tabkit.integrations.tabarena import NativeTabArenaModel
+
+    classification = task == "classification"
+    adapter = NativeTabArenaModel(
+        path=str(tmp_path), name="TabICLv2",
+        problem_type="binary" if classification else "regression",
+        eval_metric="roc_auc" if classification else "root_mean_squared_error",
+        hyperparameters={
+            "model_name": "TabICLv2", "weights_dir": str(_v2_checkpoint(tmp_path, task)),
+            "forward_numerics": "sdm" if cached else "tabicl",
+            "cache_device": "cpu_members", "cache_context": cached,
+            "num_estimators": 2, "estimator_batch_size": 1,
+        },
+    )
+    x = pd.DataFrame({"value": np.arange(24, dtype=float), "kind": pd.Categorical(["a", "b"] * 12)})
+    y = pd.Series(np.arange(len(x)) % 2 if classification else np.sin(x.value))
+    adapter.fit(X=x, y=y, num_cpus=2, num_gpus=0)
+    head, context = adapter.model.head, adapter.model.context
+    assert context.kind == ("repr" if cached else "support")
+    assert (context._state.network is head.network) == (not cached)
+    with head.prepare_support(x, y) as public:
+        assert public._state.network is not head.network
+    expected = adapter.predict_proba(x.iloc[:4])
+    restored = NativeTabArenaModel.load(adapter.save())
+    assert restored.model.head.network.row_interactor.tf_row.rope.sdm_numerics == cached
+    np.testing.assert_array_equal(restored.predict_proba(x.iloc[:4]), expected)
 
 
 def test_v2_estimator_regression_point_and_quantiles(tmp_path):

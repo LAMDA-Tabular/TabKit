@@ -20,8 +20,7 @@ import torch
 from torch import Tensor, nn
 from torch.utils.checkpoint import checkpoint
 
-from .inference import InferenceManager
-from .inference_config import InferenceConfig, MgrConfig
+from ....stage_batching import EncoderStages, StageRunner, StageOptions
 from .layers import Encoder
 
 
@@ -137,7 +136,7 @@ class RowInteraction(nn.Module):
         )
 
         # The first pass keeps tokens. The second flattens the CLS representations.
-        self.inference_mgr = InferenceManager(
+        self.inference_mgr = StageRunner(
             enc_name="tf_row",
             out_dim=(
                 embed_dim
@@ -249,12 +248,12 @@ class RowInteraction(nn.Module):
         self,
         embeddings: Tensor,
         d: Optional[Tensor] = None,
-        mgr_config: Optional[MgrConfig] = None,
+        mgr_config: Optional[StageOptions] = None,
     ) -> Tensor:
-        """Inference through the official InferenceManager path."""
+        """Run independent rows with the shared stage budget."""
 
         if mgr_config is None:
-            mgr_config = InferenceConfig().ROW_CONFIG
+            mgr_config = EncoderStages().ROW_CONFIG
 
         self.inference_mgr.configure(**mgr_config)
 
@@ -282,7 +281,6 @@ class RowInteraction(nn.Module):
             )
 
             # Fill the reserved slots in place during inference.
-            # )
             embeddings[:, :, : self.num_cls] = cls_tokens.to(
                 device=embeddings.device,
                 dtype=embeddings.dtype,
@@ -304,7 +302,7 @@ class RowInteraction(nn.Module):
         self,
         embeddings: Tensor,
         d: Optional[Tensor] = None,
-        mgr_config: Optional[MgrConfig] = None,
+        mgr_config: Optional[StageOptions] = None,
     ) -> Tensor:
         """Transform feature embeddings."""
 

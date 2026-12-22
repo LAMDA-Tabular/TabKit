@@ -797,3 +797,44 @@ def test_tabpfn_kv_precision_survives_member_staging_and_pickle(table, tiny_arch
             np.testing.assert_array_equal(
                 ctx.predict(q).probabilities, restored.predict(q).probabilities
             )
+
+
+@pytest.mark.parametrize("name", ["TabPFN-3", "TabPFN-3.5-Fast"])
+@torch.inference_mode()
+def test_column_and_row_backoff_preserve_inducing_context(name, monkeypatch):
+    torch.manual_seed(42)
+    head = tk.AutoModelForTabClassification.from_name(
+        name, interface="native", architecture=small_tabpfn3_architecture(nlayers=2),
+    ).eval()
+    net = head.network
+    x = torch.randn(19, 2, 7)
+    y = torch.randint(0, 3, (13, 2)).float()
+
+    def build():
+        return net(x, y, head.task_type, return_kv_cache=True)
+
+    expected, _ = build()
+    net.inference_chunk_cells = 2 * 7 * 6
+    net.inference_col_chunk_size = 4
+
+    # Both axes have a short tail. Fail once per axis, after a completed tile.
+    def fail_second(original):
+        calls = 0
+
+        def run(**kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise torch.OutOfMemoryError("simulated allocation failure")
+            return original(**kwargs)
+
+        return run
+
+    for method in ("_process_col_chunk", "_process_row_chunk"):
+        monkeypatch.setattr(net, method, fail_second(getattr(net, method)))
+    actual, cache = build()
+    assert net.inference_col_chunk_size == 2
+    assert net.inference_chunk_cells == 2 * 7 * 3
+    replay = net(x[13:], y, head.task_type, kv_cache=cache, x_is_test_only=True)
+    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-5)
+    torch.testing.assert_close(replay, expected, rtol=1e-4, atol=1e-5)

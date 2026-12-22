@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from ...batching import cuda_memory_budget, forward_in_chunks
 from .configuration_exaone_tabular import InferenceManifest
 from .layers.memory import (
     PeakMemoryEstimate,
@@ -57,26 +58,6 @@ class _InferenceExecutor:
         self.manifest = manifest
         self.device = torch.device(device)
         self.max_vram_bytes = max_vram_bytes
-
-    def empty_cuda_cache(self) -> None:
-        if self.device.type != "cuda":
-            return
-        with torch.cuda.device(self.device):
-            torch.cuda.empty_cache()
-
-    def cuda_budget(self) -> tuple[int, int, int, int]:
-        """Return target, allocated, reserved, and driver-free bytes."""
-        if self.device.type != "cuda":
-            raise RuntimeError("CUDA memory budget requested for a non-CUDA device")
-        free_bytes, total_bytes = torch.cuda.mem_get_info(self.device)
-        allocated = int(torch.cuda.memory_allocated(self.device))
-        reserved = int(torch.cuda.memory_reserved(self.device))
-        target = (
-            min(int(total_bytes), int(free_bytes) + reserved)
-            if self.max_vram_bytes is None
-            else self.max_vram_bytes
-        )
-        return int(target), allocated, reserved, int(free_bytes)
 
     @staticmethod
     def safe_query_chunk(
@@ -783,11 +764,9 @@ class _InferenceExecutor:
                 model, support_batch, label_batch, query_batch, execution_plan
             )
 
-        # Reclaim reserved segments before planning so a user-set budget is read
-        # against a defragmented allocator.
-        if self.max_vram_bytes is not None:
-            self.empty_cuda_cache()
-        target, allocated, reserved, free = self.cuda_budget()
+        budget = cuda_memory_budget(self.device, ceiling=self.max_vram_bytes)
+        target, allocated = budget.limit, budget.allocated
+        reserved, free = budget.reserved, budget.free
         if allocated > target:
             raise RuntimeError(
                 "max_vram_bytes is smaller than the live CUDA baseline "
@@ -804,10 +783,6 @@ class _InferenceExecutor:
             reserved=reserved,
             free=free,
         )
-        # Plans are open-loop -- the estimate ignores allocator fragmentation, so
-        # a forward can still OOM. The error propagates untouched: choosing how to
-        # recover (a tighter budget, fewer members, a smaller support set) belongs
-        # to the caller, not to a library that would burn their VRAM retrying.
         return self._run_execution_plan(
             model, support_batch, label_batch, query_batch, execution_plan
         )
@@ -820,137 +795,59 @@ class _InferenceExecutor:
         query_batch: torch.Tensor,
         execution_plan: _CudaExecutionPlan,
     ) -> torch.Tensor:
-        """Execute one immutable plan across ensemble-member and query chunks."""
-        ensemble_count = support_batch.shape[0]
-        query_count = query_batch.shape[1]
-        ensemble_outputs: list[torch.Tensor] = []
-        for ensemble_start in range(0, ensemble_count, execution_plan.ensemble_step):
-            ensemble_stop = min(
-                ensemble_start + execution_plan.ensemble_step,
-                ensemble_count,
+        """Split only encoded tensors so preprocessing sees the original query."""
+        def members(part):
+            return self._forward_group(
+                model, support_batch[part], label_batch[part], query_batch[part], execution_plan,
             )
-            query_outputs: list[torch.Tensor] = []
-            member_support = support_batch[ensemble_start:ensemble_stop]
-            member_labels = label_batch[ensemble_start:ensemble_stop]
-            member_queries = query_batch[ensemble_start:ensemble_stop]
-            try:
-                if execution_plan.support_only_cache:
-                    model(
-                        member_support,
-                        member_labels,
-                        member_queries[:, :0],
-                        feedforward_token_chunk=(
-                            execution_plan.feedforward_token_chunk
-                        ),
-                        feature_attention_row_chunk=(
-                            execution_plan.feature_attention_row_chunk
-                        ),
-                        query_chunk_size=query_count,
-                        cache_support=True,
-                        trusted_internal_inputs=True,
+
+        return forward_in_chunks(
+            members, rows=len(support_batch), batch_size=execution_plan.ensemble_step,
+            device=self.device,
+        )
+
+    def _forward_group(self, model, support, labels, query, plan):
+        """Finish this group's queries before releasing its temporary layer caches."""
+        options = dict(
+            feedforward_token_chunk=plan.feedforward_token_chunk,
+            feature_attention_row_chunk=plan.feature_attention_row_chunk,
+            trusted_internal_inputs=True,
+        )
+
+        def forward(rows):
+            batch = query[:, rows]
+            if plan.query_cache and rows.start == 0:
+                # Publish a cache only after the first query tile succeeds.
+                try:
+                    output = model(
+                        support, labels, batch, cache_support=True,
+                        cache_support_to_cpu=plan.cache_to_cpu, query_chunk_size=batch.size(1), **options,
                     )
-                    if self.device.type == "cuda":
-                        self.empty_cuda_cache()
-                    query_outputs.append(
-                        model(
-                            member_support,
-                            member_labels,
-                            member_queries,
-                            feedforward_token_chunk=(
-                                execution_plan.feedforward_token_chunk
-                            ),
-                            feature_attention_row_chunk=(
-                                execution_plan.feature_attention_row_chunk
-                            ),
-                            query_chunk_size=query_count,
-                            use_cached_support=True,
-                            compact_cached_support=True,
-                            trusted_internal_inputs=True,
-                        )
-                    )
-                elif execution_plan.query_cache:
-                    query_outputs.append(
-                        model(
-                            member_support,
-                            member_labels,
-                            member_queries[:, : execution_plan.query_step],
-                            feedforward_token_chunk=(
-                                execution_plan.feedforward_token_chunk
-                            ),
-                            feature_attention_row_chunk=(
-                                execution_plan.feature_attention_row_chunk
-                            ),
-                            query_chunk_size=execution_plan.query_step,
-                            cache_support=True,
-                            cache_support_to_cpu=execution_plan.cache_to_cpu,
-                            trusted_internal_inputs=True,
-                        )
-                    )
-                    if self.device.type == "cuda":
-                        self.empty_cuda_cache()
-                    if execution_plan.reload_cache and self.device.type == "cuda":
-                        # Build offloaded the pins to host; restore them to the
-                        # accelerator once, now that the build's transients are
-                        # freed, so the query chunks read a resident cache.
+                    if plan.reload_cache and self.device.type == "cuda":
                         model.load_support_cache(self.device)
-                    for query_start in range(
-                        execution_plan.query_step,
-                        query_count,
-                        execution_plan.query_step,
-                    ):
-                        query_outputs.append(
-                            model(
-                                member_support,
-                                member_labels,
-                                member_queries[
-                                    :,
-                                    query_start : min(
-                                        query_start + execution_plan.query_step,
-                                        query_count,
-                                    ),
-                                ],
-                                feedforward_token_chunk=(
-                                    execution_plan.feedforward_token_chunk
-                                ),
-                                feature_attention_row_chunk=(
-                                    execution_plan.feature_attention_row_chunk
-                                ),
-                                query_chunk_size=execution_plan.query_step,
-                                use_cached_support=True,
-                                compact_cached_support=(execution_plan.compact_cache),
-                                trusted_internal_inputs=True,
-                            )
-                        )
-                else:
-                    for query_start in range(0, query_count, execution_plan.query_step):
-                        query_stop = min(
-                            query_start + execution_plan.query_step,
-                            query_count,
-                        )
-                        query_outputs.append(
-                            model(
-                                member_support,
-                                member_labels,
-                                member_queries[:, query_start:query_stop],
-                                feedforward_token_chunk=(
-                                    execution_plan.feedforward_token_chunk
-                                ),
-                                feature_attention_row_chunk=(
-                                    execution_plan.feature_attention_row_chunk
-                                ),
-                                query_chunk_size=execution_plan.query_step,
-                                trusted_internal_inputs=True,
-                            )
-                        )
-            finally:
-                if execution_plan.support_only_cache or execution_plan.query_cache:
+                    return output
+                except torch.OutOfMemoryError:
                     model.clear_support_cache()
-                if (
-                    execution_plan.support_only_cache or execution_plan.query_cache
-                ) and self.device.type == "cuda":
-                    self.empty_cuda_cache()
-            ensemble_outputs.append(torch.cat(query_outputs, dim=1))
-        return torch.cat(ensemble_outputs, dim=0)
+                    raise
+            return model(
+                support, labels, batch, query_chunk_size=batch.size(1),
+                use_cached_support=plan.support_only_cache or plan.query_cache,
+                compact_cached_support=plan.support_only_cache or plan.compact_cache,
+                **options,
+            )
+
+        try:
+            if plan.support_only_cache:
+                model(
+                    support, labels, query[:, :0], query_chunk_size=query.size(1),
+                    cache_support=True, **options,
+                )
+            return forward_in_chunks(
+                forward, rows=query.size(1), batch_size=plan.query_step, device=self.device, dim=1,
+            )
+        finally:
+            if plan.support_only_cache or plan.query_cache:
+                model.clear_support_cache()
 
 
 __all__ = ["_CudaExecutionPlan", "_InferenceExecutor"]

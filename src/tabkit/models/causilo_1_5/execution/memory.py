@@ -14,6 +14,8 @@ from threading import Lock
 import psutil
 import torch
 
+from ....batching import cuda_available_bytes
+
 from ..nn.model_config import (
     COLUMN_HEADS,
     COLUMN_LATENTS,
@@ -266,14 +268,8 @@ def available_bytes(device: torch.device) -> int:
     if device.type == "mps":
         room = torch.mps.recommended_max_memory() - torch.mps.driver_allocated_memory()
         return max(0, min(psutil.virtual_memory().available, room))
-    free, total = torch.cuda.mem_get_info(device)
-    allocated = torch.cuda.memory_allocated(device)
-    reusable = torch.cuda.memory_reserved(device) - allocated
-    ceiling = int(total * torch.cuda.get_per_process_memory_fraction(device))
     budgets = _device_budgets.get()
-    if budgets is not None and device in budgets:
-        ceiling = min(ceiling, budgets[device])
-    return max(0, min(free + reusable, ceiling - allocated))
+    return cuda_available_bytes(device, ceiling=budgets.get(device) if budgets else None)
 
 
 def execution_budget(device: torch.device) -> int:
@@ -293,11 +289,3 @@ def is_out_of_memory(error: RuntimeError, device: torch.device) -> bool:
         or "DefaultCPUAllocator: can't allocate memory" in str(error)
         or (device.type == "mps" and str(error).startswith("MPS backend out of memory"))
     )
-
-
-def empty_device_cache(device: torch.device) -> None:
-    if device.type == "cuda":
-        with torch.cuda.device(device):
-            torch.cuda.empty_cache()
-    elif device.type == "mps":
-        torch.mps.empty_cache()

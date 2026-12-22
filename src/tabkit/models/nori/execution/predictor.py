@@ -27,9 +27,6 @@ from tabkit.models.nori.execution.memory_policy import (
     total_host_ram_gb,
 )
 from tabkit.models.nori.layers.layer import RMSNorm
-from tabkit.models.nori.utils.loading import load_model
-from tabkit.models.nori.configs import DEFAULT_INFERENCE_CONFIG, config_path, get_inference_config_digest
-import copy
 import contextlib
 import importlib.util
 import torch
@@ -43,7 +40,6 @@ from sklearn.preprocessing import FunctionTransformer
 import numpy as np
 import pandas as pd
 import einops
-import json
 import os
 import logging
 import warnings
@@ -77,70 +73,14 @@ PIPELINE_BATCH_HOST_BUDGET_BYTES = 512 * 1024**2
 EXACT_CACHED_CUDAGRAPHS_ENV = "SYNTHEFY_EXACT_CACHED_CUDAGRAPHS"
 
 
-def read_inference_config(inference_config: list | str) -> list:
-    """Return an inference config as its own member list, reading it first when given a path.
-
-    A caller's list is deep-copied: the predictor edits members in place (the mask_prediction
-    branch of ``build_preprocess_pipeline``), which must not leak into the caller's object.
-    """
-    if isinstance(inference_config, str):
-        if not os.path.isfile(inference_config):
-            raise ValueError(f"inference_config is not a config file path: {inference_config}")
-        with open(inference_config, "r") as f:
-            inference_config = json.load(f)
-    else:
-        inference_config = copy.deepcopy(inference_config)
-    for inference_config_item in inference_config:
-        retrieval_config = inference_config_item.get("retrieval_config")
-        if retrieval_config and retrieval_config.get("use_retrieval"):
-            raise ValueError("retrieval inference has been removed; omit retrieval_config and use the full context")
-    return inference_config
-
-
-def get_default_inference_config_members(model, expected_inference_config: list | str | None, model_path) -> list:
-    """Return the inference config members to use when the caller passed no config.
-
-    Order of precedence:
-    1. The config stored in the checkpoint (``model.stored_inference_config``). When the
-       caller's model name implies a config (``expected_inference_config``), the two must
-       match exactly, or this raises.
-    2. ``expected_inference_config``: the bundled config the caller's model name maps to.
-    3. ``DEFAULT_INFERENCE_CONFIG``.
-
-    Raises:
-        ValueError: the checkpoint stores a config that differs from the expected one.
-    """
-    expected_members = None if expected_inference_config is None else read_inference_config(expected_inference_config)
-    stored = getattr(model, "stored_inference_config", None)
-    if stored is None:
-        if expected_members is not None:
-            return expected_members
-        return read_inference_config(config_path(DEFAULT_INFERENCE_CONFIG))
-    stored_members = read_inference_config(stored["members"])
-    if expected_members is not None:
-        stored_digest = get_inference_config_digest(stored_members)
-        expected_digest = get_inference_config_digest(expected_members)
-        if stored_digest != expected_digest:
-            expected_label = (
-                os.path.basename(expected_inference_config) if isinstance(expected_inference_config, str) else "a list"
-            )
-            raise ValueError(
-                f"{model_path or 'The checkpoint'} stores inference config {stored['name']!r} ({stored_digest}), "
-                f"but the model name selects {expected_label!r} ({expected_digest}). The checkpoint and this "
-                "synthefy-nori release disagree: check that model= names this checkpoint, upgrade synthefy-nori, "
-                "or pass inference_config= to choose a config explicitly."
-            )
-    return stored_members
-
-
 class NoriPredictor:
     """Nori model inferencer, supporting tasks such as classification, regression, and missing value prediction."""
 
     def __init__(
         self,
         device: torch.device,
-        model_path: str = None,
-        inference_config: list | str = None,
+        model: torch.nn.Module,
+        inference_config: list,
         mix_precision: bool = True,
         outlier_remove_std: float = 12,
         softmax_temperature: float = 0.9,
@@ -148,7 +88,6 @@ class NoriPredictor:
         categorical_features_indices: List[int] | None = None,
         inference_with_DDP: bool = False,
         seed: int = 0,
-        model: torch.nn.Module = None,
         augmentations: tuple | list | None = None,
         yj_skew_threshold: float = 10.0,
         quantile_collapse: str = "mean",
@@ -158,48 +97,11 @@ class NoriPredictor:
         memory_policy: "MemoryPolicy | dict | str | None" = None,
         skip_unused_feature_decoder: bool = True,
         native_rms_norm: bool | None = None,
-        expected_inference_config: list | str | None = None,
         postprocessing: PostprocessingConfig | None = None,
     ):
-        """
-        init NoriPredictor
-
-        Args:
-            device: The device for performing inference; GPU is recommended
-            model_path: The model path of the Nori model (unused when model is provided)
-            mix_precision: Whether to use mixed precision inference
-            outlier_remove_std: Standard deviation used for removing outliers
-            softmax_temperature: Softmax temperature coefficient
-            mask_prediction: Whether to enable missing value prediction
-            categorical_features_indices: Index numbers of categorical features, currently not in use
-            inference_config: a member list or a config file path; it always wins. ``None``
-                uses the config stored in the checkpoint, else ``expected_inference_config``,
-                else ``DEFAULT_INFERENCE_CONFIG`` (see ``get_default_inference_config_members``).
-            inference_with_DDP: If using DDP to inference,
-            seed: Random seed
-            model: Pre-loaded model instance (skips load_model when provided)
-            skip_unused_feature_decoder: Skip the feature decoder when
-                mask_prediction is off, where its output is computed and then
-                discarded. Output-preserving, so it defaults to True. Only
-                reaches models built with mask_prediction=True — that is, the
-                model= path; load_model() already builds with it off.
-            native_rms_norm: Tri-state. None (default) inherits whatever the
-                model already has, which is the right thing in both directions:
-                load_model() turns the fused kernel on, and a training-built
-                model carries whatever the training run chose. True forces the
-                fused kernel on, False forces the decomposed path on for a
-                bit-for-bit match with history. Measured: R2 shift <= 2e-5,
-                largest per-row difference one bf16 ulp, ~+1.3% end-to-end
-                (preprocessing dominates inference, so the ~+10% kernel win
-                does not survive).
-            expected_inference_config: the bundled config the caller's released model name
-                maps to, as a path or member list. ``NoriRegressor`` passes it; when the
-                checkpoint stores a config, the two must match. ``None`` skips the check.
-        """
-        # An explicit config is read before the weights so a bad one fails fast. Without
-        # one, the config is chosen after loading, because the checkpoint may store its own.
-        explicit_inference_config = None if inference_config is None else read_inference_config(inference_config)
-        self.model_path = model_path
+        """Execute an already resolved recipe on the fitted head's network."""
+        self.inference_config = inference_config
+        self.model = model
         self.device = device
         # Route GPU SVD (preprocess._TorchTruncatedSVD) to this predictor's
         # device so high-dim SVD runs on the same GPU as the model.
@@ -214,7 +116,6 @@ class NoriPredictor:
         self.mix_precision = mix_precision
         self.categorical_features_indices = categorical_features_indices
         self.seed = seed
-        self.model = None
         self.outlier_remove_std = outlier_remove_std
         self.class_shuffle_factor = 3
         self.min_seq_len_for_category_infer = 100
@@ -236,27 +137,7 @@ class NoriPredictor:
         # object it was handed.
         self.memory_policy = memory_policy
         self.postprocessing = postprocessing or PostprocessingConfig()
-        # --- Execution-only options: same weights, same algorithm, different
-        # --- kernels. Applied per call and undone afterwards. (native_rms_norm
-        # --- does shift output by ~1 bf16 ulp; see below.)
-        # Skip the feature decoder when its output cannot be read. It is read
-        # only by the mask_prediction (imputation) branch of
-        # _predict_reg_single, so with mask_prediction=False the decoder runs
-        # and its result is dropped. Default ON: predictions are bit-identical
-        # either way, so this is pure removed work, not a trade-off.
         self.skip_unused_feature_decoder = bool(skip_unused_feature_decoder)
-        # Use torch.nn.functional.rms_norm instead of the decomposed
-        # pow/mean/rsqrt/mul chain. None means "inherit the model's setting" so
-        # an explicit load_model(native_rms_norm=False) is not silently undone
-        # here. Controlled measurements show:
-        #   accuracy - R2 shift <= 2e-5 across 1k/4k/8k-row tables; the largest
-        #              per-row difference is 0.0078125, exactly one bf16 ulp,
-        #              i.e. the two formulations land on adjacent representable
-        #              values under autocast(bfloat16). Not an approximation.
-        #   speed    - only about +1.3% end-to-end on predict(). The kernel win
-        #              is ~+10% on forward+backward, but inference is dominated
-        #              by the 16 CPU preprocessing pipelines, so little of it
-        #              survives. Do NOT cite a large inference speedup here.
         self.native_rms_norm = None if native_rms_norm is None else bool(native_rms_norm)
         self.inference_with_DDP = inference_with_DDP
         if self.inference_with_DDP and self.mask_prediction:
@@ -331,16 +212,6 @@ class NoriPredictor:
             self.mix_precision = False
             logger.info("Mixed precision is disabled on MPS to preserve inference quality")
 
-        if model is not None:
-            self.model = model
-        else:
-            self.model = load_model(model_path=model_path, mask_prediction=mask_prediction)
-        if explicit_inference_config is not None:
-            self.inference_config = explicit_inference_config
-        else:
-            self.inference_config = get_default_inference_config_members(
-                self._bare_model(), expected_inference_config, model_path
-            )
         n_estimators = len(self.inference_config)
         assert n_estimators > 0, "Invalid configuration file! the number of pipelines is 0!"
         self.n_estimators = n_estimators

@@ -7,13 +7,7 @@ from collections import OrderedDict
 import torch
 
 from ...._pinned_memory import try_pinned_copies
-
-
-def available_bytes(device):
-    free, _ = torch.cuda.mem_get_info(device)
-    return (
-        free + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
-    )
+from ....batching import cuda_available_bytes
 
 
 def on_cuda(cache):
@@ -44,7 +38,7 @@ def place_caches(estimator):
     budget = None
     if policy == "auto":
         resident = sum(cache.size_bytes() for cache in caches.values() if on_cuda(cache))
-        budget = (available_bytes(estimator.device_) + resident) // 4
+        budget = (cuda_available_bytes(estimator.device_) + resident) // 4
     failed = getattr(estimator, "_cache_residency_failed", False)
     use_gpu = budget is not None and total <= budget and not failed
     reason = (
