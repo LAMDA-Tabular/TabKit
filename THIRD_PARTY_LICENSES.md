@@ -16,6 +16,7 @@ The following mapping applies to the modules included in this checkout.
 |---|---|---|
 | `explain/{selection,partial_dependence,shapley,decoder}.py` (also exported by `interpretability/`) | `interpretability/` | Use fitted table estimators, optional plotting and attribution packages, and the local decoder interface. |
 | `many_class/` | `many_class/` | Use bounded, collision-free class codes and align cloned estimators' probability columns. |
+| `monotone.py`, `_monotone.py` | `monotone/monotone.py` | Adapt the I-spline fit and conditional ridge references to TabKit schemas, fold-local encoding and generic batched estimators. |
 | `unsupervised/` | `unsupervised/` | Fit conditional predictors for mixed columns and sample or score rows using local random generators. |
 | `tabebm/` | `tabebm/` | Adapt class-specific surrogate negatives, energy evaluation and Langevin updates to differentiable table queries. |
 

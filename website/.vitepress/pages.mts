@@ -54,6 +54,7 @@ export const sidebar = [
       page('Conformal prediction', 'extensions/conformal-prediction'),
       page('Binary decisions', 'extensions/binary-decision-threshold'),
       page('Imbalanced classification', 'extensions/imbalanced-classification'),
+      page('Monotone prediction', 'extensions/monotone'),
       page('Many-class classification', 'extensions/many-class'),
       page('Multi-output classification and regression', 'extensions/multioutput'),
       page('Conditional prediction', 'extensions/conditional-prediction'),

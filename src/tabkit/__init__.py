@@ -40,6 +40,7 @@ _MODULES = {
         "OOFResult", "ProbabilityCalibrator", "mix_distributions", "oof_predict",
     ),
     "conditional": ("TabConditionalPredictor",),
+    "monotone": ("MonotoneClassifier", "MonotoneRegressor"),
     "multioutput": ("MultiOutputClassifier", "MultiOutputRegressor"),
     "weights": ("Checkpoint", "HubWeights"),
     "batch": ("TabBatch", "TabEpisode", "TabDataCollator"),
