@@ -10,7 +10,7 @@ from ...modeling_outputs import record_query_layer
 from ...nn.rmsnorm import rms_norm
 from ...nn.swiglu import packed_swiglu
 from .attention import TabDPTRowLayer
-from .utils import clip_outliers, flash_context, normalize_data
+from .utils import flash_context, normalized_rows
 
 
 class RMSNorm(nn.Module):
@@ -220,25 +220,25 @@ class StackedTabDPTNetwork(nn.Module):
     @flash_context
     def forward(self, x_src, y_src, is_cls, *, store=None, kv=None):
         """Normalize the joint table, then predict only the query rows in row-first order."""
-        # Even a cached query needs the support rows for the release's input statistics.
         x = x_src.transpose(0, 1)
-        support = y_src.size(1)
         if kv is None:
+            support = y_src.size(1)
             labels, encoders = self._targets(y_src, is_cls, x)
             labels = labels.transpose(0, 1)
-        x = clip_outliers(x, support, n_sigma=self.clip_sigma)
-        x = normalize_data(x, support)
-        x = clip_outliers(x, support, n_sigma=self.clip_sigma)
+        else:
+            support = kv["rows"]
+            if y_src is not None:  # The retrieval recipe supplies the full episode.
+                x = x[support:]
+        x = normalized_rows(x, support, self.clip_sigma, store=store, cache=kv)
         x = torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
         rows = self.enc_norm(self.encoder(x))
 
         extra = self.n_thinking_rows
-        if extra:
+        if extra and kv is None:
             prefix = self.thinking_embed[:, None].expand(-1, rows.size(1), -1)
             rows = torch.cat((prefix, rows))
         split = support + extra
-        if kv is not None:
-            rows = rows[split:]
+        layers = store["layers"] if store is not None else None
         for index, layer in enumerate(self.transformer_encoder):
             targets = None
             if kv is None:
@@ -246,8 +246,8 @@ class StackedTabDPTNetwork(nn.Module):
                 if extra:
                     prefix = targets.new_zeros(extra, *targets.shape[1:])
                     targets = torch.cat((prefix, targets))
-            cached = kv[index] if kv is not None else None
-            rows = rows + layer(rows, targets, split, kv=cached, store=store)
+            cached = kv["layers"][index] if kv is not None else None
+            rows = rows + layer(rows, targets, split, kv=cached, store=layers)
             record_query_layer(layer, rows)
         query = rows if kv is not None else rows[split:]
         return self.head(query.float())

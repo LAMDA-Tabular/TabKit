@@ -3,21 +3,17 @@
 from dataclasses import dataclass
 
 import numpy as np
-import pandas as pd
 import torch
 
-from ...selection import stratified_indices
+from ...preprocessing.columns import InputColumns, categorical_columns as infer_categorical_columns
+from ...selection import _take_rows, stratified_indices
 from . import transforms
 from .codes import draw_table
 
 
 def categorical_columns(frame):
     """Infer categorical columns including low-cardinality numbers on larger tables."""
-    return tuple(
-        name for name, col in frame.items()
-        if not pd.api.types.is_numeric_dtype(col) or pd.api.types.is_bool_dtype(col)
-        or (len(frame) >= 151 and 2 <= col.nunique() <= 3)
-    )
+    return infer_categorical_columns(frame, dropna=True)
 
 
 def _selection(labels, classification, limit, members, seed):
@@ -37,24 +33,12 @@ def _selection(labels, classification, limit, members, seed):
 class FeatureMap:
     """Category counts, standardization, three numerical views and soft outlier clipping."""
 
-    def __init__(self, frame, categorical):
-        self.numeric = [name for name in frame if name not in categorical]
-        self.categories = {}
-        self.counts = {}
-        for name in categorical:
-            # Use only observed categories, including for pandas categoricals.
-            codes, values = pd.factorize(frame[name].astype(object), sort=True)
-            self.categories[name] = values
-            if len(values) > 50:
-                counts = np.bincount(codes + 1, minlength=len(values) + 1)
-                self.counts[name] = np.log1p(counts.astype(np.float32))
+    def __init__(self, frame, schema):
+        self.columns = InputColumns(schema, frame, "cpu")
 
     def _columns(self, frame, device):
-        numeric = frame[self.numeric].to_numpy(dtype=np.float64, na_value=np.nan)
-        codes = {k: v.get_indexer(frame[k]) for k, v in self.categories.items()}
-        counts = [v[codes[k] + 1] for k, v in self.counts.items()]
-        values = np.column_stack([numeric, *counts, *codes.values()])
-        return torch.as_tensor(np.ascontiguousarray(values.T), dtype=torch.float64, device=device)
+        numeric, categorical = self.columns(frame, device, numeric_dtype=torch.float64)
+        return torch.cat((numeric, categorical), dim=1).T.contiguous()
 
     def apply(self, frame, device, *, fit=False):
         raw = self._columns(frame, device)
@@ -63,8 +47,10 @@ class FeatureMap:
             if not keep.any():
                 keep[0] = True
             self.keep = keep.cpu()
-            self.numeric_count = int(self.keep[:len(self.numeric)].sum())
-            self.is_category = (torch.arange(len(raw)) >= len(self.numeric) + len(self.counts))[self.keep]
+            numeric = len(self.columns.numeric)
+            self.numeric_count = int(self.keep[:numeric].sum())
+            first_category = numeric + len(self.columns.count_indices)
+            self.is_category = (torch.arange(len(raw)) >= first_category)[self.keep]
         x = raw[self.keep.to(device)]
         if fit:
             self.std = tuple(v.cpu() for v in transforms.standardize_fit(x))
@@ -109,10 +95,11 @@ def _draw_signs(members, width, generator, dtype):
 class Ensemble:
     """A statistical group shares a pool and averages logits before softmax."""
 
-    def __init__(self, frame, categorical, labels, classes, config, count, seed, device):
+    def __init__(self, frame, schema, labels, classes, config, count, seed, device):
         pool, self.positions = _selection(labels, classes, config.max_context, count, seed)
-        frame, labels = frame.iloc[pool], labels[pool]
-        self.transform = FeatureMap(frame, categorical)
+        if not isinstance(pool, slice):
+            frame, labels = _take_rows(frame, pool, family=True), labels[pool]
+        self.transform = FeatureMap(frame, schema)
         self.support = self.transform.apply(frame, device, fit=True).cpu()
         generator = torch.Generator(device=device).manual_seed(seed)
         width = self.support.shape[1]
@@ -131,7 +118,7 @@ class Ensemble:
             scales = _draw_signs(count, 1, generator, torch.float32).flatten() * deviation
         signs = torch.ones(count, width)
         numeric = self.transform.numeric_count
-        if self.transform.numeric:
+        if self.transform.columns.numeric:
             signs[:, :numeric] = _draw_signs(count, numeric, generator, torch.float64)
         base, shift = [torch.randperm(width, generator=generator, device=device).cpu() for _ in range(2)]
         self.members = []

@@ -194,6 +194,20 @@ class _EXAONE15Head(CachedSupportMixin, EXAONETabular15Backbone):
     def forward(self, x, y, categorical_mask=None):
         return self.network.head(super().forward(x, y, categorical_mask))
 
+    def encode_support(self, support, labels, categorical_mask=None, *, compact=False):
+        flags = categorical_mask_for(support, categorical_mask)
+        state = {"flags": flags, "support_rows": support.size(1)}
+        self.network(support, labels, flags, store=state, compact=compact)
+        return state
+
+    def decode_query(self, query, state):
+        return next(self.decode_batches((query,), state))
+
+    def decode_batches(self, batches, state):
+        """Reuse each support projection across all batches in the current window."""
+        for hidden in self.network.replay(batches, state["flags"], state["support_rows"], state):
+            yield self.network.head(hidden)
+
     @with_table_views
     def prepare_context(self, x, y, *, categorical_columns=None, stream_from_cpu=False):
         return super().prepare_context(

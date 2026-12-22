@@ -41,6 +41,14 @@ class CausiloBackbone(CausiloTaskHead):
         self.network = Model(ModelConfig(**architecture))
         self._configure_prediction_attention()
 
+    def encode_support(self, support, labels, *, cache_mode="auto"):
+        return ModelRunner(self.network).build_cache(
+            support.float(), labels.float(), cache_mode=self._cache_mode(cache_mode)
+        )
+
+    def decode_query(self, query, state):
+        return ModelRunner(self.network).predict_cached(query.float(), state)
+
     def forward(self, x, y_context):
         return ModelRunner(self.network).predict(x.float(), y_context.float())
 

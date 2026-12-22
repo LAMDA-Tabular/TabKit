@@ -460,11 +460,15 @@ def test_numeric_table_uses_host_array_once(monkeypatch):
     for name in (
         "TabICLv2", "Lattice-tiny", "TabPFN-3.5-Fast", "Inpriora", "TabPFNv2",
         "RealTabPFN-2.5", "TabPFN-2.6", "TabPFN-3", "TabSwift", "OrionMSP",
-        "TabSil-1.5", "TabFM", "TabAbax", "Nori", "Nori-30M",
+        "TabSil-1.5", "TabFM", "TabAbax", "Nori", "Nori-30M", "EXAONE-Tabular-1.5",
     ):
         task = "regression" if name.startswith("Nori") else "classification"
         backend = TabInference(task, model_name=name, profile="default")
         assert backend.prepare_table_features(table, schema) is table
+    backend = TabInference(
+        "classification", model_name="LimiX-2-1016", profile="default", preprocessing={"backend": "torch"},
+    )
+    assert backend.prepare_table_features(table, schema) is table
     schema, values = TabSchema.fit_array(table)
     np.testing.assert_array_equal(values, frame.to_numpy())
     np.testing.assert_array_equal(

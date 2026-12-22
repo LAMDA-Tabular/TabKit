@@ -6,7 +6,7 @@ from torch.nn import GELU, LayerNorm, Linear
 
 from ...modeling_outputs import record_query_layer
 from .._tabdpt_shared.attention import TabDPTRowLayer
-from .._tabdpt_shared.utils import clip_outliers, flash_context, normalize_data
+from .._tabdpt_shared.utils import clip_outliers, flash_context, normalize_data, normalized_rows
 
 
 class TabDPTModel(nn.Module):
@@ -52,15 +52,21 @@ class TabDPTModel(nn.Module):
         *, store=None, kv=None,
     ) -> torch.Tensor:
         x_src = x_src.transpose(0, 1)
-        y_src = y_src.squeeze(-1).transpose(0, 1)
-        eval_pos = y_src.shape[0]
-        assert x_src.shape[1] == y_src.shape[1], "x_src and y_src must have the same batch size"
-        x_src = clip_outliers(x_src, eval_pos, n_sigma=self.clip_sigma)
-        x_src = normalize_data(x_src, eval_pos)
-        x_src = clip_outliers(x_src, eval_pos, n_sigma=self.clip_sigma)
-        if task == "reg":
-            y_src, mean_y, std_y = normalize_data(y_src, return_mean_std=True)
-            y_src = clip_outliers(y_src)
+        if kv is None:
+            y_src = y_src.squeeze(-1).transpose(0, 1)
+            eval_pos = y_src.shape[0]
+            if task == "reg":
+                y_src, mean_y, std_y = normalize_data(y_src, return_mean_std=True)
+                y_src = clip_outliers(y_src)
+                if store is not None:
+                    store["target"] = (mean_y, std_y)
+        else:
+            eval_pos = kv["rows"]
+            if y_src is not None:
+                x_src = x_src[eval_pos:]
+            if task == "reg":
+                mean_y, std_y = kv["target"]
+        x_src = normalized_rows(x_src, eval_pos, self.clip_sigma, store=store, cache=kv)
 
         x_src = torch.nan_to_num(x_src, nan=0)
         x_src = self.encoder(x_src)
@@ -68,14 +74,13 @@ class TabDPTModel(nn.Module):
         rms = torch.sqrt(mean)
         x_src = x_src / rms
 
-        y_src = self.y_encoder(y_src.unsqueeze(-1))
-        train_x = x_src[:eval_pos] + y_src
-        src = torch.cat([train_x, x_src[eval_pos:]], 0)
-
-        if kv is not None:
-            src = src[eval_pos:]
+        src = x_src
+        if kv is None:
+            train_x = x_src[:eval_pos] + self.y_encoder(y_src.unsqueeze(-1))
+            src = torch.cat([train_x, x_src[eval_pos:]], 0)
+        layers = store["layers"] if store is not None else None
         for index, layer in enumerate(self.transformer_encoder):
-            src = layer(src, eval_pos, kv=None if kv is None else kv[index], store=store)
+            src = layer(src, eval_pos, kv=None if kv is None else kv["layers"][index], store=layers)
             record_query_layer(layer, src)
         if kv is not None:
             eval_pos = 0

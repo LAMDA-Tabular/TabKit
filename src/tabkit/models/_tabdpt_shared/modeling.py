@@ -31,6 +31,15 @@ class TabDPTFamilyBackbone(ReleasedTabBackbone):
     explicit_query_layers = True
     supports_member_cache = True
     supports_tab_tensor = True
+    context_kind = "kv"
+
+    def encode_support(self, support, labels):
+        state = {}
+        self(support, labels.to(support), store=state)
+        return state
+
+    def decode_query(self, query, state):
+        return self(query, None, kv=state)
 
     def __init__(self, config):
         super().__init__(config)

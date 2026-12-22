@@ -33,7 +33,7 @@ class EXAONE15Context(MemberBatchContext):
         self.max_query_group_size = min(config.estimator_batch_size, total // groups)
         for index in range(groups):
             ensemble = Ensemble(
-                frame, schema.categorical, labels, self.count, config, total // groups,
+                frame, schema, labels, self.count, config, total // groups,
                 (config.seed + index) % (1 << 63), device,
             )
             self.ensembles.append(ensemble)
@@ -70,9 +70,7 @@ class EXAONE15Context(MemberBatchContext):
         def encode(group):
             index, units = group
             x, y, flags = self.ensembles[index].inputs(units, self.count, device)
-            cache = {"flags": flags}
-            network(x, y, flags, store=cache, compact=compact)
-            return cache
+            return self.head.encode_support(x, y, flags, compact=compact)
 
         # Keep small groups on the ordinary prefetch path. Larger layer stacks
         # share two transfer buffers instead of filling two whole GPU groups.
@@ -94,6 +92,8 @@ class EXAONE15Context(MemberBatchContext):
             stop = min(start + limit, len(units))
 
             def select(tensor):
+                if not isinstance(tensor, torch.Tensor):
+                    return tensor
                 stride = tensor.shape[0] // len(units)
                 return tensor[start * stride:stop * stride]
 
@@ -113,7 +113,6 @@ class EXAONE15Context(MemberBatchContext):
     @torch.no_grad()
     def _scores(self, frame):
         device = next(self.head.parameters()).device
-        net = self.head.network
         views = [group.transform.apply(frame, device) for group in self.ensembles]
 
         limit = request_batch_rows() or len(frame)
@@ -123,8 +122,8 @@ class EXAONE15Context(MemberBatchContext):
             per_row = 4 * self.max_query_group_size * self.head.config.context_width
             window = query_window_size(limit, per_row, device=device)
 
-        def score(hidden):
-            result = net.head(hidden).float()
+        def score(output):
+            result = output.float()
             return result[..., :self.count] if self.count else result.mean(-1)
 
         def prepare(group, state):
@@ -139,10 +138,9 @@ class EXAONE15Context(MemberBatchContext):
 
             def decode(section):
                 if state is None:
-                    return score(net(torch.cat((support, features(section)), dim=1), labels, flags))
+                    return score(self.head(torch.cat((support, features(section)), dim=1), labels, flags))
                 slices = QueryWindow(section.start, section.stop, limit)
-                hidden = net.replay(map(features, slices), state["flags"], self.rows, state)
-                parts = [score(block) for block in hidden]
+                parts = [score(out) for out in self.head.decode_batches(map(features, slices), state)]
                 return parts[0] if len(parts) == 1 else torch.cat(parts, dim=1)
 
             return decode
@@ -155,7 +153,7 @@ class EXAONE15Context(MemberBatchContext):
 
     @torch.no_grad()
     def _run(self, query):
-        frame = self.schema.align(query)
+        frame = self.schema.align(query, preserve_tensor=True)
         if not len(frame):
             return np.empty((0, self.count) if self.count else (0,), dtype=np.float32)
         scores = self._scores(frame)
@@ -196,9 +194,9 @@ class EXAONE15Context(MemberBatchContext):
 
 
 def prepare_support(head, x, y, categorical):
-    schema, frame = TabSchema.fit(x, categorical)
+    schema, frame = TabSchema.fit(x, categorical, preserve_tensor=True)
     if categorical is None:
-        schema, _ = TabSchema.fit(x, categorical_columns(frame))
+        schema, _ = TabSchema.fit(x, categorical_columns(frame), preserve_tensor=True)
     target = context_labels if head.task == "classification" else regression_targets
     state = EXAONE15Context(head, schema, frame, target(y, len(frame)))
     return PreparedContext(state, owner=head, rows=state.rows, kind="support")

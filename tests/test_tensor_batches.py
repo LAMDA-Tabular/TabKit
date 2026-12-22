@@ -50,6 +50,23 @@ def test_numeric_category_steps_stay_on_device(step, monkeypatch):
     assert values.device == codes.device == ids.device
 
 
+@pytest.mark.parametrize("source,target", [(torch.int32, torch.int64), (torch.float64, torch.float32)])
+def test_category_alignment_widens_on_device(monkeypatch, source, target):
+    def table(values, dtype):
+        data = torch.tensor(values, device=DEVICE, dtype=dtype)
+        return tk.TabTensor.from_columns({"c": data}, categorical_columns=("c",))
+
+    support = table([4, 2, 2], source)
+    query = table([2, 4, 9], target)
+    levels, _ = support.category_histogram("c")
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "cpu", lambda *_: pytest.fail("unexpected host conversion"))
+        codes = query.category_codes("c", levels)
+        episode = support.episode_codes("c", query)
+    torch.testing.assert_close(codes, codes.new_tensor([0, 1, -1]))
+    torch.testing.assert_close(episode, codes.new_tensor([0, 1, 1, 1, 0, -1]))
+
+
 def test_target_pipeline_fits_support_and_inverts_after_pooling(monkeypatch):
     target = tk.Sequential("log1p", "standard")
     processor, decoder = tk.ProcessingRecipe(target=target).for_episode()

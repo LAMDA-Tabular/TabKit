@@ -124,10 +124,18 @@ def test_batch_first_tensor_forward_and_hooks(name):
     "Kumo-Tabular-Small", "TabFM", "Seldon-Mini", "Inpriora", "LightPFN", "LightPFN-2", "Nori",
     "TabICL", "TabICLv2", "Lattice-tiny", "Xiaomi-TabLDM", "FTFM",
     "TabPFNv2", "RealTabPFN-2.5", "TabPFN-2.6", "TabPFN-3", "TabPFN-3.5-Fast",
+    "Causilo", "Causilo-1.5", "EXAONE-Tabular", "EXAONE-Tabular-1.5", "LimiX-2-1016",
+    "OrionMSP", "SAP-RPT-OSS", "TabAbax", "TabDPT", "TabDPT-1.3", "TabDPT-Turbo",
+    "TabH2O", "TabSil-1.5", "TabSwift",
 ])
 @torch.no_grad()
 def test_encoded_support_replays_independent_queries(name):
-    regression = {"Nori", "LightPFN-2", "Seldon-Mini", "TabICLv2", "RealTabPFN-2.5", "TabPFN-3"}
+    if name == "SAP-RPT-OSS":
+        pytest.importorskip("transformers")
+    regression = {
+        "Nori", "LightPFN-2", "Seldon-Mini", "TabICLv2", "RealTabPFN-2.5", "TabPFN-3",
+        "Causilo-1.5", "EXAONE-Tabular", "LimiX-2-1016", "TabDPT", "TabH2O", "TabSil-1.5",
+    }
     task = "regression" if name in regression else "classification"
     assert task in tk.model_info(name)["native"]["encoded_support"]
     factory = tk.AutoModelForTabRegression if task == "regression" else tk.AutoModelForTabClassification

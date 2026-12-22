@@ -120,7 +120,10 @@ class TabInference:
         if isinstance(frame, TabTensor):
             preset = inference_preset(self.name)
             policy = self.params["column_types"]
-            typed = tensor_query or preset.tensor_input is True
+            typed = tensor_query or preset.tensor_input is True or (
+                preset.tensor_input == "common"
+                and self.params.get("context_options", {}).get("recipe") == "common"
+            )
             numeric = (
                 preset.tensor_input == "numeric"
                 and policy in ("model", "dtype", "category", "category_codes")

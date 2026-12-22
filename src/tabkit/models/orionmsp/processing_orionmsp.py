@@ -137,23 +137,8 @@ class OrionMSPSupport(ShiftedMemberContext):
     def _encode_member_group(self, batch):
         values, targets, orders, _ = batch
         rows = self._rows(values, targets, orders)
-        net = self.head.icl_predictor
-        cfg = self._settings(rows.device)
-        with torch.autocast(rows.device.type, enabled=rows.is_cuda and cfg.ICL_CONFIG.use_amp):
-            latents = None
-            if net.memory.has_memory():
-                latents = net.memory.write(rows)
-                rows = net.memory.read(rows, latents)
-            labels = torch.as_tensor(targets, device=rows.device, dtype=torch.float32)
-            rows = rows + net.y_encoder(labels)
-            if net.thinking_tokens is not None:
-                rows = torch.cat((rows, net.thinking_tokens.expand(len(rows), -1, -1)), 1)
-            layers = []
-            for block in net.tf_icl.blocks:
-                layers.append(rows)
-                if len(layers) < len(net.tf_icl.blocks):
-                    rows = block(rows, attn_mask=rows.shape[1])
-        return {"memory": latents, "layers": layers}
+        labels = torch.as_tensor(targets, device=rows.device, dtype=torch.float32)
+        return self.head._encode_rows(rows, labels, self._settings(rows.device))
 
     def build_cache(self, stream_from_cpu):
         if len(self.classes) > self.head.max_classes:
@@ -175,15 +160,8 @@ class OrionMSPSupport(ShiftedMemberContext):
 
     def _decode(self, values, targets, orders, tree):
         rows = self._rows(values, targets, orders, query_only=True)
-        net = self.head.icl_predictor
-        cfg = self._settings(rows.device)
-        with torch.autocast(rows.device.type, enabled=rows.is_cuda and cfg.ICL_CONFIG.use_amp):
-            if tree["memory"] is not None:
-                rows = net.memory.read(rows, tree["memory"])
-            for block, support in zip(net.tf_icl.blocks, tree["layers"], strict=True):
-                rows = block(rows, support, support)
-            scores = net.decoder(net.ln(rows))[..., :len(self.classes)]
-            return scores if self.average_logits else (scores / self.temperature).softmax(-1)
+        scores = self.head._decode_rows(rows, tree, self._settings(rows.device))[..., :len(self.classes)]
+        return scores if self.average_logits else (scores / self.temperature).softmax(-1)
 
     normalize_output = True
 

@@ -1,9 +1,9 @@
 """Share fixed-support TabDPT row projections while retaining retrieval for large tables."""
 
-from .._numerical_support import CachedNumericalSupport
+from .._numerical_support import EncodedNumericalSupport
 
 
-class TabDPTContext(CachedNumericalSupport):
+class TabDPTContext(EncodedNumericalSupport):
     @property
     def max_classes(self):
         return self.head.network.n_out

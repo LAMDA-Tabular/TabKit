@@ -120,9 +120,7 @@ class TabSilTable(MemberBatchContext):
 
         def encode(group):
             xg, yg = support(group)
-            return head(
-                self._tensor(xg), self._tensor(yg), n_classes=self.n_classes, store=True
-            )
+            return head.encode_support(self._tensor(xg), self._tensor(yg), n_classes=self.n_classes)
 
         self.support = []
         if cache:
@@ -168,7 +166,7 @@ class TabSilTable(MemberBatchContext):
                     joint = torch.cat([sx.mT, query.mT], dim=-1).mT
                     logits = self.head(joint, sy, n_classes=self.n_classes)
                 else:
-                    logits = self.head(query, cache=cache)
+                    logits = self.head.decode_query(query, cache)
                 # Regression projection uses FP32 even with an autocast network.
                 if self.classes is None:
                     with torch.autocast(self.head.device.type, enabled=False):

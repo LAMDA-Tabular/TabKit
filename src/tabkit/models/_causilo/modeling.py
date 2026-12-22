@@ -28,8 +28,7 @@ class CausiloTable(ManagedCache):
         self.head = head
         self.kind = "support"
         if cache:
-            attention = head.network.prediction.layers[0].attention
-            self.kind = icl_cache_mode(cache_mode, attention.heads, kv_dtype=attention.storage)
+            self.kind = head._cache_mode(cache_mode)
         self.schema, frame = TabSchema.fit(x, categorical_columns, preserve_tensor=True)
         self.groups = []
         self.member_ids = []
@@ -86,6 +85,10 @@ class CausiloTaskHead(SupportSetPredictionMixin, TabModel):
     supports_distribution = True
     supports_member_cache = True
     manages_autocast = True
+
+    def _cache_mode(self, requested):
+        attention = self.network.prediction.layers[0].attention
+        return icl_cache_mode(requested, attention.heads, kv_dtype=attention.storage)
 
     def _configure_prediction_attention(self):
         """Keep column, row and classifier readouts on their family kernels."""

@@ -14,7 +14,7 @@ from ...nn.attention import ICLRowAttention
 from .._released_table import ReleasedTabBackbone
 from .checkpoint import resolve_checkpoint
 from .layers.config import TabH2OConfig as NetworkConfig
-from .layers.model import TabH2OModel as Network
+from .layers.model import TabH2OModel as Network, TabH2OReplay
 from .configuration_tabh2o import V11_ARCHITECTURE, TabH2OConfig
 
 
@@ -60,6 +60,24 @@ class TabH2OBackbone(ReleasedTabBackbone):
             int(y.max().item()) + 1 if self.config.task == "classification" else None
         )
         return self.network(x, y, n_classes=n_classes, amp=False)
+
+    def _cache_mode(self, requested):
+        return icl_cache_mode(
+            requested, self.network.config.icl_nhead,
+            kv_dtype=self.network.icl_predictor.row_attention.storage,
+        )
+
+    def encode_support(self, support, labels, *, cache_mode="auto"):
+        mode = self._cache_mode(cache_mode)
+        count = int(labels.max()) + 1 if self.task == "classification" else None
+        if count is not None and count > self.network.config.max_classes:
+            raise ValueError("Use forward_tables for hierarchical TabH2O classification")
+        replay = TabH2OReplay(self.network, count, mode, amp=False)
+        return mode, count, replay.encode_support(support, labels)
+
+    def decode_query(self, query, state):
+        mode, count, layers = state
+        return TabH2OReplay(self.network, count, mode, amp=False).decode_query(query, layers)
 
     def table_backend(self, *, device=None, **options):
         from .processing_tabh2o import TabH2OTable
@@ -107,10 +125,7 @@ class TabH2OBackbone(ReleasedTabBackbone):
         recipe=None,
         cache_mode="auto",
     ):
-        mode = icl_cache_mode(
-            cache_mode, self.network.config.icl_nhead,
-            kv_dtype=self.network.icl_predictor.row_attention.storage,
-        )
+        mode = self._cache_mode(cache_mode)
         if recipe == "official" and self.config.preprocessing is None:
             from .._released_table import ReleasedMemberContext
             from .processing_tabh2o import CachedTabH2O

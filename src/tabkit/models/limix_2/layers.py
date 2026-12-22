@@ -44,24 +44,34 @@ class FeatureEmbedding(nn.Module):
             norm(width),
         )
 
-    def forward(self, x, support_rows):
-        x = F.pad(x, (0, x.size(-1) % 2)).unflatten(-1, (-1, 2))
-        missing = x.isnan()
-        support = x[:, :support_rows]
+    @staticmethod
+    def _statistics(support):
         count = (~support.isnan()).sum(1, keepdim=True).clamp_min(1)
         fill = support.nansum(1, keepdim=True) / count
-        x = torch.where(x.isfinite(), x, fill)
-        support = x[:, :support_rows]
+        support = torch.where(support.isfinite(), support, fill)
         count = (~support.isnan()).sum(1, keepdim=True).clamp_min(1)
         mean = support.nansum(1, keepdim=True) / count
         std = (
             (mean - support).square().nansum(1, keepdim=True) / (count - 1)
         ).sqrt() + 1e-20
-        if support_rows == 1:
+        if support.size(1) == 1:
             std = torch.ones_like(std)
-        x = ((x - mean) / std).clamp(-100, 100)
-        valid = ~(x[:, :support_rows] == x[:, :1]).all(1, keepdim=True)
-        x = x * (2 / valid.sum(-1, keepdim=True).clamp_min(1)).sqrt()
+        return fill, mean, std
+
+    def forward(self, x, support_rows, *, store=None, cache=None):
+        x = F.pad(x, (0, x.size(-1) % 2)).unflatten(-1, (-1, 2))
+        missing = x.isnan()
+        if cache is None:
+            fill, mean, std = self._statistics(x[:, :support_rows])
+        else:
+            fill, mean, std, scale = cache["statistics"]
+        x = ((torch.where(x.isfinite(), x, fill) - mean) / std).clamp(-100, 100)
+        if cache is None:
+            valid = ~(x[:, :support_rows] == x[:, :1]).all(1, keepdim=True)
+            scale = (2 / valid.sum(-1, keepdim=True).clamp_min(1)).sqrt()
+            if store is not None:
+                store["statistics"] = (fill, mean, std, scale)
+        x = x * scale
         missing = missing | x.isnan()
         cells = self.numeric_mlp(x.masked_fill(missing, 0).unsqueeze(-1))
         cells = torch.where(missing.unsqueeze(-1), self.mask_embedding.weight[0], cells)

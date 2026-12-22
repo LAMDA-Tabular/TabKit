@@ -11,8 +11,7 @@ from .._numerical_support import CachedNumericalSupport
 from ...preprocessing.column_ops import gather_columns
 from ...tab_tensor import TabTensor
 from .ensemble import TabH2O, _autocast, _flip
-from .layers.layers import stage_norm
-from .layers.model import _chunks, _label_embedding, _softcap
+from .layers.model import TabH2OReplay
 from .features import (
     NormalizedView,
     _nan_for_na,
@@ -59,97 +58,14 @@ class TabH2OLayers:
     amp = None
     cache_mode = "kv"
 
-    def _rows(self, x, y, col_cache):
-        net = self.head.network
-        col = net.col_embedder
-        batch, rows, width = x.shape
-        columns = col.group(x)
-        dtype = torch.float16 if (x.is_cuda if self.amp is None else self.amp) else torch.float32
-        cells = x.new_empty((len(columns), rows, net.config.embed_dim), dtype=dtype)
-        building = y is not None
-        if building:
-            labels = _label_embedding(col, y, self.class_count)
-        for part in _chunks(len(columns), rows):
-            h = col.in_linear(columns[part])
-            if building:
-                h = (
-                    h
-                    + labels[
-                        torch.arange(part.start, part.stop, device=x.device) // width
-                    ]
-                )
-            x0 = h
-            for index, block in enumerate(col.tf_col.blocks):
-                h = col.tf_col.scale(h, x0, index)
-                cross = block.multihead_attn2
-                if building:
-                    latent = block.multihead_attn1(
-                        block.ind_vectors.expand(len(h), -1, -1), context=h
-                    )
-                    kv = cross.attn.key_value(cross.norm1(latent))
-                    col_cache[index].append(kv)
-                else:
-                    kv = tuple(t[part] for t in col_cache[index])
-                h = cross(h, cached_kv=kv)
-            cells[part] = h
-        if building:
-            for index, parts in enumerate(col_cache):
-                col_cache[index] = tuple(
-                    torch.cat(segments) for segments in zip(*parts, strict=True)
-                )
-        cells = cells.reshape(batch, width, rows, -1)
-        out = x.new_empty((batch * rows, net.config.icl_dim))
-        for part in _chunks(len(out), width + len(net.row_interactor.cls_tokens)):
-            ids = torch.arange(part.start, part.stop, device=x.device)
-            h = stage_norm(net.col_post_norm, cells[ids // rows, :, ids % rows])
-            out[part] = net.row_interactor(h)
-        return stage_norm(net.row_post_norm, out.view(batch, rows, -1))
+    def _replay(self):
+        return TabH2OReplay(self.head.network, self.class_count, self.cache_mode, self.amp)
 
     def encode_group(self, support, labels):
-        net = self.head.network
-        columns = [[] for _ in net.col_embedder.tf_col.blocks]
-        icl = net.icl_predictor
-        with torch.autocast(
-            self.device.type, dtype=torch.float16, enabled=support.is_cuda if self.amp is None else self.amp
-        ):
-            h = self._rows(support.float(), labels.float(), columns)
-            h = h + _label_embedding(icl, labels.float(), self.class_count)
-            x0, layers = h, []
-            for index, block in enumerate(icl.tf_icl.blocks):
-                h = icl.tf_icl.scale(h, x0, index)
-                normalized = block.norm1(h)
-                kv = block.attn.key_value(normalized)
-                if self.cache_mode != "repr":
-                    kv = icl.row_attention.pack(kv)
-                kv = icl.row_attention.calibrated_kv(
-                    kv, normalized, project=lambda: block.attn.scaled_query(normalized)
-                )
-                layers.append((h, *kv[2:]) if self.cache_mode == "repr" else kv)
-                if index + 1 < len(icl.tf_icl.blocks):
-                    h = block(h, cached_kv=kv)
-        return {"column": columns, "icl": layers}
+        return self._replay().encode_support(support, labels)
 
     def decode_group(self, support, labels, query, layers):
-        icl = self.head.network.icl_predictor
-        with torch.autocast(
-            self.device.type, dtype=torch.float16, enabled=query.is_cuda if self.amp is None else self.amp
-        ):
-            x0 = h = self._rows(query.float(), None, layers["column"])
-            for index, (block, state) in enumerate(
-                zip(icl.tf_icl.blocks, layers["icl"], strict=True)
-            ):
-                h = icl.tf_icl.scale(h, x0, index)
-                if self.cache_mode == "repr":
-                    state = (*block.attn.key_value(block.norm1(state[0])), *state[1:])
-                h = block(h, cached_kv=state)
-            h = icl.ln(h)
-            out = (
-                icl.reg_decoder(h)
-                if self.class_count is None
-                else _softcap(icl.cls_decoder(h)[..., : self.class_count])
-            )
-        return out.float()
-
+        return self._replay().decode_query(query, layers)
 
 
 class TabH2OSupport(TabH2OLayers, CachedNumericalSupport):

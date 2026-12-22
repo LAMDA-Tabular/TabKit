@@ -207,7 +207,7 @@ class TabH2OModel(nn.Module):
         """(B, T, H) tables to (B, T, icl_dim) float32 row representations;
         the cell embeddings between the stages are kept in ``dtype``."""
         B, T, H = X.shape
-        n_cls, dim = self.row_interactor.cls_tokens.shape
+        dim = self.row_interactor.cls_tokens.size(-1)
         columns = self.col_embedder.group(X)
         if n_classes is None or n_classes <= self.config.max_classes:
             labels = [_label_embedding(self.col_embedder, y, n_classes)]
@@ -221,11 +221,15 @@ class TabH2OModel(nn.Module):
             tables = torch.arange(part.start, part.stop, device=X.device) // H
             embedded = (self.col_embedder(columns[part], e[tables]) for e in labels)
             cells[part] = sum(embedded) / len(labels)
-        cells = cells.view(B, H, T, dim)
+        return self.interact_rows(cells.view(B, H, T, dim))
+
+    def interact_rows(self, cells):
+        B, H, T, _ = cells.shape
+        n_cls = len(self.row_interactor.cls_tokens)
         record_query_features(self, cells)
-        R = torch.empty(B * T, self.config.icl_dim, device=X.device)
+        R = torch.empty(B * T, self.config.icl_dim, device=cells.device)
         for part in _chunks(len(R), H + n_cls):
-            rows = torch.arange(part.start, part.stop, device=X.device)
+            rows = torch.arange(part.start, part.stop, device=cells.device)
             row_cells = stage_norm(self.col_post_norm, cells[rows // T, :, rows % T])
             R[part] = self.row_interactor(row_cells)
         return stage_norm(self.row_post_norm, R.view(B, T, -1))
@@ -261,3 +265,98 @@ class TabH2OModel(nn.Module):
             )
 
         return node(R[: len(y)], y)
+
+
+class TabH2OReplay:
+    """The fixed-support column and row passes shared by task heads and fitted members."""
+
+    def __init__(self, network, class_count, cache_mode, amp):
+        self.network = network
+        self.class_count = class_count
+        self.cache_mode = cache_mode
+        self.amp = amp
+
+    def _rows(self, x, y, col_cache):
+        net = self.network
+        col = net.col_embedder
+        batch, rows, width = x.shape
+        columns = col.group(x)
+        dtype = torch.float16 if (x.is_cuda if self.amp is None else self.amp) else torch.float32
+        cells = x.new_empty((len(columns), rows, net.config.embed_dim), dtype=dtype)
+        building = y is not None
+        if building:
+            labels = _label_embedding(col, y, self.class_count)
+        for part in _chunks(len(columns), rows):
+            h = col.in_linear(columns[part])
+            if building:
+                h = (
+                    h
+                    + labels[
+                        torch.arange(part.start, part.stop, device=x.device) // width
+                    ]
+                )
+            x0 = h
+            for index, block in enumerate(col.tf_col.blocks):
+                h = col.tf_col.scale(h, x0, index)
+                cross = block.multihead_attn2
+                if building:
+                    latent = block.multihead_attn1(
+                        block.ind_vectors.expand(len(h), -1, -1), context=h
+                    )
+                    kv = cross.attn.key_value(cross.norm1(latent))
+                    col_cache[index].append(kv)
+                else:
+                    kv = tuple(t[part] for t in col_cache[index])
+                h = cross(h, cached_kv=kv)
+            cells[part] = h
+        if building:
+            for index, parts in enumerate(col_cache):
+                col_cache[index] = tuple(
+                    torch.cat(segments) for segments in zip(*parts, strict=True)
+                )
+        return net.interact_rows(cells.view(batch, width, rows, -1))
+
+    def encode_support(self, support, labels):
+        net = self.network
+        columns = [[] for _ in net.col_embedder.tf_col.blocks]
+        icl = net.icl_predictor
+        with torch.autocast(
+            support.device.type, dtype=torch.float16, enabled=support.is_cuda if self.amp is None else self.amp
+        ):
+            h = self._rows(support.float(), labels.float(), columns)
+            h = h + _label_embedding(icl, labels.float(), self.class_count)
+            x0, layers = h, []
+            for index, block in enumerate(icl.tf_icl.blocks):
+                h = icl.tf_icl.scale(h, x0, index)
+                normalized = block.norm1(h)
+                kv = block.attn.key_value(normalized)
+                if self.cache_mode != "repr":
+                    kv = icl.row_attention.pack(kv)
+                kv = icl.row_attention.calibrated_kv(
+                    kv, normalized, project=lambda: block.attn.scaled_query(normalized)
+                )
+                layers.append((h, *kv[2:]) if self.cache_mode == "repr" else kv)
+                if index + 1 < len(icl.tf_icl.blocks):
+                    h = block(h, cached_kv=kv)
+        return {"column": columns, "icl": layers}
+
+    def decode_query(self, query, layers):
+        icl = self.network.icl_predictor
+        with torch.autocast(
+            query.device.type, dtype=torch.float16, enabled=query.is_cuda if self.amp is None else self.amp
+        ):
+            x0 = h = self._rows(query.float(), None, layers["column"])
+            for index, (block, state) in enumerate(
+                zip(icl.tf_icl.blocks, layers["icl"], strict=True)
+            ):
+                h = icl.tf_icl.scale(h, x0, index)
+                if self.cache_mode == "repr":
+                    state = (*block.attn.key_value(block.norm1(state[0])), *state[1:])
+                h = block(h, cached_kv=state)
+            h = icl.ln(h)
+            out = (
+                icl.reg_decoder(h)
+                if self.class_count is None
+                else _softcap(icl.cls_decoder(h)[..., : self.class_count])
+            )
+        return out.float()

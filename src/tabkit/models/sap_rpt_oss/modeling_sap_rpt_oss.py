@@ -25,32 +25,35 @@ class SAPRPTOSSBackbone(TabModel):
         hidden = self.network.encode(data, self.config.task == "regression")
         return hidden[data["target"] <= -99]
 
-    def _forward_tables(self, x, y_context, categorical_mask):
-        """Encode anonymous numeric episodes without invoking the semantic tokenizer.
-
-        RPT processes one table per call. The final column is the masked target.
-        Text and date channels carry no information for already encoded numbers.
-        """
+    @staticmethod
+    def _numeric_inputs(features, labels):
+        """Anonymous numeric episodes use a masked target column and empty semantic channels."""
         from .data.tokenizer import Tokenizer
 
-        rows, columns = x.size(1), x.size(2) + 1
-        support = y_context.size(1)
+        rows, columns = len(features), features.size(1) + 1
+        numbers = torch.nan_to_num(features, nan=-100, posinf=-100, neginf=-100)
+        return {
+            "number_normalized": torch.nn.functional.pad(numbers, (0, 1), value=-100),
+            "target": torch.nn.functional.pad(labels, (0, rows - len(labels)), value=-100),
+            "column_embeddings": features.new_zeros(columns, Tokenizer.embedding_dim),
+            "text_embeddings": features.new_zeros(rows, columns, Tokenizer.embedding_dim),
+            "date_year_month_day_weekday": features.new_zeros(rows, columns, 4, dtype=torch.long),
+        }
+
+    def _check_targets(self, y_context):
         if self.config.task == "classification":
             limit = QUANTILE_DIMENSION_DEFAULT - 2
             if ((y_context < 0) | (y_context >= limit)).any():
                 raise ValueError(f"Expected SAP-RPT-OSS class IDs in [0, {limit})")
         elif (y_context <= -99).any():
             raise ValueError("Standardize regression targets before using the RPT mask sentinel")
+
+    def _forward_tables(self, x, y_context, categorical_mask):
+        self._check_targets(y_context)
+        support = y_context.size(1)
         outputs = []
         for features, labels in zip(x, y_context, strict=True):
-            numbers = torch.nan_to_num(features, nan=-100, posinf=-100, neginf=-100)
-            data = {
-                "number_normalized": torch.nn.functional.pad(numbers, (0, 1), value=-100),
-                "target": torch.nn.functional.pad(labels, (0, rows - support), value=-100),
-                "column_embeddings": x.new_zeros(columns, Tokenizer.embedding_dim),
-                "text_embeddings": x.new_zeros(rows, columns, Tokenizer.embedding_dim),
-                "date_year_month_day_weekday": x.new_zeros(rows, columns, 4, dtype=torch.long),
-            }
+            data = self._numeric_inputs(features, labels)
             hidden = self.network.encode(data, self.config.task == "regression")[support:]
             if hasattr(self, "task"):
                 hidden = self.network.forward_heads(hidden, self.task == "regression")
@@ -76,6 +79,22 @@ class SAPRPTOSSBackbone(TabModel):
 
 
 class _SAPRPTTaskHead(SupportSetPredictionMixin, SAPRPTOSSBackbone):
+    def encode_support(self, support, labels):
+        self._check_targets(labels)
+        layers = [
+            self.network.encode_support(self._numeric_inputs(x, y), self.task == "regression")
+            for x, y in zip(support, labels, strict=True)
+        ]
+        return labels <= -99, layers
+
+    def decode_query(self, query, state):
+        masks, layers = state
+        labels = query.new_empty(0, dtype=torch.long if self.task == "classification" else query.dtype)
+        return torch.stack([
+            self.network.decode_query(self._numeric_inputs(x, labels), self.task == "regression", cache, mask)
+            for x, mask, cache in zip(query, masks, layers, strict=True)
+        ])
+
     def forward(self, data):
         return self.network(data, self.task == "regression")
 

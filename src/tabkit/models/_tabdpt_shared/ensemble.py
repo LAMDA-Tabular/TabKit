@@ -157,12 +157,12 @@ class MemberExecution:
         if self.states is None:
             if self.current is not None:
                 raise ValueError("Several support sets encountered in one TabDPT member")
-            layers = []
-            result = network(*args, **kwargs, store=layers)
+            state = {}
+            result = network(*args, **kwargs, store=state)
             if self.widths is not None:
                 x = args[0] if args else kwargs["x_src"]
                 self.widths.append(x.shape[-1])
-            self.cache.append(layers)
+            self.cache.append(state)
             self.current = True
             return result
         if self.current is None:

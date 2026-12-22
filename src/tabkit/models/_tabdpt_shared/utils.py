@@ -63,14 +63,33 @@ def normalize_data(data, eval_pos=-1, dim=0, return_mean_std: bool = False):
     return data
 
 
-def clip_outliers(data, eval_pos=-1, n_sigma=4, dim=0):
+def _clip_bounds(data, eval_pos, n_sigma, dim):
     X = data[:eval_pos] if eval_pos > 0 else data
     mask = ~torch.isnan(X)
     mean = maskmean(X, mask, dim=dim)
     cutoff = n_sigma * maskstd(X, mask, dim=dim)
     mask = mask & (cutoff >= torch.abs(X - mean))
     cutoff = n_sigma * maskstd(X, mask, dim=dim)
-    return torch.clip(data, mean - cutoff, mean + cutoff)
+    return mean - cutoff, mean + cutoff
+
+
+def clip_outliers(data, eval_pos=-1, n_sigma=4, dim=0):
+    return torch.clip(data, *_clip_bounds(data, eval_pos, n_sigma, dim))
+
+
+def normalized_rows(rows, support, sigma, *, store=None, cache=None):
+    """Fit both clipping passes on support only. Cached calls take query rows only."""
+    if cache is not None:
+        first, mean, std, last = cache["normalization"]
+        return ((rows.clip(*first) - mean) / std).clip(*last)
+    first = _clip_bounds(rows, support, sigma, 0)
+    scaled, mean, std = normalize_data(rows.clip(*first), support, return_mean_std=True)
+    last = _clip_bounds(scaled, support, sigma, 0)
+    if store is not None:
+        store["normalization"] = (first, mean, std, last)
+        store["rows"] = support
+        store["layers"] = []
+    return scaled.clip(*last)
 
 
 def convert_to_torch_tensor(input):

@@ -104,11 +104,11 @@ def encoded_feature_matrix(frame, categorical, encode_column, *, order="C"):
     return out
 
 
-def categorical_columns(frame, *, include_constant=False):
+def categorical_columns(frame, *, include_constant=False, dropna=False):
     """Infer discrete columns, optionally including constant numeric support columns."""
     lower = 0 if include_constant else 1
     if isinstance(frame, TabTensor):
-        # Count up to four distinct values. NaN counts once, as in nunique(dropna=False).
+        # Sorted NaNs share the final bin. Some recipes exclude that bin.
         kinds = frame.types
         categorical = {k for k, kind in kinds.items() if kind != "numerical"}
         if len(frame) >= 151:
@@ -122,6 +122,8 @@ def categorical_columns(frame, *, include_constant=False):
                 left, right = ordered[:-1], ordered[1:]
                 changes = (left != right) & ~(left.isnan() & right.isnan())
                 count = changes.sum(dim=0) + 1
+                if dropna:
+                    count -= ordered[-1].isnan().long()
                 chosen = ((count > lower) & (count <= 3)).tolist()
                 categorical.update(
                     name for name, use in zip(block, chosen, strict=True) if use
@@ -132,7 +134,7 @@ def categorical_columns(frame, *, include_constant=False):
         for col, series in frame.items()
         if not pd.api.types.is_numeric_dtype(series)
         or pd.api.types.is_bool_dtype(series)
-        or (len(series) >= 151 and lower < series.nunique(dropna=False) <= 3)
+        or (len(series) >= 151 and lower < series.nunique(dropna=dropna) <= 3)
     )
 
 
@@ -276,14 +278,15 @@ class InputColumns(nn.Module):
             for name, levels in self._levels.items()
         }
 
-    def forward(self, frame, device):
+    def forward(self, frame, device, *, numeric_dtype=torch.float32):
         if isinstance(frame, TabTensor):
-            numeric = frame.numeric_values(self.numeric).to(
+            numeric = frame.numeric_values(self.numeric, dtype=numeric_dtype).to(
                 device=device, dtype=torch.float64
             )
         else:
             values = frame[self.numeric].to_numpy(
-                dtype=np.float32, na_value=np.nan, copy=True
+                dtype=np.float64 if numeric_dtype == torch.float64 else np.float32,
+                na_value=np.nan, copy=True
             )
             numeric = torch.as_tensor(values, device=device).double()
         codes = [
@@ -293,7 +296,7 @@ class InputColumns(nn.Module):
             for col, vocab in self.vocabs.items()
         ]
         counts = [
-            getattr(self, f"counts_{i}")[codes[i] + 1] for i in self.count_indices
+            getattr(self, f"counts_{i}").to(device)[codes[i] + 1] for i in self.count_indices
         ]
         categorical = (
             torch.stack(counts + codes, -1).double() if codes else numeric[:, :0]

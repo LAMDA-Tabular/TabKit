@@ -71,6 +71,8 @@ with torch.no_grad():
 
 Keep feature order and encoding fixed across batches. For heads that consume a `categorical_mask`, supply it at encoding time. The state belongs to this table and model. Rebuild it after changing weights, precision or device.
 
+Each head stores the state it can safely reuse. TabDPT and LimiX-2 keep support statistics alongside attention keys and values. OrionMSP reuses the ICL layers but still needs the support features for its column encoder. Use `forward_tables` when first-generation EXAONE needs the query to select features, or when a classifier requires a hierarchical pass. SAP-RPT-OSS accepts anonymous numerical inputs here. Its table estimator also encodes column names and text.
+
 This interface returns raw scores for one encoded member. Use `prepare_context` for fitted preprocessing, ensembles and outputs in the original units. Some table recipes select support rows or transform features based on the query, even when the underlying head supports a fixed encoded table.
 
 ## Batch independent tables
@@ -144,9 +146,10 @@ Both `fit` and `predict` accept `TabTensor`. Check `tk.model_info(name)["native"
 |---|---|
 | `True` | The family encoder accepts mixed tensors. It may still decode columns or build arrays on CPU. |
 | `"numeric"` | A custom model accepts numerical tensors. Mixed tables convert to DataFrames. |
-| `False` | LimiX-2-1016 processes support and query jointly. SAP-RPT-OSS encodes names and text. Both convert to DataFrames. |
+| `"common"` | LimiX-2-1016 accepts mixed tensors with the common recipe. The default release recipe uses a DataFrame for joint preprocessing. |
+| `False` | SAP-RPT-OSS converts the table to a DataFrame to encode names and text. |
 
-TabKit can run common transforms and categorical encoding directly on `TabTensor`. For numerical categories with matching support and query dtypes, ordinal, frequency and one-hot steps can keep the vocabulary and counts on the device. Kumo and Seldon also use this path for their numerical category dictionaries. Cached numerical queries in LightPFN, LightPFN-2, Causilo and TabSil-1.5 can stay on CUDA for point predictions and probabilities. String or mixed-type dictionaries, auxiliary classifiers, dates and distribution requests may still use the CPU.
+TabKit can run common transforms and categorical encoding directly on `TabTensor`. Ordinal, frequency and one-hot steps can align numerical categories on the device, including across different integer widths or floating-point precisions. Kumo, Seldon and EXAONE-Tabular-1.5 share the fitted column encoder. Cached numerical queries in LightPFN, LightPFN-2, Causilo and TabSil-1.5 can stay on CUDA for point predictions and probabilities. String or mixed-type dictionaries, auxiliary classifiers, dates and distribution requests may still use the CPU.
 
 Check `model.inference_info()["table_io"]` for conversions during the last successful fit and query. The reasons `feature_transform` and `family_input` identify pandas fallback at the table interface. Counts exclude copies inside models and processors. Encode dates, text and identifiers before calling `forward_tables` on dense inputs.
 

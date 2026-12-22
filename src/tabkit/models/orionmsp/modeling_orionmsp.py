@@ -140,6 +140,52 @@ class OrionMSPForTabClassification(SupportSetPredictionMixin, OrionMSPBackbone):
     task = "classification"
     classification_output = "logits"
 
+    def _encode_rows(self, rows, labels, cfg):
+        net = self.icl_predictor
+        with torch.autocast(rows.device.type, enabled=rows.is_cuda and cfg.ICL_CONFIG.use_amp):
+            latents = None
+            if net.memory.has_memory():
+                latents = net.memory.write(rows)
+                rows = net.memory.read(rows, latents)
+            rows = rows + net.y_encoder(labels.float())
+            if net.thinking_tokens is not None:
+                rows = torch.cat((rows, net.thinking_tokens.expand(len(rows), -1, -1)), 1)
+            layers = []
+            for block in net.tf_icl.blocks:
+                layers.append(rows)
+                if len(layers) < len(net.tf_icl.blocks):
+                    rows = block(rows, attn_mask=rows.shape[1])
+        return {"memory": latents, "layers": layers}
+
+    def _decode_rows(self, rows, tree, cfg):
+        net = self.icl_predictor
+        with torch.autocast(rows.device.type, enabled=rows.is_cuda and cfg.ICL_CONFIG.use_amp):
+            if tree["memory"] is not None:
+                rows = net.memory.read(rows, tree["memory"])
+            for block, support in zip(net.tf_icl.blocks, tree["layers"], strict=True):
+                rows = block(rows, support, support)
+            return net.decoder(net.ln(rows))
+
+    def encode_support(self, support, labels):
+        count = len(labels[0].unique())
+        if count > self.max_classes:
+            raise ValueError("Use forward_tables for hierarchical Orion-MSP classification")
+        cfg = EncoderStages.for_device(support.device, use_amp=self.config.use_amp and support.is_cuda)
+        with torch.autocast(support.device.type, enabled=False):
+            cells = self.col_embedder(support, train_size=support.size(1), mgr_config=cfg.COL_CONFIG)
+            rows = self.row_interactor(cells, mgr_config=cfg.ROW_CONFIG)
+        return support, self._encode_rows(rows, labels, cfg), cfg, count
+
+    def decode_query(self, query, state):
+        # The column encoder still needs the support values. Only the ICL stack is cached.
+        support, tree, cfg, count = state
+        with torch.autocast(query.device.type, enabled=False):
+            cells = self.col_embedder(
+                torch.cat((support, query), 1), train_size=support.size(1), mgr_config=cfg.COL_CONFIG
+            )
+            rows = self.row_interactor(cells[:, support.size(1):], mgr_config=cfg.ROW_CONFIG)
+        return self._decode_rows(rows, tree, cfg)[..., :count]
+
     def prepare_support(
         self, x_context, y_context, *, categorical_columns=None, **options
     ):

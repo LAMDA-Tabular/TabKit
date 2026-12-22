@@ -72,35 +72,20 @@ class LimiX2Backbone(TabModel):
             }
         return cls._from_network_state(config, weights, assign=True, whole_model=True)
 
-    def forward(self, x, y, *, seed=None, store=None, kv=None):
-        """x is [batch, support + query rows, features], y contains only support labels."""
-        if (
-            x.ndim != 3
-            or y.ndim != 2
-            or x.size(0) != y.size(0)
-            or not x.size(0)
-            or not x.size(2)
-        ):
-            raise ValueError(
-                "Expected [batch, rows, features] and [batch, support rows]"
-            )
-        support = y.size(1)
-        if not 0 < support < x.size(1):
-            raise ValueError("Provide at least one support row and one query row")
-        x = x.to(self.position.weight)
-        y = y.to(device=x.device)
-        features = self.feature_embedding(x, support)
-        generator = torch.Generator(device=x.device).manual_seed(
+    def _positions(self, features, seed):
+        generator = torch.Generator(device=features.device).manual_seed(
             self.config.seed if seed is None else seed
         )
         positions = torch.randn(
             features.size(2),
             self.position.in_features,
-            device=x.device,
+            device=features.device,
             dtype=features.dtype,
             generator=generator,
         )
-        features = features + self.position(positions)
+        return self.position(positions)
+
+    def _label_tokens(self, x, y):
         classification = self.config.task == "classification"
         if classification:
             # The release maps each episode's observed labels to sorted contiguous IDs.
@@ -114,18 +99,39 @@ class LimiX2Backbone(TabModel):
             targets = self.label_embedding(labels)
         else:
             targets = self.label_embedding(y.to(x).unsqueeze(-1))
-        query = self.query_embedding.weight.expand(x.size(0), x.size(1) - support, -1)
-        targets = torch.cat((targets, query), dim=1).unflatten(
-            -1, (self.config.target_tokens, -1)
-        )
+        return targets
+
+    def forward(self, x, y, *, seed=None, store=None, kv=None):
+        """Use the labeled prefix for a joint forward or only new rows with a cache."""
+        if x.ndim != 3 or not x.size(0) or not x.size(2):
+            raise ValueError("Expected [batch, rows, features]")
+        x = x.to(self.position.weight)
+        if kv is None:
+            if y.ndim != 2 or x.size(0) != y.size(0):
+                raise ValueError("Expected [batch, support rows]")
+            support = y.size(1)
+            if not 0 < support <= x.size(1) or (support == x.size(1) and store is None):
+                raise ValueError("Provide at least one support row and one query row")
+        else:
+            support = 0
+        features = self.feature_embedding(x, support, store=store, cache=kv)
+        positions = self._positions(features, seed) if kv is None else kv["positions"]
+        features = features + positions
+        if store is not None:
+            store["positions"] = positions
+            store["layers"] = []
+        classification = self.config.task == "classification"
+        targets = self.query_embedding.weight.expand(x.size(0), x.size(1) - support, -1)
+        if support:
+            targets = torch.cat((self._label_tokens(x, y.to(x.device)), targets), dim=1)
+        targets = targets.unflatten(-1, (self.config.target_tokens, -1))
         targets = targets + self.task_embedding.weight[int(not classification)]
         cells = torch.cat((features, targets), dim=2)
         if x.is_cuda and torch.is_autocast_enabled("cuda"):
             cells = cells.to(torch.get_autocast_dtype("cuda"))
-        if kv is not None:
-            cells, support = cells[:, support:], 0
+        layers = None if store is None else store["layers"]
         for i, layer in enumerate(self.layers):
-            cells = layer(cells, support, kv=None if kv is None else kv[i], store=store)
+            cells = layer(cells, support, kv=None if kv is None else kv["layers"][i], store=layers)
         return self.output_norm(
             cells[:, support:, -self.config.target_tokens :]
         ).flatten(-2)
@@ -134,6 +140,15 @@ class LimiX2Backbone(TabModel):
 class _LimiX2Head(CachedSupportMixin, LimiX2Backbone):
     tensor_query_requires = {"preprocessing": {"backend": "torch"}}
     row_embedding_site = ("decoder", 0)
+    context_kind = "kv"
+
+    def encode_support(self, support, labels, *, seed=None):
+        state = {}
+        super().forward(support, labels, seed=seed, store=state)
+        return state
+
+    def decode_query(self, query, state):
+        return self(query, None, kv=state)
 
     def __init__(self, config):
         super().__init__(config)

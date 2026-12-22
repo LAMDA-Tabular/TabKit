@@ -35,6 +35,16 @@ def test_exaone_interfaces_and_saved_weights(task, tmp_path):
     restored = factory.from_native_checkpoint("EXAONE-Tabular", path, **dimensions)
     with torch.no_grad():
         raw = head(x, y)
+        with pytest.raises(ValueError, match="forward_tables"):
+            head.encode_support(torch.zeros_like(x[:, :16]), y)
+        isolated = head.network.for_replay()
+        isolated.transformer.layers[0].item_attention._cached_key = x
+        assert head.network.transformer.layers[0].item_attention._cached_key is None
+        first = head.encode_support(x[:, :16], y)
+        second = head.encode_support(-x[:, :16], y)
+        assert not head.network.transformer.has_cached_support
+        torch.testing.assert_close(head.decode_query(x[:, 16:], first), raw, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(head.decode_query(-x[:, 16:], second), head(-x, y), atol=1e-5, rtol=1e-5)
         torch.testing.assert_close(restored(x, y), raw)
         assert tk.AutoModel.from_config(config)(x, y).shape == (1, 4, 32)
     head.save_pretrained(tmp_path)

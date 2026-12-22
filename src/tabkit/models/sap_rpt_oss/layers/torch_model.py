@@ -55,6 +55,25 @@ class RPT(nn.Module):
             gelu(self.dense_classif(encoder_outputs))
         ).squeeze(-1)
 
+    def encode_support(self, data, is_regression):
+        hidden = self.embeddings(data, is_regression)
+        attention = self.build_context_attention_mask(data, hidden.device).to(hidden.dtype)
+        layers = []
+        for layer in self.in_context_encoder:
+            hidden = layer(hidden, attention, store=layers)
+        return layers
+
+    def decode_query(self, data, is_regression, layers, masked_support):
+        hidden = self.embeddings(data, is_regression)
+        # Each query attends to the labeled prefix and its own diagonal entry.
+        size, support = len(hidden), len(masked_support)
+        attention = hidden.new_zeros((size, support + size))
+        attention[:, :support].masked_fill_(masked_support, float("-inf"))
+        attention[:, support:].fill_(float("-inf")).fill_diagonal_(0)
+        for layer, prefix in zip(self.in_context_encoder, layers, strict=True):
+            hidden = layer(hidden, attention, support=prefix)
+        return self.forward_heads(hidden[:, -1], is_regression)
+
     def encode(self, data, is_regression):
         hidden = self.embeddings(data, is_regression)
         attention = self.build_context_attention_mask(data, hidden.device).to(

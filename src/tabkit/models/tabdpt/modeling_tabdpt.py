@@ -42,7 +42,7 @@ class TabDPTBackbone(TabDPTFamilyBackbone):
     def forward(self, x, y, *, store=None, kv=None):
         task = "cls" if self.config.task == "classification" else "reg"
         x = pad_x(x, self.network.num_features)
-        values = y.to(x) if y.ndim == 3 else y.to(x).unsqueeze(-1)
+        values = None if y is None else y.to(x).reshape(*y.shape[:2], 1)
         return self.network(x, values, task=task, store=store, kv=kv).transpose(0, 1)
 
     def table_backend(self, **options):

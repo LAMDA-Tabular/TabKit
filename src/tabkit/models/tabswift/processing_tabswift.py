@@ -81,19 +81,14 @@ class TabSwiftSupport(ShiftedMemberContext):
         )
 
     def _cached_stage(self, values, *, labels=None, kv=None):
-        net = self.head.network
-        weight = net.x_linear.weight
-        rows = net.encode_rows(torch.as_tensor(values, device=weight.device, dtype=weight.dtype))
-        regression = self.classes is None
-        with torch.autocast("cuda", enabled=rows.is_cuda and (not regression or self.head.config.use_amp)):
-            if labels is not None:
-                targets = torch.as_tensor(labels, device=rows.device)
-                return net.icl_predictor.prefill(rows, targets, regression, self.cache_mode)
-            out = net.icl_predictor.query(rows, kv, regression, self.cache_mode)
-            if regression:
-                return out
-            logits = out[..., :len(self.classes)]
-            return logits if self.average_logits else (logits / self.temperature).softmax(-1)
+        weight = self.head.network.x_linear.weight
+        x = torch.as_tensor(values, device=weight.device, dtype=weight.dtype)
+        if labels is not None:
+            targets = torch.as_tensor(labels, device=x.device)
+            return self.head._cached_rows(x, labels=targets, mode=self.cache_mode)
+        count = None if self.classes is None else len(self.classes)
+        logits = self.head.decode_query(x, (self.cache_mode, count, kv))
+        return logits if count is None or self.average_logits else (logits / self.temperature).softmax(-1)
 
     def build_cache(self, stream_from_cpu, mode):
         self.cache_mode = mode

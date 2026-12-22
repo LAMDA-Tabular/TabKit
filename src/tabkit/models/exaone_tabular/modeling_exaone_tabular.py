@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from copy import copy
+
 import torch
 from torch import nn
 
@@ -136,6 +138,43 @@ class _CASTNetwork(nn.Module):
             compact_cached_support=compact_cached_support,
             query_chunk_size=query_chunk_size,
         )
+
+    def for_replay(self):
+        """Isolate only the CAST layers that own per-table cache slots."""
+        def fork(module, **children):
+            # K/V are nonpersistent buffers. Isolate their slots as well as
+            # the child registry without copying weights or packed projections.
+            replica = copy(module)
+            replica._modules = {**module._modules, **children}
+            replica._buffers = module._buffers.copy()
+            replica._non_persistent_buffers_set = module._non_persistent_buffers_set.copy()
+            return replica
+
+        layers = nn.ModuleList(
+            fork(layer, item_attention=fork(layer.item_attention))
+            for layer in self.transformer.layers
+        )
+        return fork(self, transformer=fork(self.transformer, layers=layers))
+
+    def encode_group(self, support, labels):
+        try:
+            with torch.autocast(support.device.type, enabled=False):
+                self(support.float(), labels.float(), support[:, :0].float(), cache_support=True,
+                    trusted_internal_inputs=True, feedforward_token_chunk=524288)
+            return [layer.support_cache() for layer in self.transformer.layers]
+        finally:
+            self.clear_support_cache()
+
+    def decode_group(self, support, labels, query, layers):
+        try:
+            for layer, state in zip(self.transformer.layers, layers, strict=True):
+                layer.restore_support_cache(state)
+            with torch.autocast(support.device.type, enabled=False):
+                return self(support.float(), labels.float(), query.float(), use_cached_support=True,
+                           compact_cached_support=True, trusted_internal_inputs=True,
+                           feedforward_token_chunk=524288)
+        finally:
+            self.clear_support_cache()
 
     def clear_support_cache(self) -> None:
         self.transformer.clear_cache()
@@ -512,6 +551,16 @@ class _EXAONEHead(CachedSupportMixin, EXAONETabularBackbone):
 
     def forward(self, x, y):
         return self._episode(x, y, embeddings=False)
+
+    def encode_support(self, support, labels):
+        if not self.network.can_cache_support(support.float()):
+            raise ValueError("CAST feature selection may depend on the query. Use forward_tables instead.")
+        net = self.network.for_replay()
+        return support, labels, net.encode_group(support, labels)
+
+    def decode_query(self, query, state):
+        support, labels, layers = state
+        return self.network.for_replay().decode_group(support, labels, query, layers)
 
     def prepare_support(
         self, x, y, *, categorical_columns=None, recipe=None, **options

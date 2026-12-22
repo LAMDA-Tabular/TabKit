@@ -19,8 +19,9 @@ class InferencePreset:
     """Attach one preset to a registered native variant, independently of TabArena."""
 
     checkpoint: Callable[[str, str | Path | HubWeights | None], str | Path] = Checkpoint()
-    # "numeric" feeds a dense host array to release processors without pandas.
-    tensor_input: bool | Literal["numeric"] = False
+    # "numeric" allows dense numerical tables. "common" enables mixed tensors
+    # only when the common preprocessing recipe is selected.
+    tensor_input: bool | Literal["numeric", "common"] = False
     checkpoint_sidecars: tuple[str, ...] = ()
     weight_resolver_options: tuple[str, ...] = ()
     checkpoint_depends_on_shape: bool = False

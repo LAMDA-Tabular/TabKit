@@ -132,22 +132,9 @@ class SAPRPTSupport(MemberBatchContext):
             # Column embeddings are shared, all other tokenizer tensors have a row axis.
             cut = slice(0, len(support)) if build else slice(len(support), None)
             rows = {k: v if k == "column_embeddings" else v[cut] for k, v in inputs.items()}
-            hidden = net.embeddings(rows, not categorical)
             if build:
-                attention = net.build_context_attention_mask(rows, hidden.device).to(hidden.dtype)
-                layers = []
-                for layer in net.in_context_encoder:
-                    hidden = layer(hidden, attention, store=layers)
-                return {"columns": columns, "layers": layers}
-            # Every query sees the context and its own diagonal entry.
-            size = len(query)
-            attention = hidden.new_zeros((size, len(support) + size))
-            attention[:, :len(support)].masked_fill_(mask[:len(support)], float("-inf"))
-            query_mask = attention[:, len(support):]
-            query_mask.fill_(float("-inf")).fill_diagonal_(0)
-            for layer, prefix in zip(net.in_context_encoder, cached["layers"], strict=True):
-                hidden = layer(hidden, attention, support=prefix)
-            output = net.forward_heads(hidden[:, -1], not categorical)
+                return {"columns": columns, "layers": net.encode_support(rows, not categorical)}
+            output = net.decode_query(rows, not categorical, cached["layers"], mask[:len(support)])
             mask = mask[cut]
         else:
             output = self.head(inputs)

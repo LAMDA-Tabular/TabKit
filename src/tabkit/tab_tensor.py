@@ -46,6 +46,16 @@ def is_cuda_table(frame):
     return isinstance(frame, TabTensor) and frame.device.type == "cuda" and frame.supports_numeric_encoding
 
 
+def _category_dtype(left, right):
+    """Widen within a numeric kind without rounding integer category IDs."""
+    if left == right == torch.bool:
+        return torch.long
+    integers = (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
+    if (left.is_floating_point and right.is_floating_point) or (left in integers and right in integers):
+        return torch.promote_types(left, right)
+    return None
+
+
 def vocabulary_index(levels):
     """Convert only the vocabulary when a query needs pandas label matching."""
     if isinstance(levels, torch.Tensor):
@@ -909,16 +919,15 @@ class TabTensor:
         """Align local category IDs with the context vocabulary. Unknowns map to -1."""
         col = self._by_name[name]
         if isinstance(vocabulary, torch.Tensor):
+            dtype = _category_dtype(col.values.dtype, vocabulary.dtype)
             if (
                 col.vocabulary is None and col.kind != "datetime" and label_transform is None
-                and col.values.dtype == vocabulary.dtype
+                and dtype is not None
             ):
-                levels = vocabulary.to(self.device)
+                levels = vocabulary.to(self.device, dtype=dtype)
                 if not len(levels):
                     return col.values.new_full((len(self),), -1, dtype=torch.long)
-                values = col.values.detach().contiguous()
-                if values.dtype == torch.bool:
-                    values, levels = values.long(), levels.long()
+                values = col.values.detach().to(dtype).contiguous()
                 ids = torch.searchsorted(levels, values).clamp_max_(len(levels) - 1)
                 return ids.masked_fill(col.null_mask() | (values != levels[ids]), -1)
             vocabulary = vocabulary_index(vocabulary)
@@ -939,15 +948,13 @@ class TabTensor:
                 codes = query.category_codes(name, left.vocabulary)
             codes = torch.cat((left.values, codes.to(self.device)))
             return replace(left, values=codes).support_codes(len(self))
+        dtype = _category_dtype(left.values.dtype, right.values.dtype)
         if (
-            left.vocabulary is None and right.vocabulary is None
-            and left.values.dtype == right.values.dtype
-            and left.values.dtype not in (torch.uint16, torch.uint32, torch.uint64)
+            left.vocabulary is None and right.vocabulary is None and dtype is not None
             and left.kind != "datetime" and right.kind != "datetime"
         ):
-            train, test = left.values.detach(), right.values.detach().to(self.device)
-            if train.dtype == torch.bool:
-                train, test = train.long(), test.long()
+            train = left.values.detach().to(dtype)
+            test = right.values.detach().to(self.device, dtype=dtype)
             valid = ~left.null_mask()
             levels, inverse = torch.unique(train[valid], sorted=True, return_inverse=True)
             codes = train.new_full((len(self) + len(query),), -1, dtype=torch.long)

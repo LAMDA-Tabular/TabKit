@@ -1,7 +1,5 @@
 """Bridge fitted table schemas and the two EXAONE ensemble recipes."""
 
-from copy import deepcopy
-
 import numpy as np
 import pandas as pd
 import torch
@@ -29,8 +27,7 @@ class CachedNetwork:
 
     def _serving_network(self):
         if self._network is None:
-            net = self.head.network
-            self._network = deepcopy(net, {id(p): p for p in net.parameters()})
+            self._network = self.head.network.for_replay()
         return self._network
 
     def __getstate__(self):
@@ -41,26 +38,10 @@ class CachedNetwork:
         super().move_cache(device)
 
     def encode_group(self, support, labels):
-        net = self._serving_network()
-        try:
-            with torch.autocast(self.device.type, enabled=False):
-                net(support.float(), labels.float(), support[:, :0].float(), cache_support=True,
-                    trusted_internal_inputs=True, feedforward_token_chunk=524288)
-            return [layer.support_cache() for layer in net.transformer.layers]
-        finally:
-            net.clear_support_cache()
+        return self._serving_network().encode_group(support, labels)
 
     def decode_group(self, support, labels, query, layers):
-        net = self._serving_network()
-        try:
-            for layer, state in zip(net.transformer.layers, layers, strict=True):
-                layer.restore_support_cache(state)
-            with torch.autocast(self.device.type, enabled=False):
-                return net(support.float(), labels.float(), query.float(), use_cached_support=True,
-                           compact_cached_support=True, trusted_internal_inputs=True,
-                           feedforward_token_chunk=524288)
-        finally:
-            net.clear_support_cache()
+        return self._serving_network().decode_group(support, labels, query, layers)
 
 
 class CommonSupport(CachedNetwork, CachedNumericalSupport):

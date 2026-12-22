@@ -100,6 +100,12 @@ class TabSil15Backbone(SupportSetPredictionMixin, TabModel):
                 store=store,
             )
 
+    def encode_support(self, support, labels, *, n_classes=None):
+        return self(support, labels, n_classes=n_classes, store=True)
+
+    def decode_query(self, query, state):
+        return self(query, cache=state)
+
     def _prepare(self, x, y, categorical_columns, cache, stream_from_cpu):
         with torch.no_grad():
             table = TabSilTable(self, x, y, categorical_columns, cache, stream_from_cpu)

@@ -23,6 +23,7 @@ def preset():
     return InferencePreset(
         checkpoint=checkpoint,
         independent_queries=True,
+        tensor_input="common",
         serving_batch_sizing=serving_batch_sizing,
         cache_devices=("device", "cpu", "cpu_members"),
         member_batch_size=1,

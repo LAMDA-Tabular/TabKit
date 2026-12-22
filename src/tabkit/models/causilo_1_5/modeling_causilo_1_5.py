@@ -115,6 +115,17 @@ class Causilo15Backbone(CausiloTaskHead):
             _refresh_projections(self)
         return super().train(mode)
 
+    def encode_support(self, support, labels, *, cache_mode="auto"):
+        with fused_kernels(self.config.fused_backend):
+            return ModelRunner(self.network, self.device).build_cache(
+                support.float(), labels.float(), num_classes=self.network.config.max_classes,
+                cache_mode=self._cache_mode(cache_mode),
+            )
+
+    def decode_query(self, query, state):
+        with fused_kernels(self.config.fused_backend):
+            return ModelRunner(self.network, self.device).predict_cached(query.float(), state)
+
     def forward(self, x, y_context):
         # Direct PyTorch calls can bypass forward_tables.
         with fused_kernels(self.config.fused_backend), _track_input_grad() if self.training else nullcontext():

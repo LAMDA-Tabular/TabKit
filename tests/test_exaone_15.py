@@ -1,6 +1,7 @@
 """EXAONE 1.5 support replay across cache layouts and uneven groups."""
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 from tiny_models import mixed_table, small_config
@@ -71,6 +72,31 @@ def test_support_and_compact_cache_replay(monkeypatch, task):
             sizes.append(cache.cache_bytes)
             np.testing.assert_allclose(predict(cache), expected, rtol=2e-5, atol=2e-5)
     assert 0 < sizes[1] < sizes[0]
+
+
+def test_mixed_tensor_features_match_fitted_dataframe(monkeypatch):
+    from tabkit.models.exaone_tabular_1_5.recipe import FeatureMap, categorical_columns
+    from tabkit.task import TabSchema
+
+    frame = pd.DataFrame({
+        "numeric": np.linspace(1, 2, 160),
+        "low": [0.0, 1.0, 2.0, np.nan] * 40,
+        "id": pd.Categorical([f"k{i % 60}" for i in range(160)]),
+    })
+    query = pd.DataFrame({"numeric": [1.5, np.nan, 0.1], "low": [2, 0, 4], "id": ["k2", None, "new"]})
+    monkeypatch.setattr(tk.TabTensor, "to_pandas", lambda *_: pytest.fail("unexpected DataFrame"))
+    monkeypatch.setattr(tk.TabTensor, "numeric_array", lambda *_: pytest.fail("unexpected host array"))
+
+    def features(support, rows):
+        categorical = categorical_columns(support)
+        assert categorical == ("low", "id")
+        schema, _ = TabSchema.fit(support, categorical, preserve_tensor=True)
+        mapping = FeatureMap(support, schema)
+        return mapping.apply(support, "cpu", fit=True), mapping.apply(rows, "cpu")
+
+    expected = features(frame, query)
+    actual = features(tk.TabTensor.from_pandas(frame), tk.TabTensor.from_pandas(query))
+    torch.testing.assert_close(actual, expected, equal_nan=True)
 
 
 def test_custom_feature_views_keep_the_member_cache():
