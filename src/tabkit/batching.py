@@ -83,6 +83,21 @@ BatchSize = int | Literal["auto"]
 
 # A family that owns the inner query loop reads this only during one prediction.
 _request_batch_rows = ContextVar("request_batch_rows", default=None)
+_request_members = ContextVar("request_members", default=None)
+
+
+@contextmanager
+def query_member_limit(members):
+    """Limit compute width without changing the fitted transfer layout."""
+    token = _request_members.set(members)
+    try:
+        yield
+    finally:
+        _request_members.reset(token)
+
+
+def request_member_limit():
+    return _request_members.get()
 
 
 @contextmanager
@@ -385,6 +400,11 @@ class ServingBatchSizing:
             group = family_default
         if self.max_group_size is not None:
             group = min(group, self.max_group_size)
+        if requested == "auto" and query_limit == "auto" and self.minimum_group_size == 1:
+            # Preserve the number of transfers but avoid one large group and a tiny tail.
+            cohort = self.max_group_size or total
+            if total % cohort == 0 and 0 < 2 * (cohort % group) < group:
+                group = batch_capacity(cohort, 1, group, balanced=True)
         if group < self.minimum_group_size:
             if isinstance(requested, int):
                 raise ValueError(
@@ -429,6 +449,29 @@ class ServingBatchSizing:
         return (
             1 if budget is None else max(1, min(total, budget // self.fit_per_member))
         )
+
+    def joint_query_plan(self, members, rows, row_limit):
+        """Trade members for rows inside the already admitted workspace.
+
+        Minimize forwards per staged group. Prefer the original width on a
+        tie so successive row batches can reuse one support projection.
+        """
+        if not row_limit or rows <= row_limit or members <= self.minimum_group_size:
+            return members, row_limit
+        budget = members * self.query_fixed_per_member + row_limit * (
+            members * self.query_per_member_row + self.query_output_per_row
+        )
+        best = members, row_limit
+        calls = -(-rows // row_limit)
+        for width in range(members - 1, self.minimum_group_size - 1, -1):
+            groups = -(-members // width)
+            if groups >= calls:
+                break
+            limit = self.queries(width, budget)
+            forwards = groups * -(-rows // limit)
+            if forwards < calls:
+                best, calls = (width, limit), forwards
+        return best
 
     def queries(self, members, budget):
         limit = self.max_query_rows

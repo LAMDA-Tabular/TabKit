@@ -10,6 +10,7 @@ import torch
 from torch.utils._pytree import tree_flatten, tree_map_only, tree_unflatten
 
 from ._pinned_memory import try_pinned_copies
+from ._projection import next_projection_group
 from .nn.kv_cache import QuantizedProjection
 
 
@@ -111,8 +112,8 @@ class _TensorView:
 class _PackedBatch:
     """Independent host tensors for one member group, packed only on the GPU."""
 
-    def __init__(self, tree):
-        self._load_tree(tree)
+    def __init__(self, tree, *, layer_key=None):
+        self._load_tree(tree, layer_key)
         devices = {self._leaves[i].device for i, _ in self._fields if self._leaves[i].is_cuda}
         if devices:
             for device in devices:
@@ -133,7 +134,16 @@ class _PackedBatch:
                 self._leaves[i] = tensor
         self._pinned = pinned is not None
 
-    def _load_tree(self, tree):
+    def _load_tree(self, tree, layer_key=None):
+        self.layer_key = layer_key
+        if layer_key is not None:
+            # Keep one host tree and one pinning decision. Stage the shared
+            # fields first and leave the ordered layer tensors on the host.
+            tree = dict(tree)
+            layers = tree.pop(layer_key)
+            if not isinstance(layers, (tuple, list)) or not layers or not all(isinstance(t, torch.Tensor) for t in layers):
+                raise ValueError("Streamed layers must be a nonempty sequence of tensors")
+            tree[layer_key] = layers
         self._leaves, self._spec = tree_flatten(tree)
         self._pin_lock = Lock()
         # None means placement is undecided. Keep a pageable fallback across queries.
@@ -149,6 +159,18 @@ class _PackedBatch:
                 self.nbytes = offset + field.nbytes
                 self.payload_bytes += field.nbytes
 
+        self._staged = self._fields
+        self.layer_buffer_bytes = 0
+        self.staged_payload = self.payload_bytes
+        if layer_key is not None:
+            self._staged = self._fields[:-len(layers)]
+            self.layer_buffer_bytes = min(2, len(layers)) * max(t.nbytes for t in layers)
+            self.staged_payload -= sum(t.nbytes for t in layers)
+        self.staging_bytes = 0
+        if self._staged:
+            last = self._staged[-1][1]
+            self.staging_bytes = last.offset + last.nbytes
+
     @classmethod
     def from_host_view(cls, tree):
         batch = cls.__new__(cls)
@@ -163,10 +185,10 @@ class _PackedBatch:
         return tree_unflatten(self._leaves, self._spec)
 
     def __getstate__(self):
-        return {"tree": self.resident()}
+        return {"tree": self.resident(), "layer_key": self.layer_key}
 
     def __setstate__(self, state):
-        self._load_tree(state["tree"])
+        self._load_tree(state["tree"], state.get("layer_key"))
 
     def pin(self, device):
         if self._pinned is not None:
@@ -187,25 +209,25 @@ class _PackedBatch:
 
     def copy_to(self, buffer):
         leaves = self._leaves.copy()
-        for i, field in self._fields:
+        for i, field in self._staged:
             dest = field.unpack(buffer)
             dest.copy_(leaves[i], non_blocking=self._pinned)
             leaves[i] = dest
         return tree_unflatten(leaves, self._spec)
 
-    def stage(self, compute, buffer=None, consumed=None):
+    def stage(self, compute, buffer=None, consumed=None, *, count_group=True):
         transfer = _transfer_stream(compute.device)
         self.pin(compute.device)
         with torch.cuda.stream(transfer):
             if consumed is not None:
                 transfer.wait_event(consumed)
-            if buffer is None or buffer.numel() < self.nbytes:
-                buffer = torch.empty(self.nbytes, dtype=torch.uint8, device=compute.device)
+            if buffer is None or buffer.numel() < self.staging_bytes:
+                buffer = torch.empty(self.staging_bytes, dtype=torch.uint8, device=compute.device)
             buffer.record_stream(compute)
             current = self.copy_to(buffer)
             if (totals := _transfers.get()) is not None:
-                totals.groups += 1
-                totals.nbytes += self.payload_bytes
+                totals.groups += int(count_group)
+                totals.nbytes += self.staged_payload
             return buffer, current, transfer.record_event()
 
 
@@ -302,6 +324,7 @@ def iter_group_queries(groups, queries):
     if iter(queries) is queries:
         raise TypeError("Queries in a member window must be replayable")
     for members, state in groups:
+        next_projection_group()
         for index, query in enumerate(queries):
             yield members, state, index, query
         del state
@@ -345,8 +368,8 @@ class MemberBatchCache:
         self.stream_from_cpu = stream_from_cpu
         self.batches = []
 
-    def append(self, batch):
-        self.batches.append(_PackedBatch(batch) if self.stream_from_cpu else batch)
+    def append(self, batch, *, layer_key=None):
+        self.batches.append(_PackedBatch(batch, layer_key=layer_key) if self.stream_from_cpu else batch)
 
     @classmethod
     def from_host_views(cls, groups):
@@ -355,14 +378,18 @@ class MemberBatchCache:
         cache.batches = [_PackedBatch.from_host_view(group) for group in groups]
         return cache
 
-    def build(self, groups, encode):
-        """Publish all groups together. A missing state requests support replay."""
+    def build(self, groups, encode, *, layer_key=None):
+        """Publish groups atomically. A missing state requests support replay.
+
+        With layer_key, only the other fields are staged with the group.
+        The caller must consume that tensor sequence with stage_layers.
+        """
         fitted = MemberBatchCache(stream_from_cpu=self.stream_from_cpu)
         for group in groups:
             state = encode(group)
             if state is None:
                 return False
-            fitted.append(state)
+            fitted.append(state, layer_key=layer_key)
             del state
         self.batches = fitted.batches
         return True
@@ -377,12 +404,15 @@ class MemberBatchCache:
         """Size of the largest aligned GPU transfer buffer for this fitted cache."""
         if not self.stream_from_cpu:
             return 0
-        return max((batch.nbytes for batch in self.batches), default=0)
+        return max((batch.staging_bytes for batch in self.batches), default=0)
 
     @property
     def staging_buffer_bytes(self):
-        """Space for iter_on's two alternating slots; a single group uses one slot."""
-        return min(len(self.batches), 2) * self.largest_staging_bytes
+        """At most two group headers and the current group's layer buffers."""
+        if not self.stream_from_cpu:
+            return 0
+        layers = max((b.layer_buffer_bytes for b in self.batches), default=0)
+        return min(len(self.batches), 2) * self.largest_staging_bytes + layers
 
     def resident_batches(self):
         for batch in self.batches:
@@ -407,12 +437,12 @@ class MemberBatchCache:
     def iter_on(self, device):
         batches = self._on_device(torch.device(device))
         totals = _transfers.get()
-        if totals is None:
-            yield from batches
-            return
         for batch in batches:
-            totals.reads += 1
+            next_projection_group()
+            if totals is not None:
+                totals.reads += 1
             yield batch
+            next_projection_group()
             del batch
 
     def _on_device(self, device):
@@ -448,28 +478,43 @@ class MemberBatchCache:
             yield group
 
     def _stream_batches(self, device):
-        from .modeling_utils import input_grad_enabled
-
         compute = torch.cuda.current_stream(device)
-        # Alternate two device buffers. Only reuse a slot once its previous
-        # consumer finishes, without blocking the CPU or the other transfer.
-        # Backward may still read a group's projections after the next group
-        # has run. In this case let autograd own the lifetime of each buffer.
-        retain = input_grad_enabled()
-        buffers = [None, None]
-        consumed = [None, None]
-
         staged = _pending.get()
         pending = staged.pop((self, compute), None) if staged else None
-        if pending is None:
-            pending = self.batches[0].stage(compute)
-        for index in range(len(self.batches)):
-            buffers[index % 2], current, ready = pending
-            compute.wait_event(ready)
-            if index + 1 < len(self.batches):
-                slot = (index + 1) % 2
-                pending = self.batches[index + 1].stage(
-                    compute, None if retain else buffers[slot], consumed[slot]
-                )
-            yield current
-            consumed[index % 2] = compute.record_event()
+        yield from _prefetched(self.batches, compute, pending, count_group=True)
+
+
+def stage_layers(layers, device):
+    """Read ordered support tensors once, on the same stream as member prefetch.
+
+    Consume each tensor on the current stream before advancing. Device-resident
+    layers and CPU inference need no transfers.
+    """
+    device = torch.device(device)
+    if device.type != "cuda" or not layers or not layers[0].is_cpu:
+        yield from layers
+        return
+    batches = [_PackedBatch.from_host_view(layer) for layer in layers]
+    yield from _prefetched(batches, torch.cuda.current_stream(device), None, count_group=False)
+
+
+def _prefetched(batches, compute, pending, *, count_group):
+    from .modeling_utils import input_grad_enabled
+
+    # Alternate two device buffers. A backward pass may still need earlier
+    # views, so let autograd own each buffer's lifetime in that case.
+    retain = input_grad_enabled()
+    buffers = [None, None]
+    consumed = [None, None]
+    if pending is None:
+        pending = batches[0].stage(compute, count_group=count_group)
+    for index in range(len(batches)):
+        buffers[index % 2], current, ready = pending
+        compute.wait_event(ready)
+        if index + 1 < len(batches):
+            slot = (index + 1) % 2
+            pending = batches[index + 1].stage(
+                compute, None if retain else buffers[slot], consumed[slot], count_group=count_group
+            )
+        yield current
+        consumed[index % 2] = compute.record_event()

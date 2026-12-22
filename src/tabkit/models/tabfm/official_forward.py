@@ -4,6 +4,7 @@
 
 import torch
 
+from ..._projection import project_once
 from ...fit_offload import FitBuffer, offloading_fit
 from ...modeling_outputs import record_query_features
 from ...nn.kv_cache import prepare_context_kv
@@ -130,7 +131,7 @@ def release_embeddings(network, x, y, categorical, *, store=None, cache=None, ca
         key = ("icl", i)
         if cache is not None:
             state, scale = cache[key]
-            kv = block.projections(state) if cache_mode == "repr" else state
+            kv = project_once(block, state, block.projections) if cache_mode == "repr" else state
             reps = block(reps, kv, query_scale=scale)
             continue
         kv = block.projections(reps)

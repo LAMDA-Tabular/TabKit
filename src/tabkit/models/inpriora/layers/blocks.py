@@ -10,6 +10,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from ...._projection import project_once
 from ....modeling_outputs import record_query_layer
 from ....nn.attention import DEFAULT_FP8_MIN_CONTEXT, calibrated_queries
 from ....nn.kv_cache import LayerInputCache, cache_projections, projection_input
@@ -328,9 +329,12 @@ class RoleLayer(nn.Module):
 
     kv_cache_dtype = "native"
 
-    def project(self, normalized: Tensor) -> LayerCache:
+    def project_pair(self, normalized: Tensor):
         key, value = self.kv(normalized).chunk(2, dim=-1)
-        return LayerCache(self._heads(key), self._heads(value))
+        return self._heads(key), self._heads(value)
+
+    def project(self, normalized: Tensor) -> LayerCache:
+        return LayerCache(*self.project_pair(normalized))
 
     def encode(self, context: Tensor, *, persist=False) -> Tuple[Tensor, LayerCache]:
         normalized = self.attention_norm(context)
@@ -382,8 +386,8 @@ class RoleStack(nn.Module):
         for index, layer in enumerate(self.layers):
             if isinstance(cache, LayerInputCache):
                 saved = cache.kv[index]
-                entry = layer.project(saved["rows"])
-                entry.query_scale = saved.get("query_scale")
+                pair = project_once(layer, saved["rows"], layer.project_pair)
+                entry = LayerCache(*pair, query_scale=saved.get("query_scale"))
             else:
                 entry = cache[index]
             output = layer.decode(output, entry)

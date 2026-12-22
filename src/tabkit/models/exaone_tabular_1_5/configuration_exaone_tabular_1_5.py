@@ -1,0 +1,53 @@
+"""Dimensions and execution options for EXAONE Tabular 1.5."""
+
+from dataclasses import dataclass
+
+from ...configuration import MemberwiseConfig
+
+
+@dataclass(frozen=True, kw_only=True)
+class EXAONETabular15Config(MemberwiseConfig):
+    model_type = "exaone_tabular_1_5"
+    architecture_fields = (
+        "width", "heads", "depth", "context_heads", "context_depth",
+        "row_tokens", "column_tokens", "summaries", "frequencies", "quantiles",
+    )
+    attention_groups = {
+        "row_embedding": ("column.gather", "column.spread", "row.features"),
+        "icl": ("icl.rows",),
+    }
+    width: int = 256
+    heads: int = 8
+    depth: int = 6
+    context_heads: int = 16
+    context_depth: int = 24
+    row_tokens: int = 4
+    column_tokens: int = 8
+    summaries: int = 256
+    frequencies: int = 32
+    quantiles: int = 999
+    max_features: int = 500
+    max_context: int = 100_000
+    num_estimators: int = 32
+    estimator_batch_size: int = 1
+    rmsnorm_backend: str = "torch"
+    rotary_backend: str = "torch"
+
+    @property
+    def context_width(self):
+        return self.width * self.row_tokens
+
+    def processing_defaults(self, context):
+        if self.preprocessing is not None:
+            return {}
+        return {"features": {
+            "transforms": ("power", "identity", "robust", "robust"),
+            "max_rows": self.max_context, "max_features": self.max_features,
+        }}
+
+    def __post_init__(self):
+        super().__post_init__()
+        sizes = [getattr(self, key) for key in self.architecture_fields]
+        if (min(*sizes, self.max_context, self.max_features, self.estimator_batch_size) < 1
+                or self.width % (2 * self.heads) or self.context_width % self.context_heads):
+            raise ValueError("Invalid EXAONE-Tabular-1.5 dimensions or batch limits")

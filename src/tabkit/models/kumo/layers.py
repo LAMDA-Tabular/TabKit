@@ -14,6 +14,7 @@ from math import prod
 import torch
 from torch import nn
 
+from ..._projection import project_once
 from ...compilation import compile_region
 from ...fit_offload import FitBuffer, offloading_fit
 from ...modeling_outputs import record_query_layer
@@ -377,7 +378,8 @@ class ICLBlock(LabelEmbedding):
             if cache is not None and (key in cache or repr_key in cache):
                 if repr_key in cache:
                     _, cached_kv = prepare_context_kv(
-                        layer.projections(cache[repr_key]), None, query_heads=self.query_kv_heads
+                        project_once(layer, cache[repr_key], layer.projections),
+                        None, query_heads=self.query_kv_heads
                     )
                 else:
                     cached_kv = cache[key]

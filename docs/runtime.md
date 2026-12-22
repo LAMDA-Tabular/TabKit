@@ -127,6 +127,8 @@ A shared `context_selector` runs first. `context_indices_` describes that shared
 
 Check `independent_queries` before splitting a request. EXAONE-Tabular, Nori, OrionMSP, SAP-RPT-OSS, TabH2O, TabSwift and Xiaomi-TabLDM manage their own batches. Xiaomi-TabLDM detects missing columns across a batch and some EXAONE transforms depend on its length. Custom steps must also preserve row independence.
 
+With both batch sizes set to `"auto"`, the planner can balance groups to avoid a small final transfer. Families that support slicing a staged group, including EXAONE-Tabular-1.5, can run fewer members in parallel to fit more query rows. The planner chooses a narrower group only when it reduces the estimated number of forwards within the same workspace. Check `trace.batches` for the transfer width, compute width and row limit of each request.
+
 #### Encoder stage memory
 
 TabICL, TabICLv2, Xiaomi-TabLDM, TabAbax, OrionMSP and Lattice share [stage settings and scheduling](../src/tabkit/stage_batching.py) for column, row and ICL work. Each stage targets the CUDA operation budget (`SDM_CHUNK_MEMORY_FRACTION`, default 5% of the process allowance) or 1,024 MiB on other devices. Set `context_options={"memory_budget_mb": 2048}` to override the target. Temporary activations count toward this estimate. Stage outputs, model weights and fitted caches need additional memory.
@@ -140,6 +142,10 @@ TabAbax uses the same selected training rows and columns for validation and refi
 #### Reusing a member group
 
 With `cache_traversal="member_first"`, a staged group serves several query batches before the next group loads. `query_first` processes all members for each batch. Both preserve query order. Reuse ends with the prediction request.
+
+For supported `repr` layers, TabKit can project support rows to K/V once and reuse them across query batches. These tensors live only for the current group and request. The fitted cache and its transfer format stay unchanged. The temporary cache uses at most a quarter of available CUDA memory or a quarter of the host query budget capped at 512 MiB on CPU. Layers that do not fit recompute their projections. An explicit `memory_budget_bytes`, a table-level OOM retry, gradient tracking or compiled execution disables this temporary cache.
+
+EXAONE-Tabular-1.5 can stream large CPU-resident layer inputs through two alternating CUDA buffers. Each layer projects its support once, processes every query batch in the current window, then releases its K/V. Query embeddings stay on the device for that window. The transfer counters count each member group once and include all layer copies in the byte total. See [`stage_layers`](../src/tabkit/member_cache.py) for the shared transfer loop.
 
 TabICL, TabICLv2, TabAbax and both LightPFN generations use member-first traversal for fixed groups with `cpu_members`. For example, five groups serving seven batches in one window need five group transfers instead of 35. A joint regression head can already fit in one group. Hierarchies and LightPFN-2's auxiliary multiclass heads keep their own query schedules. Check `model.inference_info()["cache_traversal"]` after fitting to see the schedule for that layout.
 

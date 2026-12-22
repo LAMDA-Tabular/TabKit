@@ -168,6 +168,11 @@ ARCHITECTURES = (
         ),
     ),
     Architecture.standard(
+        "exaone_tabular_1_5", "EXAONETabular15", "EXAONE-Tabular-1.5",
+        context_kind="repr",
+        attention_site=AttentionSite.context_rows("exaone_tabular_1_5.icl.rows"),
+    ),
+    Architecture.standard(
         "orionmsp", "OrionMSP", "OrionMSP",
         tasks=("classification",),
         context_kind="repr",

@@ -477,3 +477,16 @@ def test_named_profile_validates_context_capabilities_before_loading_weights(mon
     monkeypatch.setitem(official, name, {**official[name], "refit_context": "support"})
     with pytest.raises(ValueError, match="does not support refit_context='support'"):
         tk.resolve_inference_profile(name)
+
+
+def test_joint_plan_reduces_forwards_without_increasing_the_workspace():
+    sizing = tk.ServingBatchSizing(100, 10, 0, query_fixed_per_member=1000)
+    # Eight members at 64 rows need four passes. Four at 228 rows need two.
+    assert sizing.joint_query_plan(8, 200, 64) == (4, 228)
+    assert sizing.joint_query_plan(8, 100, 64) == (8, 64)
+    capped = tk.ServingBatchSizing(100, 10, 0, query_fixed_per_member=1000, max_query_rows=64)
+    assert capped.joint_query_plan(8, 200, 64) == (8, 64)
+    cpu = torch.device("cpu")
+    assert sizing.fit_plan(16, "auto", 2, "auto", cpu, 1300).member_batch_size == 8
+    assert sizing.fit_plan(16, 13, 13, "auto", cpu, 1300).member_batch_size == 13
+    assert sizing.fit_plan(16, "auto", 2, "auto", cpu, 900).member_batch_size == 9

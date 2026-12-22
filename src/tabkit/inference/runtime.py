@@ -1,13 +1,21 @@
 """Execution shared by named inference profiles and TabArena fold/refit jobs."""
 
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
 import torch
 
-from ..batching import BatchPlan, QueryRequest, ServingBatchSizing, query_batch_plan
+from .._projection import projection_window
+from ..batching import (
+    BatchPlan,
+    QueryRequest,
+    ServingBatchSizing,
+    query_batch_plan,
+    query_member_limit,
+    request_member_limit,
+)
 from ..callbacks import emit, forward_phase, observing_members
 from ..compilation import compile_execution, compile_request, is_warmup
 from ..context import PreparedContext, offload_after_prediction, predict_with_context, prepare_table_context
@@ -157,6 +165,7 @@ class TabInferenceState:
     sizing: ServingBatchSizing | None
     auto_query_rows: bool
     memory_budget_bytes: int | None
+    auto_members: bool = False
     staging_buffer_bytes: int | None = None
     last_compilation: dict | None = None
     features: FittedFeatures | None = None
@@ -222,6 +231,7 @@ class TabInferenceState:
             plan=loaded.plan,
             sizing=loaded.sizing,
             auto_query_rows=loaded.auto_query_rows,
+            auto_members=params.get("estimator_batch_size") == "auto",
             memory_budget_bytes=params.get("memory_budget_bytes"),
         )
 
@@ -267,9 +277,13 @@ class TabInferenceState:
         return settings
 
     def _record_batch(self, frame, phase, query_batch_size=None):
+        plan = self.plan
+        width = request_member_limit()
+        if plan is not None and width is not None:
+            plan = replace(plan, query_group_size=width, query_batch_size=query_batch_size)
         return record_prediction_batch(
             self.head,
-            self.plan,
+            plan,
             self.context,
             phase=phase,
             seed=self.seed,
@@ -360,6 +374,7 @@ class TabInferenceState:
             forward_phase(phase, head=self.head, target=self.target),
             inference_mode(self.head, params, self.threads, tensor=tensor) as device,
             compile_execution(compile_config, phase=phase, family=type(self.head).__module__) as report,
+            projection_window(budget=0) if compile_config is not None else nullcontext(),
         ):
             request = request or QueryRequest()
             record = self._record_batch(query, phase, request.internal_batch_size)
@@ -386,10 +401,13 @@ class TabInferenceState:
 
     def _predict_rows(self, query, request, *, device, phase, point, levels, record):
         def forward(part, limit):
-            return predict_with_context(
-                self.head, self.context, self.support, self.categorical, part,
-                self.cache_device, point=point, query_batch_size=limit, levels=levels,
-            )
+            # Leave the remaining workspace to the forward on a retry or under a user cap.
+            disable = request.retry_limit is not None or self.memory_budget_bytes is not None
+            with projection_window(budget=0) if disable else nullcontext():
+                return predict_with_context(
+                    self.head, self.context, self.support, self.categorical, part,
+                    self.cache_device, point=point, query_batch_size=limit, levels=levels,
+                )
 
         # A failed forward may have already published some members or captured
         # intermediate activations. Replaying it would duplicate those observations.
@@ -421,10 +439,22 @@ class TabInferenceState:
     def query_batches(self, limit, rows):
         """Share the same request policy with the estimator and the benchmark."""
         batches = nullcontext(None)
+        width = None
         if self.context is not None:
+            if (
+                self.auto_members and self.auto_query_rows and self.sizing is not None
+                and self.plan is not None and limit and limit == self.plan.query_batch_size
+                and rows > limit and self.context.can_split_query_groups
+            ):
+                group = self.context.max_query_group_size
+                if group:
+                    width, limit = self.sizing.joint_query_plan(group, rows, limit)
+                    if width == group:
+                        width = None
             batches = self.context.query_batches(limit, rows, **self._batch_options())
-        with batches as size, compile_request() as summary:
-            yield QueryRequest(size)
+        with query_member_limit(width), batches as size, compile_request() as summary:
+            # Keep the old outer limit from cutting up a newly single-pass request.
+            yield QueryRequest(limit if width is not None else size)
             self.last_compilation = summary or None
 
 

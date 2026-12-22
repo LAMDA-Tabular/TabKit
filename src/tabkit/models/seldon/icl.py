@@ -11,6 +11,7 @@ from typing import TypedDict
 import torch
 from torch import Tensor, nn
 
+from ..._projection import project_once
 from ...modeling_outputs import record_query_layer
 from ...nn.kv_cache import KVCacheEntry, QuantizedProjection, prepare_context_kv
 from ...nn.readout import MLPReadout
@@ -104,7 +105,7 @@ class ICLearning(nn.Module):
             key_value = (
                 state["kv"]
                 if "kv" in state
-                else block.key_value(state["rows"], self.kv_heads)
+                else project_once(block, state["rows"], lambda rows: block.key_value(rows, self.kv_heads))
             )
             scale = KVCacheEntry(query_scale=state.get("query_scale"))
             R = torch.cat(

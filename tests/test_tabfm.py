@@ -112,7 +112,7 @@ def test_google_release_predictions_with_and_without_context_cache(task):
     cls = (
         tk.TabFMForTabClassification if task == "classification" else tk.TabFMForTabRegression
     )
-    head = cls(config(task, forward_numerics="google")).eval()
+    head = cls(config(task, forward_numerics="google", cache_traversal="member_first")).eval()
     x = pd.DataFrame({"value": np.arange(13), "kind": list("abcabcabcabcz")})
     target = np.arange(10) % 3 if task == "classification" else np.arange(10)
     label_rows = []
@@ -136,7 +136,7 @@ def test_google_release_predictions_with_and_without_context_cache(task):
     label_rows.clear()
     with head.prepare_context(x[:10], target, stream_from_cpu=True) as cache:
         assert cache.kind == "repr"
-        cached = cache.predict(x[10:])
+        cached = cache.predict(x[10:], query_batch_size=2)
         if task == "regression":
             assert label_rows == [10] * (2 * head.config.num_estimators)
             np.testing.assert_allclose(cached.mean, pred.mean, atol=0.03, rtol=0.01)

@@ -5,12 +5,13 @@ from collections.abc import Callable
 
 from torch import Tensor, nn
 
-from ....nn.kv_cache import KVCacheEntry
+from ...._projection import project_once, projection_enabled
+from ....nn.kv_cache import KVCacheEntry, ReplayedQueryScale
 from ....nn.layernorm import LayerNorm
-from ....nn.multihead import TabMultiheadAttention
+from ....nn.multihead import TabMultiheadAttention, split_heads
 from ....nn.rotary import RotaryEmbedding
 from ....nn.transformer import encoder_feed_forward, zero_residual_projections
-from .attention import project_qkv
+from .attention import project_qkv, project_support
 from .ssmax import create_ssmax_layer
 
 
@@ -23,6 +24,11 @@ class MultiheadAttention(TabMultiheadAttention):
     def __init__(self, embed_dim, num_heads, dropout=0.0, ssmax=False):
         super().__init__(embed_dim, num_heads, dropout)
         self.ssmax_layer = create_ssmax_layer(ssmax, num_heads, embed_dim)
+
+    def project_support(self, rows, rope):
+        pair = project_support(rows, self.in_proj_weight, self.in_proj_bias, sdm_numerics=self.sdm_numerics)
+        k, v = (split_heads(t, self.num_heads) for t in pair)
+        return (k if rope is None else rope.rotate_queries_or_keys(k)), v
 
     def project_qkv(self, query, key, value):
         return project_qkv(
@@ -87,6 +93,17 @@ class MultiheadAttentionBlock(nn.TransformerEncoderLayer):
 
         query = self.norm1(q) if self.norm_first else q
         replay = cached_kv is not None and cached_kv.is_valid()
+        if (
+            isinstance(cached_kv, ReplayedQueryScale) and k is v and k is not None
+            and not need_kv and isinstance(self.attn, MultiheadAttention) and projection_enabled()
+        ):
+            def project(rows):
+                normalized = self.norm1(rows) if self.norm_first else rows
+                return self.attn.project_support(normalized, rope)
+
+            pair = project_once(self.attn, k, project)
+            cached_kv = KVCacheEntry(*pair, query_scale=cached_kv.query_scale)
+            replay = True
         if replay:
             key = value = None
         elif train_size is not None:

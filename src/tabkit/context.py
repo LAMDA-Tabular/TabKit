@@ -8,7 +8,8 @@ from threading import RLock
 import numpy as np
 import torch
 
-from .batching import QueryWindow, query_batch_limit, query_windows, request_batch_rows
+from ._projection import next_projection_group, projection_window
+from .batching import QueryWindow, query_batch_limit, query_windows, request_batch_rows, request_member_limit
 from .callbacks import observing_members
 from .member_cache import MemberBatchCache, iter_member_batches, prefetch_first_group, reuse_staging_slots
 from .modeling_outputs import collecting_fitted_rows, collecting_readout
@@ -164,22 +165,35 @@ class MemberBatchContext(ManagedCache):
 
     cache: MemberBatchCache | None = None
 
-    def fit_groups(self, groups, encode, *, stream_from_cpu):
+    def fit_groups(self, groups, encode, *, stream_from_cpu, layer_key=None):
         """Prefill atomically. Return False if any group needs its raw support."""
         cache = MemberBatchCache(stream_from_cpu=stream_from_cpu)
-        if not cache.build(groups, encode):
+        if not cache.build(groups, encode, layer_key=layer_key):
             return False
         self.cache = cache
         return True
 
     def replay_groups(self, groups, *, device, cpu_dtype=None, cached=True):
         """Consume the current entry before advancing to the next staged group."""
-        return iter_member_batches(
+        batches = iter_member_batches(
             groups,
             cache=self.cache if cached else None,
             device=device,
             cpu_dtype=cpu_dtype,
         )
+        limit = request_member_limit()
+        split = getattr(self, "split_query_group", None)
+        if limit is None or split is None or not cached:
+            return batches
+
+        def subgroups():
+            for group, state in batches:
+                for part in split(group, state, limit):
+                    next_projection_group()
+                    yield part
+                    del part
+
+        return subgroups()
 
     def predict_groups(
         self, groups, prepare, *, rows, batch_rows, device, cpu_dtype=None, row_axis=0
@@ -562,6 +576,10 @@ class PreparedContext:
             return getattr(self._state, "max_transfer_group_size", None)
 
     @property
+    def can_split_query_groups(self):
+        return self.uses_query_windows and hasattr(self._state, "split_query_group")
+
+    @property
     def member_features(self):
         """Widths of the fitted member inputs, when known before receiving queries."""
         widths = getattr(self._state, "member_features", None)
@@ -707,10 +725,12 @@ class PreparedContext:
     def _predict(self, x_query, *, point, **options):
         with self._lock:
             state = self._ready_state()
+            size = options.get("query_batch_size")
+            projections = projection_window() if size and len(x_query) > size else nullcontext()
             scope = nullcontext()
             if self.uses_query_windows and "query_batch_size" in options:
                 scope = self._query_window(options.pop("query_batch_size"))
-            with scope:
+            with scope, projections:
                 if (
                     not options and is_cuda_table(x_query) and len(x_query)
                     and self._managed and state.device_queries

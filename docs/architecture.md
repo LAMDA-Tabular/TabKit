@@ -88,6 +88,7 @@ Keep dimensions in `configuration_<family>.py`, checkpoint sources and presets i
 | Family | Where to change the architecture |
 |---|---|
 | [Causilo](../src/tabkit/models/causilo/model.py) and [1.5](../src/tabkit/models/causilo_1_5/modeling_causilo_1_5.py) | Follow `Causilo15Network.encode_rows` for interleaved column and row updates. The [runner](../src/tabkit/models/causilo_1_5/execution/runner.py) selects direct execution or recomputation. |
+| [EXAONE-Tabular-1.5](../src/tabkit/models/exaone_tabular_1_5/modeling_exaone_tabular_1_5.py) | Interleaved column and row attention produces four tokens per row. The context transformer attends over their concatenation. |
 | [EXAONE-Tabular](../src/tabkit/models/exaone_tabular/modeling_exaone_tabular.py) | Set `label_encoder_class` to choose how targets enter the cross-axis transformer. |
 | [FTFM](../src/tabkit/models/ftfm/modeling_ftfm.py) | Follow `FactorizedLayer` from summary attention to the row update and `ClassificationReadout`. |
 | [Inpriora](../src/tabkit/models/inpriora/layers/stages.py) | Inspect the column, row, refinement and ICL stages. The [network](../src/tabkit/models/inpriora/modeling_inpriora.py) gates the refinement update. |

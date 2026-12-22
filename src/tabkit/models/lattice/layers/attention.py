@@ -9,6 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from ...._projection import project_once, projection_enabled
 from ....nn.attention import DEFAULT_FP8_MIN_CONTEXT, sdpa_with_flattened_batch
 from ....nn.kv_cache import QuantizedProjection, ReplayedQueryScale, prepare_context_kv
 from ....nn.multihead import attention_mask, merge_heads, project_query, split_heads
@@ -34,6 +35,15 @@ class MultiheadAttention(nn.MultiheadAttention):
         self.qk_norm = qk_norm
         attach_qk_norm(self, qk_norm, head_dim=self.head_dim)
 
+    def _support_kv(self, rows, rope):
+        width = self.embed_dim
+        bias = None if self.in_proj_bias is None else self.in_proj_bias[width:]
+        kv = F.linear(rows, self.in_proj_weight[width:], bias)
+        k, v = (split_heads(t, self.num_heads) for t in kv.chunk(2, dim=-1))
+        if rope is not None:
+            k = rope.rotate_queries_or_keys(k)
+        return (k if self.k_norm is None else self.k_norm(k)), v
+
     def query_heads(self, q, rope):
         q = split_heads(q, self.num_heads)
         if rope is not None:
@@ -58,7 +68,13 @@ class MultiheadAttention(nn.MultiheadAttention):
         # Project the gate first to retain the release's gradient accumulation order.
         gate = self.attn_gate(query) if self.attn_gate is not None else None
         replay = cached_kv is not None and cached_kv.is_valid()
-        if replay:
+        if (
+            isinstance(cached_kv, ReplayedQueryScale) and key is value and key is not None
+            and not need_kv and projection_enabled()
+        ):
+            q = project_query(self, query)
+            k, v = project_once(self, key, lambda rows: self._support_kv(rows, rope))
+        elif replay:
             q = project_query(self, query)
             k, v = cached_kv.key, cached_kv.value
         else:

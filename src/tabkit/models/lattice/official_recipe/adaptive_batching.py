@@ -10,6 +10,7 @@ from collections import OrderedDict
 import numpy as np
 import torch
 
+from ...._projection import next_projection_group
 from ....batching import (
     batch_capacity,
     cuda_available_bytes as available_bytes,
@@ -223,6 +224,7 @@ def _predict_members(
     support = 0 if y is None else y.shape[1]
     query = X.shape[1] - support
     outputs = []
+    next_projection_group()
     staged = staged_cache
     if staged is None and cache is not None:
         staged = cache if offset == 0 and end == cache.train_shape[0] else cache.slice_batch(offset, end)

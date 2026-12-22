@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from torch import Tensor
 from torch.utils._pytree import register_dataclass
 
+from ..._projection import project_once
 from ...nn.kv_cache import QuantizedProjection, map_projection, projection_input
 
 
@@ -87,8 +88,11 @@ class LayerInput(LayerState):
         return (self.rows,) if self.query_scale is None else (self.rows, self.query_scale)
 
     def projections(self, layer):
-        kv = layer.attention.prepare_context(self.rows)
-        return kv if self.query_scale is None else KVPair(kv.key, kv.value, self.query_scale)
+        def project(rows):
+            pair = layer.attention.prepare_context(rows)
+            return pair.key, pair.value
+
+        return KVPair(*project_once(layer, self.rows, project), self.query_scale)
 
 
 register_dataclass(KVPair)

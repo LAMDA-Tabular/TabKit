@@ -1,0 +1,120 @@
+"""EXAONE 1.5 support replay across cache layouts and uneven groups."""
+
+import numpy as np
+import pytest
+import torch
+from tiny_models import mixed_table, small_config
+
+import tabkit as tk
+from tabkit.batching import query_batch_limit, query_member_limit
+from tabkit.member_cache import record_member_transfers
+from tabkit.models.exaone_tabular_1_5 import processing_exaone_tabular_1_5 as processing
+
+
+@pytest.mark.parametrize("task", ["classification", "regression"])
+def test_support_and_compact_cache_replay(monkeypatch, task):
+    torch.manual_seed(17)
+    name = "EXAONE-Tabular-1.5"
+    factory = tk.AutoModelForTabClassification if task == "classification" else tk.AutoModelForTabRegression
+    head = factory.from_name(
+        name, interface="native", num_estimators=3, estimator_batch_size=2,
+        cache_traversal="member_first", **small_config(name),
+    ).eval()
+    x, y, query = mixed_table(task)
+    if task == "classification":
+        y = np.arange(len(x)) % 12
+
+    def predict(context):
+        output = context.predict(query)
+        if task == "classification":
+            np.testing.assert_array_equal(output.classes, np.arange(12))
+            np.testing.assert_allclose(output.probabilities.sum(1), 1, atol=1e-6)
+            return output.probabilities
+        return output
+
+    with head.prepare_support(x, y) as support:
+        expected = predict(support)
+    sizes = []
+    for budget in (1 << 30, 1):
+        monkeypatch.setattr(processing, "host_memory_budget", lambda budget=budget: budget)
+        with head.prepare_context(x, y, stream_from_cpu=True) as cache, query_batch_limit(3):
+            sizes.append(cache.cache_bytes)
+            np.testing.assert_allclose(predict(cache), expected, rtol=2e-5, atol=2e-5)
+    assert 0 < sizes[1] < sizes[0]
+
+
+def test_custom_feature_views_keep_the_member_cache():
+    name = "EXAONE-Tabular-1.5"
+    head = tk.AutoModelForTabClassification.from_name(
+        name, interface="native", num_estimators=2, **small_config(name),
+        preprocessing=tk.PreprocessingConfig(transforms=("identity", "robust")),
+    ).eval()
+    x, y, query = mixed_table("classification")
+    with head.prepare_context(x, y, stream_from_cpu=True) as cached, head.prepare_support(x, y) as support:
+        assert cached.kind == "repr" and cached.cache_bytes > 0
+        np.testing.assert_allclose(
+            cached.predict(query).probabilities, support.predict(query).probabilities, atol=2e-5,
+        )
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_shared_projections_end_at_group_and_request_boundaries(monkeypatch, compact):
+    name = "EXAONE-Tabular-1.5"
+    head = tk.AutoModelForTabClassification.from_name(
+        name, interface="native", num_estimators=5, estimator_batch_size=3,
+        cache_traversal="member_first", **small_config(name),
+    ).eval()
+    x, y, query = mixed_table("classification")
+    monkeypatch.setattr(processing, "host_memory_budget", lambda: 1 if compact else 1 << 30)
+    with head.prepare_context(x, y, stream_from_cpu=True) as context:
+        expected = context.predict(query).probabilities
+        before = context.cache_bytes
+        calls = []
+
+        def track(block):
+            project = block.project_kv
+
+            def counted(rows):
+                calls.append(block.site)
+                return project(rows)
+
+            monkeypatch.setattr(block, "project_kv", counted)
+
+        track(head.network.context[0])
+        track(head.network.column[0].spread)
+        with query_member_limit(2):
+            for _ in range(2):
+                calls.clear()
+                with record_member_transfers() as transfers:
+                    result = context.predict(query, query_batch_size=1)
+                assert transfers.reads == 2
+                np.testing.assert_allclose(result.probabilities, expected, atol=2e-5)
+                # Two transfers (3 + 2), three compute groups (2 + 1 + 2), four query slices.
+                assert calls.count(head.network.context[0].site) == 3
+                assert calls.count(head.network.column[0].spread.site) == 3
+                assert context.cache_bytes == before
+
+
+def test_tiled_inference_matches_differentiable_forward(monkeypatch):
+    from tabkit.models.exaone_tabular_1_5 import layers, modeling_exaone_tabular_1_5 as modeling
+
+    torch.manual_seed(44)
+    name = "EXAONE-Tabular-1.5"
+    net = tk.AutoModelForTabClassification.from_name(
+        name, interface="native", **small_config(name),
+    ).eval().network
+    x = torch.randn(2, 17, 7, requires_grad=True)
+    original = x.detach().clone()
+    flags = torch.rand(2, 7) > 0.5
+    y = torch.randint(3, (2, 11))
+    expected = net(x, y, flags)
+    # Exercise partial tiles on all three axes, including the last row readout.
+    monkeypatch.setattr(layers, "CELL_TILE_SIZE", 64)
+    monkeypatch.setattr(modeling, "COLUMN_TILE_SIZE", 101)
+    monkeypatch.setattr(modeling, "ROW_TILE_SIZE", 60)
+    with torch.no_grad():
+        actual = net(x, y, flags)
+    torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-5)
+    torch.testing.assert_close(x, original)
+    expected[..., 0].sum().backward()
+    assert torch.isfinite(x.grad).all() and x.grad.abs().sum() > 0

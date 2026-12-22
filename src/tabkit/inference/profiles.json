@@ -159,6 +159,12 @@
       "query_batch_size": null,
       "cache_mode": "auto"
     },
+    "EXAONE-Tabular-1.5": {
+      "num_estimators": 32,
+      "cache_traversal": "member_first",
+      "validation_context": "support",
+      "warmup_hyperparameters": {"num_estimators": 4, "cache_context": false}
+    },
     "EXAONE-Tabular": {
       "custom_processing": {"context_options": {"recipe": "common"}},
       "num_estimators": 8,

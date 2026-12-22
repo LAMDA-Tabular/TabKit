@@ -1,6 +1,6 @@
 # Model catalog
 
-TabKit supports **36 variants across 30 model families**. Choose a model for your task, install its extra and pass the name to `tk.AutoModel.from_name`. Check [weight requirements](#checkpoint-notes) before your first fit.
+TabKit supports **37 variants across 31 model families**. Choose a model for your task, install its extra and pass the name to `tk.AutoModel.from_name`. Check [weight requirements](#checkpoint-notes) before your first fit.
 
 For Kumo-Small, run `python -m pip install 'tfmkit[kumo]'`. If you [installed from source](installation.md#install-from-source), run `python -m pip install -e '.[kumo]'` from the repository root.
 
@@ -74,12 +74,13 @@ These four models project each row's feature vector directly into a **row token*
 
 ## Row-level ICL (two-stage)
 
-These 18 models first aggregate cell representations into a **contextualized embedding for each row**. A separate ICL module then attends across the row embeddings. TabPFN adopted this two-stage architecture in [TabPFN-3](https://storage.googleapis.com/prior-labs-tabpfn-public/reports/TabPFN_3_model_report.pdf).
+These 19 models first aggregate cell representations into a **contextualized embedding for each row**. A separate ICL module then attends across the row embeddings. TabPFN adopted this two-stage architecture in [TabPFN-3](https://storage.googleapis.com/prior-labs-tabpfn-public/reports/TabPFN_3_model_report.pdf).
 
 The first stage varies across models. [TabICL](https://proceedings.mlr.press/v267/qu25d.html) encodes each column and then aggregates features within each row. [TabFM](https://research.google/blog/introducing-tabfm-a-zero-shot-foundation-model-for-tabular-data/), [Kumo](https://arxiv.org/html/2611.23001v1#S2) and [Lattice](https://github.com/hachure-ai/Lattice/blob/main/src/lattice/_model_interleave/model.py) interleave column and row attention before pooling.
 
 | Model | PyTorch forward | Estimator | Tasks | Install extra | Official repository |
 |---|---|---|---|---|---|
+| EXAONE-Tabular-1.5 | [Source](../src/tabkit/models/exaone_tabular_1_5/modeling_exaone_tabular_1_5.py) | [EXAONETabular15Model](../src/tabkit/models/exaone_tabular_1_5/estimator.py) | Both | exaone-tabular | [EXAONE-Tabular v1.5](https://github.com/LGAI-Research/EXAONE-Tabular/tree/v1.5) |
 | LightPFN-2 | [Source](../src/tabkit/models/lightpfn_2/modeling_lightpfn_2.py) | [LightPFN2Model](../src/tabkit/models/lightpfn_2/estimator.py) | Both | lightpfn | [LightPFN](https://github.com/GioOtto/LightPFN) |
 | TabSil-1.5 | [Source](../src/tabkit/models/tabsil_1_5/modeling_tabsil_1_5.py) | [TabSil15Model](../src/tabkit/models/tabsil_1_5/estimator.py) | Both | tabsil | [tabsil](https://github.com/Aiden-Jeon/tabsil) |
 | Causilo-1.5 | [Source](../src/tabkit/models/causilo_1_5/modeling_causilo_1_5.py) | [Causilo15Model](../src/tabkit/models/causilo_1_5/estimator.py) | Both | causilo | [causilo](https://github.com/nums-ai/causilo) |
@@ -130,6 +131,7 @@ See [weights and inputs](inference.md#weights-and-inputs) for local files and Hu
 
 ### Additional models
 
+- **[EXAONE-Tabular-1.5](model-cards/exaone-tabular-1.5.md)** uses separate 216M and 217M checkpoints for classification and regression. The default ensemble has two groups of 16 members. See the [weight terms](https://huggingface.co/LG-AI-Research/EXAONE-Tabular) before use.
 - **EXAONE-Tabular** has a ten-class checkpoint with ECOC above ten classes. Regression integrates each member's 999 quantiles before pooling. [Weights](https://huggingface.co/LG-AI-Research/EXAONE-Tabular) · [License](../src/tabkit/models/exaone_tabular/LICENSE)
 - **LimiX-2-1016** (Built with StableAI LimiX) uses a single checkpoint with a ten-class head, ECOC for larger tasks and 5,000 regression buckets. [License](../src/tabkit/models/limix_2/LICENSE)
 - **OrionMSP** loads v1.5.

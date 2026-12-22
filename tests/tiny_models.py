@@ -203,6 +203,12 @@ def small_config(name, task="classification"):
                 "outputs": 10,
             }
         }
+    if name == "EXAONE-Tabular-1.5":
+        return {
+            "width": 16, "heads": 2, "depth": 2, "summaries": 4, "frequencies": 4,
+            "context_heads": 2, "context_depth": 2, "column_tokens": 2, "row_tokens": 2,
+            "quantiles": 9,
+        }
     if name == "EXAONE-Tabular":
         return {
             "width": 32,

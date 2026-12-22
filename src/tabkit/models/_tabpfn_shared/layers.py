@@ -12,6 +12,7 @@ from torch import nn
 from torch.nn.attention import SDPBackend
 from typing_extensions import override
 
+from ..._projection import project_once
 from ...nn.attention import calibrated_queries, configured_group_backend
 from ...nn.kv_cache import prepare_context_kv
 from ...nn.rotary import apply_rotary, rotary_tables
@@ -314,7 +315,7 @@ class ICLAttentionBase(nn.Module):
         q = self._project_query(x_BRE)
         entry = None
         if isinstance(cached_kv, LayerRepr):
-            k, v = self._project_context(cached_kv.rows)
+            k, v = project_once(self, cached_kv.rows, self._project_context)
             heads = self.num_kv_heads_test or self.num_kv_heads
             cached_kv = KVCacheEntry(k[:, :, :heads].to(v.dtype), v[:, :, :heads],
                                      query_scale=cached_kv.query_scale)

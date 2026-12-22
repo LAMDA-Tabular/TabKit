@@ -10,6 +10,7 @@ import torch
 from sklearn.impute import SimpleImputer
 from sklearn.preprocessing import StandardScaler
 
+from ...batching import forward_query_batches
 from ...callbacks import observe_members
 from ...context import CacheBlock, MemberBatchContext
 from ...postprocessing import mean_array_members, numpy_classification_probabilities, numpy_softmax
@@ -251,8 +252,19 @@ class GoogleTabFMSupport(MemberBatchContext):
             values = self._features(gather_columns(views[method], order))[0]
             yield values, order, torch.as_tensor(self.mask[order], device=values.device)
 
+    @property
+    def uses_query_windows(self):
+        return self.cache is not None and self.head.config.cache_traversal == "member_first"
+
     @torch.inference_mode()
     def predict(self, x):
+        width = len(self.classes) if self.classes is not None else 1
+        return self.map_query_windows(
+            x, self._predict_window, device=next(self.head.parameters()).device,
+            bytes_per_row=8 * (len(self.keep) * (1 + len(self.views)) + len(self.members) * width),
+        )
+
+    def _predict_window(self, x):
         if not len(x):
             if self.classes is not None:
                 return ClassificationPrediction(
@@ -274,9 +286,13 @@ class GoogleTabFMSupport(MemberBatchContext):
                     mask = torch.as_tensor(self.mask[order], device=param.device)[None]
                     net = self.head.network
                     values = query[None] if prepared else self._features(query)
-                    result = net.icl_block.head(
-                        release_embeddings(net, values, None, mask, cache=state, cache_mode=self.cache_mode)
-                    )
+
+                    def decode(batch):
+                        return net.icl_block.head(
+                            release_embeddings(net, batch, None, mask, cache=state, cache_mode=self.cache_mode)
+                        )
+
+                    result = forward_query_batches(values, decode)
             result = result[0].float().cpu().numpy()
             if self.classes is not None:
                 result = np.roll(result[:, : len(self.classes)], -shift, axis=-1)
