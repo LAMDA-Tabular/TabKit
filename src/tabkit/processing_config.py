@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from math import isfinite
 
 from .postprocessing import member_reducers, validate_output_transform
+from .preprocessing.context import MEMBER_SAMPLING
 from .preprocessing.features import feature_steps
 from .preprocessing.numerical import DEFAULT_NUMERICAL_TRANSFORMS
 from .preprocessing.targets import validate_target_transform
@@ -280,10 +281,14 @@ def member_fields_for_task(fields, task):
 def member_options(values, task=None):
     if not isinstance(values, dict):
         raise TypeError("members must be a dictionary")
-    unknown = values.keys() - {"transforms", "feature_shuffle", "outlier_threshold", *_MEMBER_TASK}
+    unknown = values.keys() - {
+        "transforms", "feature_shuffle", "outlier_threshold", "context_sampling", *_MEMBER_TASK
+    }
     if unknown:
         raise ValueError(f"Unknown member settings: {sorted(unknown)}")
     values = values.copy()
+    if "context_sampling" in values and values["context_sampling"] not in (*MEMBER_SAMPLING, "native", "shared"):
+        raise ValueError(f"Unknown context_sampling: {values['context_sampling']!r}")
     if "outlier_threshold" in values:
         threshold = values["outlier_threshold"]
         if (

@@ -56,10 +56,10 @@ class ManagedCache:
 
     @property
     def max_transfer_group_size(self):
-        """Fitted group width when a staged group is evaluated jointly.
+        """Upper bound on the number of members in a staged group.
 
-        Adapters that split staged groups into narrower forwards override this.
-        Unknown or query-dependent widths may be left unset.
+        Adapters that split staged groups into narrower forwards or slice the
+        cache dynamically can report a transfer limit independent of compute.
         """
         return self.max_query_group_size
 

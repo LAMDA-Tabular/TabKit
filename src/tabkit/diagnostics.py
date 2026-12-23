@@ -13,6 +13,7 @@ from .nn._backends import record_operator_backends
 from .tab_tensor import record_table_conversions
 
 _batch_records = ContextVar("inference_batch_records", default=None)
+_active_batch = ContextVar("active_inference_batch", default=None)
 
 
 @contextmanager
@@ -95,6 +96,14 @@ def fitted_inference_settings(head, context, cache_device, plan=None):
     return settings
 
 
+def record_staged_group(width):
+    """Record a query-dependent slice when it reaches the forward pass."""
+    batch = _active_batch.get()
+    if batch is not None:
+        batch.setdefault("staged_group_sizes", []).append(width)
+
+
+@contextmanager
 def record_prediction_batch(
     head,
     plan,
@@ -110,6 +119,7 @@ def record_prediction_batch(
 ):
     records = _batch_records.get()
     if records is None:
+        yield None
         return
     records.append(
         dict(
@@ -123,7 +133,12 @@ def record_prediction_batch(
             **_inference_settings(head, context, cache_device, plan),
         )
     )
-    return records[-1]
+    batch = records[-1]
+    token = _active_batch.set(batch)
+    try:
+        yield batch
+    finally:
+        _active_batch.reset(token)
 
 
 @dataclass

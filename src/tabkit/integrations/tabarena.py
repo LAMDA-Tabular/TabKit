@@ -86,7 +86,7 @@ class NativeTabArenaModel(AbstractTorchModel):
             # reconstructed. Bound that fast path by the uncompressed archive.
             tensors = Path(path) / cls.model_tensors_file_name
             torch.cuda.init()  # A fresh serving process has no host allocator stats yet.
-            reservation = reserve_pinned_memory(tensors.stat().st_size)
+            reservation = reserve_pinned_memory(tensors.stat().st_size, reclaim_on_pressure=True)
         with reservation as pin:
             token = _pin_tensors_on_load.set(pin)
             try:
@@ -184,17 +184,21 @@ class NativeTabArenaModel(AbstractTorchModel):
 
     def _fit(self, X, y, num_cpus=1, num_gpus=0, **kwargs):
         params = self._get_model_params()
+        name = params.get("model_name", self.model_name)
+        preset = inference_preset(name) if name else None
+        # Direct AutoGluon fits also select shared rows before input transforms.
+        if preset and preset.benchmark_context_sampling:
+            params["member_config"] = {
+                "context_sampling": preset.benchmark_context_sampling,
+                **(params.get("member_config") or {}),
+            }
         self._cache_device = params["cache_device"]
         if self._cache_device is None:
-            name = params.get("model_name", self.model_name)
-            self._cache_device = (
-                inference_preset(name).benchmark_cache_device if name else "device"
-            )
+            self._cache_device = preset.benchmark_cache_device if preset else "device"
         if self._cache_device not in ("device", "cpu", "cpu_members"):
             raise ValueError("cache_device must be 'device', 'cpu' or 'cpu_members'")
         threads = profile_threads(params, num_cpus)
         device = self._resolve_fit_device(num_gpus)
-        name = params.get("model_name", self.model_name)
         task = "regression" if self.problem_type == REGRESSION else "classification"
         inputs = prepare_profile_inputs(
             name, task, self.preprocess(X, y=y), y, params, self.random_seed

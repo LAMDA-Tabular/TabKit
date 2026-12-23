@@ -273,3 +273,40 @@ def test_member_context_budget_and_class_coverage():
     )
     with pytest.raises(ValueError, match="observed classes"):
         member_context_indices(5, 2, max_context=2, labels=np.arange(5))
+
+
+def test_balanced_permutation_preserves_draw_order_and_repairs_only_missing_classes():
+    from tabkit.preprocessing import member_context_indices
+
+    options = dict(max_context=7, seed=4, strategy="balanced_permutation")
+    generator = torch.Generator().manual_seed(4)
+    expected = torch.cat([torch.randperm(11, generator=generator) for _ in range(3)])[:28].view(4, 7)
+    assert member_context_indices(7, 4, **options) is None
+    draws = np.stack(member_context_indices(11, 4, **options))
+    np.testing.assert_array_equal(draws, expected.numpy())
+    np.testing.assert_array_equal(member_context_indices(11, 2, **options), draws[:2])
+    labels = np.zeros(11, dtype=int)
+    labels[-1] = 1
+    covered = np.stack(member_context_indices(11, 4, labels=labels, **options))
+    assert np.all((covered == 10).any(1))
+    np.testing.assert_array_equal((covered != draws).sum(1), ~(draws == 10).any(1))
+
+
+def test_context_sampling_changes_only_member_rows(tiny_classifier):
+    x = np.random.default_rng(4).normal(size=(29, 4))
+    y = np.arange(len(x)) % 2
+    y[-1] = 2
+    model = tiny_classifier.set_params(num_estimators=3, max_context=17)
+    base = model.recipe
+    assert base.processing["context_sampling"] == "independent"
+    balanced = base.with_members(context_sampling="balanced_permutation")
+    assert balanced.processing["features"] == base.processing["features"]
+    trial = balanced.build()
+    expected = trial.fit(x, y).predict_proba(x[:3])
+    assert not np.allclose(model.fit(x, y).predict_proba(x[:3]), expected)
+    other = clone(trial).set_params(member_batch_size=1, cache_context=False)
+    np.testing.assert_allclose(other.fit(x, y).predict_proba(x[:3]), expected, atol=1e-6)
+    with pytest.raises(ValueError, match="context_sampling"):
+        base.with_members(context_sampling="unknown")
+    with pytest.raises(ValueError, match="no editable context_sampling"):
+        tk.AutoModel.from_name("TabICLv2").recipe.with_members(context_sampling="independent")

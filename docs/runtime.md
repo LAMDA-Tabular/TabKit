@@ -65,6 +65,10 @@ reusing an undersized block on that version. PyTorch 2.14+ uses
 `pinned_max_round_threshold_mb:1` so large blocks can still be reused.
 Both policies keep the fitted cache pinned for its lifetime.
 
+If a TabArena reload exceeds the pinning budget, TabKit asks PyTorch to
+release unused pinned blocks and checks the budget once more when the host
+allocator supports it. This accounts for completed transfers from refit.
+
 If the budget or host allocator rejects a group, TabKit keeps it in ordinary
 CPU memory. Transfers can take longer, but the cache contents and predictions
 are unchanged. Errors during copying or synchronization still propagate.
@@ -77,6 +81,10 @@ For models that support both formats, `cache_mode="auto"` chooses the smaller on
 |---|---|---|
 | `kv` | 2 × required KV heads × head width | Read projected keys and values |
 | `repr` | Input width | Reconstruct K/V from each layer's saved input |
+
+For TabICL and TabICLv2, `repr` stores the input to the K/V projection after
+any pre-attention LayerNorm. Under autocast the stored tensor uses the
+projection dtype. Prediction skips that normalization for the saved rows.
 
 A tie favors `kv`. Explicit KV quantization retains projected values. Both formats keep shared state such as column caches and processor statistics. Some models instead store a retrieval index or support set. Inpriora can fall back to `row_representation` when one member still exceeds memory. It retains the input to the ICL stack and reruns support rows through that stack during prediction. Inspect `model.cache_info().kind`.
 
@@ -102,11 +110,26 @@ The reported size covers the largest single host workspace. Allow extra RAM for 
 
 ### Large training tables
 
-Kumo (Small, Medium and Large), Seldon (Mini and standard), Causilo-1.5 and TabSil-1.5 default to `max_context=200_000` in the table API. Smaller tables use all eligible training rows. Above the limit, each member draws its own sample without replacement. Samples can overlap across members. A fixed `seed` reproduces the draws across different member groups and query batches. Classification retains at least one example of each class, so the limit must cover all classes.
+These families use all eligible training rows up to the limit. Above it, benchmark profiles follow the upstream sampling strategies. The table API keeps its everyday defaults.
+
+| Models | Rows per member | Everyday inference | Benchmark |
+|---|---:|---|---|
+| Kumo, Seldon | 200,000 | `independent` | `balanced_permutation` |
+| Causilo-1.5 | 200,000 | `independent` | `independent` |
+| TabSil-1.5 | 200,000 | `independent` | `shared` |
+| EXAONE-Tabular-1.5 | 100,000 | `native` | `native` |
+
+- **Independent** draws rows without replacement for each member and restores input order. Different members may overlap. Classification keeps at least one row per class.
+- **Balanced permutation** concatenates seeded random permutations and gives each member a consecutive slice. This spreads visits evenly over the ensemble. A slice crossing a permutation boundary can contain duplicates. Kumo follows the upstream row order even if a member misses a rare class. Other supported classifiers replace the minimum number of rows needed for class coverage, which can change the visit counts.
+- **Shared** draws one subset per fit before feature and target transforms. All TabSil members use the same rows, stratified by class for classification and sampled uniformly for regression.
+- **Native** keeps EXAONE's group-specific pools, with stratified classification sampling and uniform regression sampling.
+
+A fixed `seed` reproduces the draws across member batch sizes and query splits. Choose a strategy with [member options](processing.md#member-options).
 
 ```python
 model = tk.AutoModel.from_name(
     "Kumo-Large", task="regression", seed=42, max_context=200_000,
+    member_options={"context_sampling": "balanced_permutation"},
     cache_device="cpu_members", cache_traversal="member_first",
 )
 model.fit(X_train, y_train)
@@ -115,7 +138,7 @@ print(info["context_rows"], info["member_context_rows"])
 predictions = model.predict(X_test)
 ```
 
-A shared `context_selector` runs first. `context_indices_` describes that shared selection. The member budget limits the rows sent to the network, while shared schema and encoding steps can still inspect the full selected table. Query rows never count toward the limit. Attention readout requires a common support order and is unavailable when members use different rows. Lower `max_context` to reduce cache size and attention work. Kumo accepts at most 200,000 rows per member. Other families retain their own context policies.
+An explicit `context_selector` runs first. `context_indices_` reports the original positions after all shared selections. The member budget limits the rows sent to the network, while shared schema and encoding steps can still inspect the full selected table. Query rows never count toward the limit. Attention readout requires a common support order and is unavailable when members use different rows. Lower `max_context` to reduce cache size and attention work. Kumo accepts at most 200,000 rows per member. Other families retain their own context policies.
 
 ### Batching
 
@@ -145,7 +168,7 @@ With `cache_traversal="member_first"`, a staged group serves several query batch
 
 For supported `repr` layers, TabKit can project support rows to K/V once and reuse them across query batches. These tensors live only for the current group and request. The fitted cache and its transfer format stay unchanged. The temporary cache uses at most a quarter of available CUDA memory or a quarter of the host query budget capped at 512 MiB on CPU. Layers that do not fit recompute their projections. An explicit `memory_budget_bytes`, a table-level OOM retry, gradient tracking or compiled execution disables this temporary cache.
 
-EXAONE-Tabular-1.5 can stream large CPU-resident layer inputs through two alternating CUDA buffers. Each layer projects its support once, processes every query batch in the current window, then releases its K/V. Query embeddings stay on the device for that window. The transfer counters count each member group once and include all layer copies in the byte total. See [`stage_layers`](../src/tabkit/member_cache.py) for the shared transfer loop.
+EXAONE-Tabular-1.5 and Causilo-1.5 share [`stage_layers`](../src/tabkit/member_cache.py) for large CPU-resident prediction layers. Two CUDA buffers overlap transfers with computation. EXAONE projects each layer's support once per window. Causilo can stream layer inputs or K/V with their scales, and uses one layer at a time for memory-bounded replay. Layers already on the device need no copy. Layer transfers add bytes to the counters without adding member groups.
 
 TabICL, TabICLv2, TabAbax and both LightPFN generations use member-first traversal for fixed groups with `cpu_members`. For example, five groups serving seven batches in one window need five group transfers instead of 35. A joint regression head can already fit in one group. Hierarchies and LightPFN-2's auxiliary multiclass heads keep their own query schedules. Check `model.inference_info()["cache_traversal"]` after fitting to see the schedule for that layout.
 
@@ -177,6 +200,8 @@ The table-level query retry excludes fitting, differentiable prediction, member 
 | `trace.metrics()` | Actual transfers through the shared runtime (`member_h2d_groups`, `member_h2d_bytes`). `member_cache_reads` includes CPU reads. `member_staging_reuses` counts GPU staging hits. |
 | `trace.batches` | Outer batches, thread counts and `internal_query_batch_size`. A resident group can serve several chunks in one read. |
 | [TabArena](../benchmarks/tabarena/README.md#batching-and-timing) | `test_member_h2d_bytes` counts transfers during timed test prediction only. |
+
+For Lattice and Lattice-tiny, `transfer_group_size` is the largest group allowed by the fitted feature views and the member limit. During CUDA prediction, `staged_group_sizes` in each traced batch lists the widths delivered to the forward pass, including partial groups. For example, a limit of 2 can produce `[2, 1]` or `[1, 1, 1]` depending on query size and available memory.
 
 ## Attention compute and KV storage
 

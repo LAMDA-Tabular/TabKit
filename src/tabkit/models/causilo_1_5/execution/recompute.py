@@ -438,8 +438,9 @@ class RecomputeRunner:
         self.weights = weights
         try:
             blocks = self.model.prediction.layers
+            entries = cache.prediction.staged(self.device, prefetch=False)
             for index, block in enumerate(blocks):
-                entry = cache.prediction.layers[index].to(self.device)
+                entry = next(entries)
                 layer = self._run(Stage.PREDICTION, entry.projections, block)
                 del entry
                 final = index + 1 == len(blocks)
@@ -464,8 +465,9 @@ class RecomputeRunner:
         self.weights = weights
         try:
             blocks = self.model.prediction.layers
+            entries = cache.prediction.staged(self.device, prefetch=False)
             for index, block in enumerate(blocks):
-                entry = cache.prediction.layers[index].to(self.device)
+                entry = next(entries)
                 layer = self._run(Stage.PREDICTION, entry.projections, block)
                 del entry
                 rows = self._advance_prediction(block, rows, layer, final=index + 1 == len(blocks))

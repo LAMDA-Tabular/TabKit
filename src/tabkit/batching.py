@@ -495,8 +495,17 @@ class BatchPlan:
     budget_bytes: int | None
     # Members budgeted together in a query forward, resolved after fitting.
     query_group_size: int | None = None
-    # Largest fitted group staged together from CPU, when known before prediction.
+    # Upper bound on members staged together from CPU, including adaptive layouts.
     transfer_group_size: int | None = None
+
+    def with_fitted_groups(self, context, *, stream_from_cpu):
+        """Resolve group limits from metadata without planning a prediction."""
+        transfer = context.max_transfer_group_size if context is not None and stream_from_cpu else None
+        forward = context.max_query_group_size if context is not None else None
+        forward = forward or self.member_batch_size
+        if (transfer, forward) == (self.transfer_group_size, self.query_group_size):
+            return self
+        return replace(self, transfer_group_size=transfer, query_group_size=forward)
 
 
 def query_batch_plan(
@@ -514,21 +523,13 @@ def query_batch_plan(
     streaming = (
         context is not None and device.type == "cuda" and cache_device == "cpu_members"
     )
-    transfer = context.max_transfer_group_size if streaming else None
-    forward = context.max_query_group_size if context is not None else None
-    forward = forward or plan.member_batch_size
-    rows = plan.query_batch_size
+    plan = plan.with_fitted_groups(context, stream_from_cpu=streaming)
     if cost is not None and auto_query_rows:
         if staging_bytes is None and streaming:
             staging_bytes = context.staging_buffer_bytes
         budget = cost.query_budget(device, cap, staging_buffer_bytes=staging_bytes or 0)
-        rows = cost.queries(forward, budget)
-    return replace(
-        plan,
-        transfer_group_size=transfer,
-        query_group_size=forward,
-        query_batch_size=rows,
-    ), staging_bytes
+        plan = replace(plan, query_batch_size=cost.queries(plan.query_group_size, budget))
+    return plan, staging_bytes
 
 
 def plan_batches(

@@ -56,6 +56,8 @@ def _processing(model, config, context):
     output.update(defaults.pop("output", {}))
     output.update(context_output_defaults(context))
     output.update(_policy(getattr(config, "postprocessing", None)))
+    if hasattr(config, "context_sampling"):
+        defaults["context_sampling"] = config.context_sampling
     native_features = defaults.pop("features", None) or {}
     features = {**_policy(getattr(config, "preprocessing", None)), **native_features}
     if getattr(config, "preprocessing", None) is not None:

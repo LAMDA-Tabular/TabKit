@@ -1,12 +1,13 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
-from ...configuration import CacheTraversalMixin
+from ...configuration import CacheTraversalMixin, MemberSamplingMixin
 from .._causilo.configuration import CausiloEnsembleConfig
 
 
 @dataclass(frozen=True, kw_only=True)
-class Causilo15Config(CacheTraversalMixin, CausiloEnsembleConfig):
+class Causilo15Config(CacheTraversalMixin, MemberSamplingMixin, CausiloEnsembleConfig):
+    member_fields = {**CausiloEnsembleConfig.member_fields, "context_sampling": "config.context_sampling"}
     transform_names = ("standard", "robust", "rank2gaussian")
     model_type: ClassVar[str] = "causilo_1_5"
     postprocessing_defaults = {"trim_fraction": 0.25}

@@ -387,6 +387,30 @@ def test_pinning_budget_counts_pool_and_outstanding_reservations(monkeypatch):
     assert pin.try_pin(1, object) is None
 
 
+def test_reload_rechecks_pinned_budget_once_after_completed_copies(monkeypatch):
+    from tabkit import _pinned_memory as pin
+
+    pool = {"allocated_bytes.current": 80}
+    released = []
+
+    def release():
+        released.append(pool["allocated_bytes.current"])
+        pool["allocated_bytes.current"] = 20  # still in use
+
+    monkeypatch.setattr(pin, "_pin_budget", lambda: 100)
+    monkeypatch.setattr(pin, "_configure_pinned_allocator", lambda: None)
+    monkeypatch.setattr(torch.cuda.memory, "host_memory_stats", lambda: pool, raising=False)
+    monkeypatch.setattr(torch.accelerator.memory, "empty_host_cache", release, raising=False)
+    assert pin.try_pin(40, object) is None and not released
+    with pin.reserve_pinned_memory(40, reclaim_on_pressure=True) as allowed:
+        assert allowed and released == [80]
+        assert pin.try_pin(1, object) is None
+    with pin.reserve_pinned_memory(40, reclaim_on_pressure=True) as allowed:
+        assert allowed and released == [80]
+    with pin.reserve_pinned_memory(41, reclaim_on_pressure=True) as allowed:
+        assert not allowed and released == [80, 20]
+
+
 def test_partial_host_copy_failure_does_not_append_or_retry(monkeypatch):
     import weakref
 
@@ -589,6 +613,30 @@ def test_support_projection_budget_and_staging_slot_reuse():
     with torch.no_grad():
         project_once(layer, rows, project)
     assert calls == 6
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA layer prefetch and replay")
+def test_layer_prefetch_oom_before_first_yield_replays_in_order(monkeypatch):
+    from tabkit.member_cache import stage_layers
+
+    source = torch.arange(12).reshape(3, 4).unbind()
+    allocate = torch.empty
+    attempts = 0
+
+    def fail_second_slot(*args, **kwargs):
+        nonlocal attempts
+        if kwargs.get("dtype") == torch.uint8:
+            attempts += 1
+            if attempts == 2:
+                raise torch.cuda.OutOfMemoryError
+        return allocate(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "empty", fail_second_slot)
+    with record_member_transfers() as totals:
+        outputs = [layer.clone() for layer in stage_layers(source, "cuda")]
+    torch.testing.assert_close(torch.stack(outputs).cpu(), torch.stack(source))
+    # Count the abandoned first prefetch as well as the three single-layer copies.
+    assert attempts == 2 and totals.groups == 0 and totals.nbytes == 4 * source[0].nbytes
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA layer prefetch and replay")

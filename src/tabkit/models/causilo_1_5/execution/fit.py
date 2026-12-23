@@ -93,7 +93,8 @@ def prepare_state(
     lower, upper = np.inf, -np.inf
     datasets = []
     samples = member_context_indices(
-        len(labels), member_count, max_context=limit, seed=fit_seed, labels=encoded_labels,
+        len(labels), member_count, max_context=limit, seed=fit_seed,
+        labels=encoded_labels, strategy=engine.head.config.context_sampling,
     )
     for index, rows in enumerate(samples):
         sampled_labels = labels[rows]

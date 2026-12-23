@@ -522,8 +522,11 @@ class KVCacheEntry:
         )
 
 
+@dataclass
 class ReplayedQueryScale(KVCacheEntry):
     """A calibrated query replay whose K/V are projected from layer inputs."""
+
+    rows_normalized: bool = False
 
 
 @dataclass
@@ -616,15 +619,19 @@ def projection_input(rows: Tensor) -> Tensor:
 class LayerInputCache(KVCache):
     """ICL layer inputs and optional support-derived FP8 query scales, sliced by member."""
 
-    def store(self, index, rows, query_scale=None):
-        entry = {"rows": rows}
+    def store(self, index, rows, query_scale=None, *, normalized=False):
+        # Keep the format self-describing across slicing, offload and save/load.
+        entry = {"normalized_rows" if normalized else "rows": rows}
         if query_scale is not None:
             entry["query_scale"] = query_scale
         self.kv[index] = entry
 
     def replay(self, index):
         entry = self.kv[index]
-        return entry["rows"], ReplayedQueryScale(query_scale=entry.get("query_scale"))
+        scale = ReplayedQueryScale(
+            query_scale=entry.get("query_scale"), rows_normalized="normalized_rows" in entry
+        )
+        return entry["normalized_rows" if scale.rows_normalized else "rows"], scale
 
     @classmethod
     def concat(cls, caches, dim=0):

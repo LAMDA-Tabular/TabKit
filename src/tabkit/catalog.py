@@ -266,6 +266,7 @@ def _native_info(family):
         "max_context_rows": preset.max_context_rows if preset else None,
         "member_batching": bool(preset and preset.member_batch_size is not None),
         "member_options": tuple(config.member_fields),
+        "context_sampling_strategies": getattr(config, "sampling_strategies", ()),
         "native_transform_names": getattr(config, "transform_names", ()),
         "members_with_preprocessing": config.members_with_preprocessing(),
         "member_options_by_task": {

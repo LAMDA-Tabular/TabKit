@@ -250,7 +250,7 @@ Validation keeps raw support rows or fitted preprocessing where possible. Full r
 | TabPFN-3.5 / Fast | 8 / 4 in the released checkpoints | MQA, 16 Q and 1 KV head | Query K/V and member processing state |
 | Inpriora | 8 | MHA | Layer inputs grouped by feature transform. Under memory pressure, only the ICL input. Support rows above ten classes. |
 | EXAONE-Tabular-1.5 | 32 | MHA | Column summaries and per-layer row representations. When the cache exceeds its budget, save the context inputs and reconstruct the layers once per staged group. |
-| Lattice / Lattice-tiny | 8 / 4 | MHA | Layer inputs, column cache and empirical CDF statistics. Pinned slices depend on query shape. Support rows above ten classes. |
+| Lattice / Lattice-tiny | 8 / 4 | MHA | Layer inputs, column cache and empirical CDF statistics. Query-dependent slices stay within each fitted feature view. Support rows above ten classes. |
 | Causilo / Causilo-1.5 | 8 for v1, 4 classification and 8 regression for v1.5 | MHA in prediction layers | Layer inputs for prediction, column K/V and additional column statistics for v1.5 |
 | LightPFN / LightPFN-2 | 4 classification and 2 regression for v1, 8 for v2 | Encoder groups | Support context and ICL cache. First-generation regression needs joint decoding. |
 
@@ -279,8 +279,9 @@ done
 ### Batching and timing
 
 - `--context-selector '{"kind":"random","size":4096,"seed":7}'` limits the support rows for each fold and refit. The selector sees only training rows and skips synthetic warmup. Omit it for [family defaults](../../docs/inference.md#choose-the-context).
-- Kumo, Seldon, Causilo-1.5 and TabSil-1.5 apply a [200,000-row budget per member](../../docs/runtime.md#large-training-tables) after any shared selection. Each member samples independently within its training fold or refit table. Test queries remain complete.
+- Above [200,000 training rows](../../docs/runtime.md#large-training-tables), Kumo and Seldon distribute consecutive slices of random permutations across members. Seldon repairs missing classes when needed. Causilo-1.5 samples independently. TabSil-1.5 draws one subset per fit, stratified for classification and uniform for regression. These defaults apply to validation and refit. Test queries remain complete. Override a supported strategy with `--member-options '{"context_sampling":"independent"}'`.
 - [Batch sizing](../../src/tabkit/batching.py) considers architecture, table shape and available memory, then accounts for staging buffers after fitting. Transfer group size, parallel members and query batch size can differ. Joint decoders, distinct feature views and hierarchical classifiers constrain batching.
+- `refit_transfer_group_size` in `scores.csv` is the fitted upper bound on members per CPU-to-GPU transfer group. For Lattice and Lattice-tiny, inspect `staged_group_sizes` in `batch_sizes.jsonl` for the actual slices used by each prediction batch.
 - `--member-options '{"feature_shuffle":"random"}'` changes the [member schedule](../../docs/processing.md#member-options) in validation and refit. The recipe still determines the count.
 - With `member_first`, a resident group can serve multiple chunks **within one request**. The [window budget](../../docs/runtime.md#reusing-a-member-group) accounts for temporary inputs and scores on the host and GPU. Larger requests can reload groups. A new request cannot rely on the previous one's GPU state. Use `--member-batch-size`, `--query-batch-size` and `--validation-query-batch-size` to set separate limits. Report overrides and actual fallback reasons.
 - [CUDA query retries](../../docs/runtime.md#cuda-memory-recovery) run inside the original timer. In `scores.csv`, `query_oom_retries` counts shared retries across all phases and `test_query_oom_retries` counts only timed test prediction. Check `batch_sizes.jsonl` for reduced limits. The original row count excludes repeated work.

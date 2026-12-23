@@ -126,6 +126,7 @@ def preset(size):
         member_batch_for_shape=release_member_batch,
         independent_queries=True,
         member_context_option="max_context_size",
+        benchmark_context_sampling="balanced_permutation",
         serving_batch_sizing=serving_batch_sizing,
         cache_validation=True,
         cache_devices=("device", "cpu", "cpu_members"),

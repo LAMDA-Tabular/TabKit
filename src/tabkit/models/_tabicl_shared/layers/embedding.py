@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Literal
 
-from ....nn.embeddings import SkippableLinear
+from ....nn.embeddings import ColumnInputLinear
 from ....nn.layernorm import LayerNorm
 from ....nn.set_transformer import CachedSetTransformer
 from ....stage_batching import EncoderStages
@@ -16,7 +16,7 @@ from .inference import InferenceManager
 class ColEmbedding(ColumnStage):
     """Distribution-aware column-wise embedding."""
 
-    projection_cls = SkippableLinear
+    projection_cls = ColumnInputLinear
     attention_block = MultiheadAttentionBlock
     norm_cls = LayerNorm
     manager_cls = InferenceManager

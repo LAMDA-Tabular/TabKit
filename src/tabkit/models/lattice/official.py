@@ -145,13 +145,25 @@ class OfficialContext(ManagedCache):
         self.estimator.bind_device()
         return (self.estimator.model_,)
 
+    def _transfer_limits(self):
+        """One staging group cannot cross a fitted preprocessing view."""
+        est = self.estimator
+        if est.kv_cache_device != "cpu":
+            return
+        for cache in (est.model_kv_cache_ or {}).values():
+            members = cache.train_shape[0]
+            limit = est.member_batch_limit if est.batch_size == "auto" else est._resolve_batch_size(members, 0)
+            yield cache, min(members, limit)
+
+    @property
+    def max_transfer_group_size(self):
+        return max((width for _, width in self._transfer_limits()), default=None)
+
     @property
     def largest_staging_bytes(self):
-        caches = getattr(self.estimator, "model_kv_cache_", None) or {}
-        limit = self.estimator.owner.config.estimator_batch_size
         views = (
-            cache.slice_batch(0, min(limit, cache.train_shape[0])).as_tensor_tree()
-            for cache in caches.values()
+            cache.slice_batch(0, width).as_tensor_tree()
+            for cache, width in self._transfer_limits()
         )
         return MemberBatchCache.from_host_views(views).largest_staging_bytes
 

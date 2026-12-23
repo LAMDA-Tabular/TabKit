@@ -72,6 +72,8 @@ def test_private_fit_and_portable_bundle(task, tiny_weights, tmp_path, monkeypat
         device="cpu",
         num_estimators=2,
         seed=19,
+        max_context=15,
+        member_options={"context_sampling": "balanced_permutation"},
         preprocessing={"transforms": ("identity",)},
     )
     model.fit(x, y)
@@ -97,6 +99,7 @@ def test_private_fit_and_portable_bundle(task, tiny_weights, tmp_path, monkeypat
     assert str(tiny_weights) not in (bundle / "config.json").read_text()
     fresh = tk.AutoModel.from_pretrained(bundle)
     assert fresh.backend_ is None and fresh.task == task
+    assert fresh.recipe.processing["context_sampling"] == "balanced_permutation"
     np.testing.assert_allclose(getattr(fresh.fit(x, y), predict)(q), expected)
     factory = tk.AutoModelForTabClassification if task == "classification" else tk.AutoModelForTabRegression
     head = factory.from_pretrained(bundle, interface="native")

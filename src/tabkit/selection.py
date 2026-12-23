@@ -159,26 +159,58 @@ def _balanced_quotas(counts, size):
     return take
 
 
-def _strata(y, size, *, require_all, balanced=False):
+def _shared_quotas(counts, size):
+    """TabArena's shared subset rounds toward the largest remaining population."""
+    if size < len(counts):
+        raise ValueError("Context size must cover all classes")
+    take = np.maximum(1, counts * size // counts.sum())
+    for _ in range(int(take.sum()) - size):
+        take[take.argmax()] -= 1
+    for _ in range(size - int(take.sum())):
+        take[(counts - take).argmax()] += 1
+    return take
+
+
+def _strata(y, size, *, require_all=True, quotas=None):
     _, inverse, counts = np.unique(y, return_inverse=True, return_counts=True)
-    if balanced:
-        take = _balanced_quotas(counts, size)
-    else:
-        take = _class_quotas(counts, size, require_all=require_all)
+    take = (
+        _class_quotas(counts, size, require_all=require_all)
+        if quotas is None
+        else quotas(counts, size)
+    )
     # One stable grouping avoids scanning a large table once per class.
     groups = np.split(np.argsort(inverse.ravel(), kind="stable"), counts.cumsum()[:-1])
     return zip(groups, take, strict=True)
 
 
-def stratified_indices(y, size, rng, *, require_all=False):
+def stratified_indices(y, size, rng, *, require_all=False, quotas=None):
     """Proportional allocation with one slot per class when the budget permits."""
     return np.concatenate(
         [
             rng.choice(group, size=n, replace=False)
-            for group, n in _strata(y, size, require_all=require_all)
+            for group, n in _strata(y, size, require_all=require_all, quotas=quotas)
             if n
         ]
     )
+
+
+def select_shared_context(frame, y, *, size, task, seed):
+    """Select one sorted subset before the ensemble fits any input or target transforms."""
+    if size is None or len(frame) <= size:
+        return frame, y, None
+    from .task import context_labels, regression_targets
+
+    rng = np.random.default_rng(seed)
+    if task == "classification":
+        targets = context_labels(y, len(frame))
+        rows = stratified_indices(targets, size, rng, quotas=_shared_quotas)
+    else:
+        targets = regression_targets(y, len(frame))
+        rows = rng.choice(len(frame), size=size, replace=False)
+    rows.sort()
+    if isinstance(frame, (tuple, list)):
+        frame = np.asarray(frame)
+    return _take_rows(frame, rows, family=True), targets[rows], rows
 
 
 @dataclass(frozen=True)
@@ -208,7 +240,7 @@ class BalancedContext(_SeededContext):
         if self.size >= len(X):
             return np.arange(len(X))
         rng = np.random.default_rng(seed if self.seed is None else self.seed)
-        groups = _strata(labels, self.size, require_all=True, balanced=True)
+        groups = _strata(labels, self.size, quotas=_balanced_quotas)
         selected = [rng.choice(rows, n, replace=False) for rows, n in groups]
         return np.sort(np.concatenate(selected))
 

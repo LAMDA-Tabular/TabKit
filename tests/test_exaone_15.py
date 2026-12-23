@@ -94,21 +94,26 @@ def test_early_layer_readout_skips_recomputed_support(monkeypatch):
 
 
 def test_mixed_tensor_features_match_fitted_dataframe(monkeypatch):
-    from tabkit.models.exaone_tabular_1_5.recipe import FeatureMap, categorical_columns
+    from tabkit.models.exaone_tabular_1_5.inference import preset
+    from tabkit.models.exaone_tabular_1_5.recipe import FeatureMap
     from tabkit.task import TabSchema
 
     frame = pd.DataFrame({
         "numeric": np.linspace(1, 2, 160),
         "low": [0.0, 1.0, 2.0, np.nan] * 40,
+        "single": [0.0, np.nan] * 80,
         "id": pd.Categorical([f"k{i % 60}" for i in range(160)]),
     })
-    query = pd.DataFrame({"numeric": [1.5, np.nan, 0.1], "low": [2, 0, 4], "id": ["k2", None, "new"]})
+    query = pd.DataFrame({
+        "numeric": [1.5, np.nan, 0.1], "low": [2, 0, 4],
+        "single": [np.nan, 0, 1], "id": ["k2", None, "new"],
+    })
     monkeypatch.setattr(tk.TabTensor, "to_pandas", lambda *_: pytest.fail("unexpected DataFrame"))
     monkeypatch.setattr(tk.TabTensor, "numeric_array", lambda *_: pytest.fail("unexpected host array"))
 
     def features(support, rows):
-        categorical = categorical_columns(support)
-        assert categorical == ("low", "id")
+        categorical = preset().categorical_columns(support)
+        assert categorical == ("single", "id")
         schema, _ = TabSchema.fit(support, categorical, preserve_tensor=True)
         mapping = FeatureMap(support, schema)
         return mapping.apply(support, "cpu", fit=True), mapping.apply(rows, "cpu")

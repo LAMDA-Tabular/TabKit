@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from ....member_cache import stage_layers
 from ..._causilo.cache import KVPair as KVPair, LayerState
 
 
@@ -20,3 +21,8 @@ class BlockCache:
     def to(self, device) -> BlockCache:
         """Move all layers to the requested device."""
         return BlockCache({index: pair.to(device) for index, pair in self.layers.items()})
+
+    def staged(self, device, *, prefetch=True):
+        """Replay in network order, including caches assembled out of order."""
+        ordered = [self.layers[i] for i in range(len(self.layers))]
+        return stage_layers(ordered, device, prefetch=prefetch)

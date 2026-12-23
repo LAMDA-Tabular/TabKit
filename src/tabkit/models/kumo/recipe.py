@@ -69,9 +69,17 @@ class KumoRecipe(nn.Module):
         size = config.num_estimators
         # Target transforms draw first, followed by feature flips and Latin permutations.
         self.classes, target = support_targets(y, len(frame), config.task, device)
+        # Kumo aligns members to the full vocabulary, even when a random
+        # permutation omits a rare class. Keep the upstream draw order intact.
+        labels = None
+        if (
+            self.classes is not None and len(frame) > config.max_context
+            and config.context_sampling == "independent"
+        ):
+            labels = target.cpu().numpy()
         samples = member_context_indices(
             len(frame), size, max_context=config.max_context, seed=config.seed,
-            labels=target.cpu().numpy() if self.classes is not None and len(frame) > config.max_context else None,
+            labels=labels, strategy=config.context_sampling,
         )
         if samples is not None:
             samples = tuple(torch.as_tensor(rows, device=device) for rows in samples)

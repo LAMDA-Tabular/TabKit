@@ -75,7 +75,7 @@ def test_member_cache_options_reach_tabarena_recipe(arena_model):
         query_batch_size=32,
     ).manual_configs[0]
     assert config["kv_cache_dtype"] == "fp8_per_head"
-    assert config["member_config"] == {"feature_shuffle": "random"}
+    assert config["member_config"] == {"feature_shuffle": "random", "context_sampling": "balanced_permutation"}
     assert config["cache_traversal"] == "member_first"
     assert config["ag.refit_hyperparameters"]["ag.max_batch_size"] == 32
     with pytest.raises(ValueError, match="official baseline"):
@@ -131,6 +131,20 @@ def test_profile_reaches_validation_warmup_and_refit(arena_model, name):
     refit = resolve(params | params["ag.refit_hyperparameters"])
     native = model_info(name)["native"]
     _check_cache_overrides(arena_model, name, native, params, recipe)
+    sampling = {
+        "Kumo-Tabular-Small": "balanced_permutation",
+        "Kumo-Tabular-Medium": "balanced_permutation",
+        "Kumo-Tabular": "balanced_permutation",
+        "Seldon-Mini": "balanced_permutation",
+        "Seldon": "balanced_permutation",
+        "TabSil-1.5": "shared",
+    }.get(name)
+    if sampling:
+        for phase in (validation, refit):
+            assert phase["member_config"]["context_sampling"] == sampling
+        assert "member_config" not in resolve_inference_profile(name)
+        custom = arena_model(name, member_options={"context_sampling": "independent"})
+        assert custom.manual_configs[0]["member_config"]["context_sampling"] == "independent"
     assert native["inference_preset"]
     assert params["model_name"] == name
     assert validation["torch_threads"] == warmup["torch_threads"] == refit["torch_threads"] == "allocated"

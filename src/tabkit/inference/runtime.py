@@ -8,6 +8,7 @@ import pandas as pd
 import torch
 
 from .._projection import projection_window
+from ..auto import native_family
 from ..batching import (
     BatchPlan,
     QueryRequest,
@@ -28,7 +29,7 @@ from ..prepared_query import PreparedQuery
 from ..preprocessing.columns import encode_category_codes, fit_categories
 from ..preprocessing.features import FittedFeatures, fit_features
 from ..preprocessing.targets import FittedTarget, fit_target
-from ..selection import _take_rows, resolve_selector, select_context
+from ..selection import _take_rows, resolve_selector, select_context, select_shared_context
 from ..task import TabSchema
 from ..tab_tensor import TabTensor, record_table_fallback
 from .loading import LoadedHead
@@ -80,6 +81,15 @@ def prepare_profile_inputs(name, task, frame, y, params, seed, *, stream=None, c
             selection["kind"] if isinstance(selection, dict)
             else getattr(selector, "__name__", type(selector).__name__)
         )
+    if (params.get("member_config") or {}).get("context_sampling") == "shared":
+        key = preset.member_context_option
+        limit = (params.get("config_overrides") or {}).get(
+            key, getattr(native_family(name).config, key)
+        )
+        frame, y, subset = select_shared_context(frame, y, size=limit, task=task, seed=seed)
+        if subset is not None:
+            positions = subset if positions is None else positions[subset]
+            source = "shared"
     policy = params["column_types"]
     steps = params.get("feature_transform")
     # Unmodified releases can define levels before subsampling. Explicit table
@@ -208,6 +218,14 @@ class TabInferenceState:
             )
         support = (frame, y) if context is None else None
         widths = context.member_features if context is not None else None
+        # Benchmarks may collect refit metadata before the first query. Leave
+        # the free-memory check and staging allocations to the serving path.
+        plan = loaded.plan
+        if plan is not None and context is not None:
+            plan = plan.with_fitted_groups(
+                context,
+                stream_from_cpu=cache_device == "cpu_members" and next(head.parameters()).is_cuda,
+            )
         return cls(
             head=head,
             context=context,
@@ -228,7 +246,7 @@ class TabInferenceState:
                 "member_features": widths,
                 "effective_members": len(widths) if widths is not None else None,
             },
-            plan=loaded.plan,
+            plan=plan,
             sizing=loaded.sizing,
             auto_query_rows=loaded.auto_query_rows,
             auto_members=params.get("estimator_batch_size") == "auto",
@@ -365,6 +383,7 @@ class TabInferenceState:
         elif is_warmup():
             phase = "warmup"
         compile_config = None if tensor else params.get("compile_config")
+        request = request or QueryRequest()
         with (
             self._query_input(frame, phase) as query,
             attention_phase(
@@ -375,9 +394,8 @@ class TabInferenceState:
             inference_mode(self.head, params, self.threads, tensor=tensor) as device,
             compile_execution(compile_config, phase=phase, family=type(self.head).__module__) as report,
             projection_window(budget=0) if compile_config is not None else nullcontext(),
+            self._record_batch(query, phase, request.internal_batch_size) as record,
         ):
-            request = request or QueryRequest()
-            record = self._record_batch(query, phase, request.internal_batch_size)
             if tensor:
                 with offload_after_prediction(self.context, self.cache_device):
                     result = self.context.predict_tensor(query)

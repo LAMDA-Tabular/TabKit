@@ -139,7 +139,8 @@ class FittedRecipe(nn.Module):
         if len(frame) > config.max_context_size and config.task == "classification":
             _, labels = np.unique(context_labels(y, len(frame)), return_inverse=True)
         indices = member_context_indices(
-            len(frame), count, max_context=config.max_context_size, seed=config.seed, labels=labels
+            len(frame), count, max_context=config.max_context_size, seed=config.seed,
+            labels=labels, strategy=config.context_sampling,
         ) or (slice(None),)
 
         self.columns = nn.ModuleList()

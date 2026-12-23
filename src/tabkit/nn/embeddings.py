@@ -101,12 +101,32 @@ class SkippableLinear(nn.Linear):
         super().__init__(in_features, out_features, bias)
         self.skip_value = skip_value
 
+    def _project(self, src: Tensor) -> Tensor:
+        return F.linear(src, self.weight, self.bias)
+
     def forward(self, src: Tensor) -> Tensor:
         """Forward pass that handles inputs flagged with ``skip_value``."""
 
-        out = F.linear(src, self.weight, self.bias)
+        out = self._project(src)
         skip_mask = (src == self.skip_value).all(dim=-1)
         if skip_mask.any():
             out[skip_mask] = self.skip_value
 
         return out
+
+
+class ColumnInputLinear(SkippableLinear):
+    """Project padded columns shaped [..., rows, features] with SDM's inference rounding."""
+
+    def _project(self, src: Tensor) -> Tensor:
+        if torch.is_grad_enabled() or src.ndim < 2:
+            return super()._project(src)
+
+        # A one-column tail can turn a transposed input into a contiguous one.
+        # Keep the row matrix intact and round its product before adding bias
+        # so that the layout cannot switch F.linear to a fused bias addition.
+        columns = src.contiguous().view(math.prod(src.shape[:-2]), *src.shape[-2:])
+        out = torch.bmm(columns, self.weight.mT.expand(columns.size(0), -1, -1))
+        if self.bias is not None:
+            out.add_(self.bias.to(out.dtype))
+        return out.view(*src.shape[:-1], self.out_features)

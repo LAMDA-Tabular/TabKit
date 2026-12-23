@@ -8,6 +8,7 @@ from tempfile import NamedTemporaryFile
 from typing import ClassVar
 
 from .compilation import CompileConfig
+from .preprocessing.context import MEMBER_SAMPLING
 from .processing_config import (
     PostprocessingConfig,
     PreprocessingConfig,
@@ -61,8 +62,9 @@ class TabConfig:
 
     @classmethod
     def members_with_preprocessing(cls):
-        """Permutations run after numerical transforms, independent of the input view."""
-        return tuple(k for k in cls.member_fields if k in ("feature_shuffle", "class_shuffle"))
+        """Member choices that remain meaningful with explicit numerical views."""
+        shared = ("feature_shuffle", "class_shuffle", "context_sampling")
+        return tuple(k for k in cls.member_fields if k in shared)
 
     def _member_defaults(self, key):
         return getattr(self, key)
@@ -310,6 +312,19 @@ class ShiftedMemberConfig(TabProcessingConfig):
                 else "standard"
             ),
         }
+
+
+@dataclass(frozen=True, kw_only=True)
+class MemberSamplingMixin:
+    """Choose support rows independently of the feature and output recipes."""
+
+    sampling_strategies: ClassVar[tuple[str, ...]] = MEMBER_SAMPLING
+    context_sampling: str = "independent"
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.context_sampling not in self.sampling_strategies:
+            raise ValueError(f"Expected context_sampling from {self.sampling_strategies}")
 
 
 @dataclass(frozen=True, kw_only=True)

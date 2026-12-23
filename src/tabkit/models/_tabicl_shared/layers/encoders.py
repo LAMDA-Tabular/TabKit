@@ -106,12 +106,14 @@ class Encoder(nn.Module):
                         q=out, k=support, v=support, rope=self.rope, cached_kv=scale
                     )
                 else:
-                    support = out[..., :train_size, :]
                     scale = KVCacheEntry()
-                    out = block(
-                        q=out, train_size=train_size, rope=self.rope, cached_kv=scale
+                    out, support = block(
+                        q=out, train_size=train_size, rope=self.rope, cached_kv=scale,
+                        need_projection_input=True,
                     )
-                    icl_cache.store(layer_idx, support, scale.query_scale)
+                    icl_cache.store(
+                        layer_idx, support, scale.query_scale, normalized=block.norm_first,
+                    )
                 continue
             if use_cache:
                 # When using cache, src is already test-only data; no train_size needed

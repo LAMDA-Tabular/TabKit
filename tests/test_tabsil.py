@@ -97,6 +97,32 @@ def test_table_roundtrip(task, limit, tmp_path):
             np.testing.assert_allclose(weights.sum(1), 1, atol=1e-6)
 
 
+@pytest.mark.parametrize("task", ["classification", "regression"])
+def test_shared_context_matches_fitting_one_subset(task, tmp_path):
+    write_checkpoint(tmp_path)
+    x, y, q = data(task)
+    # The sampler must run before fitting category vocabularies and target transforms.
+    if task == "classification":
+        y = np.repeat([0, 1, 2], [112, 15, 1])
+    rng = np.random.default_rng(9)
+    if task == "classification":
+        keep = np.concatenate([
+            rng.choice(np.flatnonzero(y == cls), size, replace=False)
+            for cls, size in enumerate([64, 8, 1])
+        ])
+    else:
+        keep = rng.choice(len(y), 73, replace=False)
+    keep.sort()
+    options = dict(task=task, device="cpu", weights_dir=tmp_path, n_estimators=4, seed=9)
+    trial = tk.AutoModel.from_name(
+        MODEL, max_context=73, member_options={"context_sampling": "shared"}, **options
+    ).fit(x, y)
+    np.testing.assert_array_equal(trial.context_indices_, keep)
+    expected = tk.AutoModel.from_name(MODEL, **options).fit(x.iloc[keep], y[keep])
+    method = "predict_proba" if task == "classification" else "predict"
+    np.testing.assert_allclose(getattr(trial, method)(q), getattr(expected, method)(q), atol=1e-6)
+
+
 def test_tensor_checkpoint_and_overrides(tmp_path):
     write_checkpoint(tmp_path)
     factory = tk.AutoModelForTabClassification

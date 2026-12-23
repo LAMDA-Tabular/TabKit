@@ -9,6 +9,7 @@ from operator import index
 import numpy as np
 
 DEFAULT_MEMBER_ROWS = 200_000
+MEMBER_SAMPLING = ("independent", "balanced_permutation")
 
 
 def validate_context_limit(limit: int | None) -> int | None:
@@ -27,14 +28,17 @@ def member_context_indices(
     max_context: int | None = DEFAULT_MEMBER_ROWS,
     seed: int | None = 0,
     labels: np.ndarray | None = None,
+    strategy: str = "independent",
 ) -> tuple[np.ndarray, ...] | None:
-    """Sample without replacement within each member, preserving support order.
+    """Return one support index array per member, or None below the row limit.
 
-    Pass integer class codes for classification. Each sample keeps at least one
-    row of each class. Draws depend only on the seed and member index, never on
-    group sizes, query rows or the total number of members. Return None when
-    all members can share the original training table.
+    Independent draws retain input order and have no repeats within a member.
+    Balanced permutations spread visits evenly across members, in draw order.
+    A member crossing a permutation boundary can see the same row twice.
+    Supplying integer labels repairs missing classes in either strategy.
     """
+    if strategy not in MEMBER_SAMPLING:
+        raise ValueError(f"Expected a sampling strategy from {MEMBER_SAMPLING}")
     if isinstance(n_rows, bool) or not isinstance(n_rows, Integral) or n_rows < 1:
         raise ValueError("n_rows must be a positive integer")
     if isinstance(num_members, bool) or not isinstance(num_members, Integral) or num_members < 1:
@@ -52,27 +56,56 @@ def member_context_indices(
         if limit < len(classes):
             raise ValueError("max_context must be at least the number of observed classes.")
 
+    # Draw for the whole ensemble before splitting it into execution groups.
+    balanced = strategy == "balanced_permutation"
+    if balanced:
+        draws = _balanced_permutation(n_rows, num_members, limit, seed)
+        if labels is None:
+            return tuple(draws)
+
     entropy = None if seed is None else abs(index(seed))
-    return tuple(
-        _sample(n_rows, limit, labels, classes, np.random.default_rng(child))
-        for child in np.random.SeedSequence(entropy).spawn(num_members)
-    )
+    members = []
+    for i, child in enumerate(np.random.SeedSequence(entropy).spawn(num_members)):
+        rng = np.random.default_rng(child)
+        if balanced:
+            rows = draws[i]
+        else:
+            rows = rng.choice(n_rows, size=limit, replace=False).astype(np.intp, copy=False)
+        if labels is not None:
+            _cover_classes(rows, labels, classes, rng)
+        if not balanced:
+            rows.sort()
+        members.append(rows)
+    return tuple(members)
 
 
-def _sample(n_rows, limit, labels, classes, rng):
-    rows = rng.choice(n_rows, size=limit, replace=False).astype(np.intp, copy=False)
-    if labels is not None:
-        present, keep = np.unique(labels[rows], return_index=True)
-        missing = np.setdiff1d(classes, present, assume_unique=True)
-        if missing.size:
-            # Keep one randomly ordered sample per present class and replace only
-            # duplicate-class slots. A shuffled first match samples each missing class uniformly.
-            replaceable = np.ones(limit, dtype=bool)
-            replaceable[keep] = False
-            slots = rng.choice(np.flatnonzero(replaceable), size=len(missing), replace=False)
-            candidates = np.flatnonzero(np.isin(labels, missing))
-            rng.shuffle(candidates)
-            _, picks = np.unique(labels[candidates], return_index=True)
-            rows[slots] = candidates[picks]
-    rows.sort()
-    return rows
+def _balanced_permutation(n_rows, num_members, limit, seed):
+    """Match Kumo's CPU draw order without retaining all full permutations."""
+    import torch
+
+    generator = torch.Generator(device="cpu")
+    if seed is None:
+        generator.seed()
+    else:
+        generator.manual_seed(index(seed))
+    flat = np.empty(num_members * limit, dtype=np.intp)
+    for start in range(0, len(flat), n_rows):
+        block = flat[start:start + n_rows]
+        block[:] = torch.randperm(n_rows, generator=generator, device="cpu").numpy()[:len(block)]
+    return flat.reshape(num_members, limit)
+
+
+def _cover_classes(rows, labels, classes, rng):
+    present, keep = np.unique(labels[rows], return_index=True)
+    missing = np.setdiff1d(classes, present, assume_unique=True)
+    if not missing.size:
+        return
+    # Keep one row per present class. A shuffled first match samples each
+    # missing class uniformly, replacing just one redundant slot per class.
+    replaceable = np.ones(len(rows), dtype=bool)
+    replaceable[keep] = False
+    slots = rng.choice(np.flatnonzero(replaceable), size=len(missing), replace=False)
+    candidates = np.flatnonzero(np.isin(labels, missing))
+    rng.shuffle(candidates)
+    _, picks = np.unique(labels[candidates], return_index=True)
+    rows[slots] = candidates[picks]

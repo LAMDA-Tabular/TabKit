@@ -73,6 +73,7 @@ def test_talent_binary_threshold_and_regression_scale(tmp_path, tiny_weights):
         assert model.inference_info()["input_rows"] == 24
         assert model.backend_.recipe["rmsnorm_backend"] == "auto"
         assert model.backend_.recipe["cache_device"] == "cpu_members"
+        assert model.backend_.recipe["member_config"]["context_sampling"] == "balanced_permutation"
         y = np.load(tmp_path / task / "y_test.npy")
         scores = dict(zip(result.metric_names, result.metrics, strict=True))
         if task == "binclass":

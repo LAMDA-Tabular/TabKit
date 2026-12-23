@@ -141,8 +141,11 @@ def test_registered_recipe_capabilities(name):
     automatic = dict.fromkeys(operators, "auto")
     benchmark = tk.resolve_inference_profile(name, benchmark=True)
     assert benchmark["cache_device"] == profile["benchmark_cache_device"] == "cpu_members"
-    assert benchmark == tk.resolve_inference_profile(name, cache_device="cpu_members") | automatic
-    assert tk.resolve_inference_profile(name, benchmark=True, cache_device="device") == daily | automatic
+    members = profile.get("benchmark_member_options", {})
+    expected = tk.resolve_inference_profile(name, cache_device="cpu_members", member_options=members)
+    assert benchmark == expected | automatic
+    on_device = tk.resolve_inference_profile(name, member_options=members)
+    assert tk.resolve_inference_profile(name, benchmark=True, cache_device="device") == on_device | automatic
     if operators:
         assert native["inference_profile"]["benchmark_operators"] == automatic
         assert tk.resolve_inference_profile(name, **automatic) == daily | automatic
@@ -177,6 +180,11 @@ def test_registered_recipe_capabilities(name):
 
         allowed = set(native["members_with_preprocessing"]) & set(native["member_options_by_task"][task])
         flags = dict.fromkeys(allowed & {"feature_shuffle", "class_shuffle"}, "none")
+        if "context_sampling" in allowed:
+            default = "native" if name == "EXAONE-Tabular-1.5" else "independent"
+            assert base.processing["context_sampling"] == default
+            assert "balanced_permutation" in native["context_sampling_strategies"]
+            flags["context_sampling"] = "balanced_permutation"
         if flags:
             assert shared.with_members(**flags).processing["members"] == flags
         if "sdpa" in native["attention_backends"]:

@@ -44,6 +44,7 @@ _PROFILE_OPTIONS = {
 }
 _RECIPE_FIELDS = _PROFILE_OPTIONS | {
     "custom_processing",
+    "member_options",
     "alternate_forward",
     "family_context_sampling",
     "warmup_hyperparameters",
@@ -163,6 +164,8 @@ def _profile_fields(family, *, benchmark):
     defaults["cache_device"] = (
         preset.benchmark_cache_device if benchmark else preset.default_cache_device
     )
+    if benchmark and preset.benchmark_context_sampling:
+        defaults["member_options"] = {"context_sampling": preset.benchmark_context_sampling}
     return defaults | _RECIPES[family.catalog_name]
 
 
@@ -197,6 +200,8 @@ def profile_info(family):
     info = {key: deepcopy(recipe[key]) for key in keys if key in recipe}
     benchmark = _profile_fields(family, benchmark=True)
     info["benchmark_cache_device"] = benchmark["cache_device"]
+    if "member_options" in benchmark:
+        info["benchmark_member_options"] = deepcopy(benchmark["member_options"])
     if FUSION_OPTIONS.keys() & recipe.keys():
         info["benchmark_operators"] = {k: benchmark[k] for k in FUSION_OPTIONS if k in benchmark}
     info["custom_preprocessing"] = deepcopy(recipe.get("custom_processing", {}))
@@ -270,6 +275,8 @@ def _route_members(family, overrides):
         path = family.config.member_fields.get(key)
         if not path:
             raise ValueError(f"{family.config.model_type} has no editable {key}")
+        if key == "context_sampling" and value not in family.config.sampling_strategies:
+            raise ValueError(f"Expected context_sampling from {family.config.sampling_strategies}")
         if choices := family.config.member_choices.get(key):
             if value not in choices:
                 raise ValueError(f"Expected {key} from {tuple(choices)}")
@@ -292,6 +299,8 @@ def _resolve(name, family, recipe, overrides):
     overrides = expand_processing(overrides)
     if overrides.get("context_selector") is not None:
         overrides["context_selector"] = selector_config(overrides["context_selector"])
+    if defaults := recipe.pop("member_options", None):
+        overrides["member_options"] = defaults | (overrides.get("member_options") or {})
     member_config = _route_members(family, overrides)
     if member_config:
         recipe["member_config"] = member_config

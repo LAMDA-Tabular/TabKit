@@ -2,11 +2,14 @@
 
 from dataclasses import dataclass
 
-from ...configuration import MemberwiseConfig, NativeViewConfig
+from ...configuration import MemberSamplingMixin, MemberwiseConfig, NativeViewConfig
 
 
 @dataclass(frozen=True, kw_only=True)
-class EXAONETabular15Config(MemberwiseConfig, NativeViewConfig):
+class EXAONETabular15Config(MemberSamplingMixin, MemberwiseConfig, NativeViewConfig):
+    member_fields = {**NativeViewConfig.member_fields, "context_sampling": "config.context_sampling"}
+    sampling_strategies = ("native", *MemberSamplingMixin.sampling_strategies)
+    context_sampling: str = "native"
     transform_names = ("identity", "power", "robust")
     model_type = "exaone_tabular_1_5"
     architecture_fields = (

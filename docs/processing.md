@@ -144,14 +144,23 @@ trial = base.with_processing(processing)
 print(trial.recipe.processing)
 ```
 
-Check `tk.model_info(name)["native"]["member_options_by_task"][task]`. With shared `features`, also check `members_with_preprocessing`.
+Check `tk.model_info(name)["native"]["member_options_by_task"][task]`. With shared `features`, also check `members_with_preprocessing`. Inspect `tk.resolve_inference_profile(name, benchmark=True).get("member_config", {})` for benchmark overrides.
 
 | Option | Effect |
 |---|---|
+| `context_sampling` | Choose [how members sample large training tables](runtime.md#large-training-tables). Read the options from `tk.model_info(name)["native"]["context_sampling_strategies"]`. |
 | `feature_shuffle` | Permute features. Disabling permutations may reduce the number of distinct members. |
 | `class_shuffle` | Permute classification labels. TabSwift and OrionMSP support `shift` and `none`. TabPFN also supports `random`. |
 | `outlier_threshold` | Set a finite positive clipping threshold without changing transform order. |
 | `target_transforms` | Give Inpriora or TabPFN regression members separate transforms, such as `("none", "safepower")`. |
+
+Change only the row selection policy, keeping the family's feature and output settings.
+
+```python
+base = tk.AutoModel.from_name("Kumo-Small", task="classification")
+trial = base.recipe.with_members(context_sampling="balanced_permutation").build()
+print(trial.recipe.processing["context_sampling"])
+```
 
 ## Regression targets
 

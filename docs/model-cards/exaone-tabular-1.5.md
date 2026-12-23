@@ -32,7 +32,8 @@ print(model.predict_proba(X_test.head()).shape)  # (5, 3)
 ## Inference and limitations
 
 - The default ensemble uses two groups of 16 members with power, identity and robust transformations. It combines classification logits within each group and averages the two probability distributions.
-- The recipe accepts numeric and categorical features with missing values. It fits transforms on support rows and limits each member to 100,000 labeled rows and 500 transformed features. Larger tables use row sampling and column selection.
+- The recipe accepts numeric and categorical features with missing values. It fits transforms on support rows and limits each member to 100,000 labeled rows and 500 transformed features. Larger tables use [member sampling](../runtime.md#large-training-tables) and column selection. The default `native` sampler keeps a separate pool per statistical group. The optional shared samplers plan row indices across both groups.
+- With at least 151 support rows, automatic type inference treats numeric columns with two or three distinct values as categorical. Missing values count as one distinct value.
 - Refit stores column summaries and normalized layer inputs. If the full cache exceeds the memory budget, refit stores the input to the context transformer. Prediction then reconstructs the support one layer at a time.
 - With `cpu_members` and [member-first execution](../runtime.md#reusing-a-member-group), TabKit stages large stacks of support representations one layer ahead. The threshold is an estimated 64 MiB per group. Each layer shares its K/V across the query batches in one window. Small stacks travel with the group.
 - Inference reuses two workspaces for the column and row encoders. Differentiable forwards keep separate activations for backward.

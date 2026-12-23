@@ -42,6 +42,7 @@ def preset():
         num_estimators=8,
         reuse_validation_network=True,
         member_context_option="max_context",
+        benchmark_context_sampling="shared",
         independent_queries=True,
         serving_batch_sizing=serving_batch_sizing,
         member_batch_size="auto",

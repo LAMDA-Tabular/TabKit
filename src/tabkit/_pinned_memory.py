@@ -44,18 +44,29 @@ def _configure_pinned_allocator():
 
 def pinning_fits(payload_bytes):
     """Estimate admission for a group. Only a reservation authorizes allocation."""
-    stats = getattr(torch.cuda.memory, "host_memory_stats", None)
-    pool = stats().get("allocated_bytes.current") if stats is not None else None
+    pool = _host_pool_bytes()
     # Include idle pool blocks. New blocks may round up to the next power of two.
     return pool is not None and pool + 2 * (_pending_payload + payload_bytes) <= _pin_budget()
 
 
+def _host_pool_bytes():
+    stats = getattr(torch.cuda.memory, "host_memory_stats", None)
+    return stats().get("allocated_bytes.current") if stats is not None else None
+
+
 @contextmanager
-def reserve_pinned_memory(payload_bytes):
+def reserve_pinned_memory(payload_bytes, *, reclaim_on_pressure=False):
     """Reserve headroom until the allocator accounts for the new host tensors."""
     global _pending_payload
     with _lock:
         allowed = pinning_fits(payload_bytes)
+        if reclaim_on_pressure and not allowed and _host_pool_bytes():
+            # After refit, completed copies can still count as active until the
+            # host allocator polls their events. Recheck once before reloading.
+            release = getattr(torch.accelerator.memory, "empty_host_cache", None)
+            if release is not None:
+                release()
+                allowed = pinning_fits(payload_bytes)
         if allowed:
             _configure_pinned_allocator()
             _pending_payload += payload_bytes

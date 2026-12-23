@@ -1,6 +1,6 @@
 from dataclasses import asdict, dataclass
 
-from ...configuration import MemberwiseConfig
+from ...configuration import MemberSamplingMixin, MemberwiseConfig
 from ...nn.attention import ROW_ICL_ATTENTION_GROUPS, FP8ICLConfigMixin
 from ...preprocessing.context import DEFAULT_MEMBER_ROWS, validate_context_limit
 from ...processing_config import PreprocessingConfig
@@ -29,12 +29,13 @@ _PRESETS = {
 
 
 @dataclass(frozen=True, kw_only=True)
-class KumoConfig(FP8ICLConfigMixin, MemberwiseConfig):
+class KumoConfig(FP8ICLConfigMixin, MemberSamplingMixin, MemberwiseConfig):
     architecture_fields = (
         "size", "readout", "cell_channels", "icl_channels", "num_embedding_layers",
         "num_icl_layers", "num_icl_heads", "num_readout_tokens",
     )
     member_fields = {
+        "context_sampling": "config.context_sampling",
         "outlier_threshold": "preprocessing.outlier_threshold",
         "transforms": "preprocessing.transforms",
         "feature_shuffle": "config.feature_shuffle",

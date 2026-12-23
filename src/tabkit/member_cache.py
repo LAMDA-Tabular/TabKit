@@ -484,18 +484,52 @@ class MemberBatchCache:
         yield from _prefetched(self.batches, compute, pending, count_group=True)
 
 
-def stage_layers(layers, device):
-    """Read ordered support tensors once, on the same stream as member prefetch.
+def _stage_one_layer(layer, device):
+    """Copy only the active layer on the compute stream under a tight budget."""
+    totals = _transfers.get()
 
-    Consume each tensor on the current stream before advancing. Device-resident
-    layers and CPU inference need no transfers.
+    def move(tensor):
+        result = tensor.to(device, non_blocking=device.type == "cuda")
+        if totals is not None and tensor.is_cpu and result.is_cuda:
+            totals.nbytes += tensor.nbytes
+        return result
+
+    return tree_map_only(torch.Tensor, move, layer)
+
+
+def stage_layers(layers, device, *, prefetch=True):
+    """Stream ordered tensors or layer pytrees without counting extra member groups.
+
+    Consume each layer on the current stream before advancing. Prefetch uses
+    the member copy stream and two slots. Bounded replay needs only one layer.
     """
     device = torch.device(device)
-    if device.type != "cuda" or not layers or not layers[0].is_cpu:
+    if not layers:
+        return
+    if not prefetch:
+        for layer in layers:
+            yield _stage_one_layer(layer, device)
+        return
+    first = layers[0]
+    if not isinstance(first, torch.Tensor):
+        first = next(t for t in tree_flatten(first)[0] if isinstance(t, torch.Tensor))
+    if device.type != "cuda" or not first.is_cpu:
         yield from layers
         return
     batches = [_PackedBatch.from_host_view(layer) for layer in layers]
-    yield from _prefetched(batches, torch.cuda.current_stream(device), None, count_group=False)
+    staged = _prefetched(batches, torch.cuda.current_stream(device), None, count_group=False)
+    # Both slots are primed before the first yield. Only this startup can
+    # fall back without replaying a layer already consumed by the model.
+    try:
+        current = next(staged)
+    except torch.cuda.OutOfMemoryError:
+        current = None
+    if current is None:
+        yield from stage_layers(layers, device, prefetch=False)
+        return
+    yield current
+    del current
+    yield from staged
 
 
 def _prefetched(batches, compute, pending, *, count_group):

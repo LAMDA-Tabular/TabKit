@@ -79,9 +79,9 @@ class TabSilTable(MemberBatchContext):
         )
         features, targets = [], []
         self.transforms = []
-        samples = member_context_indices(
+        samples = None if cfg.context_sampling == "shared" else member_context_indices(
             len(values), len(self.members), max_context=cfg.max_context, seed=cfg.seed,
-            labels=y if self.classes is not None else None,
+            labels=y if self.classes is not None else None, strategy=cfg.context_sampling,
         )
         for i, (member, cols) in enumerate(zip(self.members, self.columns, strict=True)):
             rows = slice(None) if samples is None else samples[i]

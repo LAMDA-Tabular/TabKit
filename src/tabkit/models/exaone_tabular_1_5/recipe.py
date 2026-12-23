@@ -5,15 +5,10 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from ...preprocessing.columns import InputColumns, categorical_columns as infer_categorical_columns
+from ...preprocessing.columns import InputColumns
 from ...selection import _take_rows, stratified_indices
 from . import transforms
 from .codes import draw_table
-
-
-def categorical_columns(frame):
-    """Infer categorical columns including low-cardinality numbers on larger tables."""
-    return infer_categorical_columns(frame, dropna=True)
 
 
 def _selection(labels, classification, limit, members, seed):
@@ -95,11 +90,13 @@ def _draw_signs(members, width, generator, dtype):
 class Ensemble:
     """A statistical group shares a pool and averages logits before softmax."""
 
-    def __init__(self, frame, schema, labels, classes, config, views, seed, device):
+    def __init__(self, frame, schema, labels, classes, config, views, seed, device, positions=None):
         count = len(views)
-        pool, self.positions = _selection(labels, classes, config.max_context, count, seed)
-        if not isinstance(pool, slice):
-            frame, labels = _take_rows(frame, pool, family=True), labels[pool]
+        if config.context_sampling == "native":
+            pool, positions = _selection(labels, classes, config.max_context, count, seed)
+            if not isinstance(pool, slice):
+                frame, labels = _take_rows(frame, pool, family=True), labels[pool]
+        self.positions = positions
         self.transform = FeatureMap(frame, schema)
         self.support = self.transform.apply(frame, device, fit=True).cpu()
         generator = torch.Generator(device=device).manual_seed(seed)

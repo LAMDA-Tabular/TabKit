@@ -9,8 +9,10 @@ from ..._projection import projection_enabled
 from ...batching import QueryWindow, query_window_size, request_batch_rows, workspace_budget
 from ...context import CacheBlock, MemberBatchContext, PreparedContext
 from ...postprocessing import classification_probabilities, mean_members
+from ...preprocessing.columns import categorical_columns
+from ...preprocessing.context import member_context_indices
 from ...task import ClassificationPrediction, TabSchema, context_labels, regression_targets
-from .recipe import Ensemble, categorical_columns
+from .recipe import Ensemble
 
 
 class EXAONE15Context(MemberBatchContext):
@@ -26,12 +28,21 @@ class EXAONE15Context(MemberBatchContext):
         self.rows = min(len(frame), config.max_context)
         self.ensembles = []
         self.groups = []
+        # Sampling spans both statistical groups. Group seeds still determine
+        # the release feature views, class shifts and target signs.
+        samples = None
+        if config.context_sampling != "native":
+            samples = member_context_indices(
+                len(frame), config.num_estimators, max_context=config.max_context, seed=config.seed,
+                labels=labels if self.count else None, strategy=config.context_sampling,
+            )
         size = config.ensemble_group_size
         self.max_query_group_size = min(config.estimator_batch_size, size)
         for index, offset in enumerate(range(0, config.num_estimators, size)):
             ensemble = Ensemble(
                 frame, schema, labels, self.count, config, config.group_views(offset),
                 (config.seed + index) % (1 << 63), device,
+                positions=None if samples is None else samples[offset:offset + size],
             )
             self.ensembles.append(ensemble)
             units = [(i, word) for i, member in enumerate(ensemble.members)

@@ -2,8 +2,8 @@
 
 from ...batching import ServingBatchSizing
 from ...inference import InferencePreset
+from ...preprocessing.columns import categorical_columns
 from ...weights import release_file
-from .recipe import categorical_columns
 
 REPO = "LG-AI-Research/EXAONE-Tabular"
 REVISION = "cc9242c2aaec27ebe0aea5cf6016260bd4e976a3"

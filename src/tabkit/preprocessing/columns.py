@@ -105,7 +105,7 @@ def encoded_feature_matrix(frame, categorical, encode_column, *, order="C"):
 
 
 def categorical_columns(frame, *, include_constant=False, dropna=False):
-    """Infer discrete columns, optionally including constant numeric support columns."""
+    """Count missing values as one distinct value unless the recipe excludes them."""
     lower = 0 if include_constant else 1
     if isinstance(frame, TabTensor):
         # Sorted NaNs share the final bin. Some recipes exclude that bin.

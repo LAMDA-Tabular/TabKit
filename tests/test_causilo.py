@@ -35,6 +35,48 @@ def test_packed_key_normalization_keeps_values_and_replay_layout():
     assert trace.operator_backends["packed_k_norm"] == {"triton"}
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("representation", [True, False])
+def test_ordered_layer_replay_shares_slots_and_counts_bytes(monkeypatch, representation):
+    from tabkit.member_cache import record_member_transfers
+    from tabkit.models._causilo.cache import KVPair, LayerInput
+    from tabkit.models.causilo_1_5.execution.chunks import CacheRunner
+    from tabkit.models.causilo_1_5.execution.memory import Stage, Workload
+    from tabkit.models.causilo_1_5.nn.cache import BlockCache
+
+    monkeypatch.setattr("tabkit.models.causilo_1_5.execution.transfers._MIN_LAYER_BYTES", 1)
+    rows = torch.zeros(1, 3, 16, device="cuda")
+    workload = Workload(Stage.PREDICTION, 3, 16, 7)
+    cache = BlockCache()
+    for i in reversed(range(5)):
+        state = torch.full((1, 7, 16), float(i), pin_memory=True)
+        scale = torch.full((1, 1, 1, 1), float(i + 1), pin_memory=True)
+        key = state.unsqueeze(1)
+        cache.layers[i] = LayerInput(state, scale) if representation else KVPair(key, -key, scale)
+
+    def consume(query, layers):
+        slots = set()
+        outputs = []
+        for layer in layers:
+            assert all(t.is_cuda for t in layer.tensors)
+            slots.add(layer.tensors[0].data_ptr())
+            outputs.append(torch.stack([t.mean() for t in layer.tensors]))
+        assert len(slots) == 2
+        return torch.stack(outputs)
+
+    with record_member_transfers() as transfers:
+        result = CacheRunner(rows.device).query(consume, rows, cache, workload, stream_layers=True)
+    assert transfers.groups == 0
+    assert transfers.nbytes == sum(layer.nbytes for layer in cache.layers.values())
+    with record_member_transfers() as bounded:
+        expected = torch.stack([
+            torch.stack([t.mean() for t in layer.tensors])
+            for layer in cache.staged(rows.device, prefetch=False)
+        ])
+    assert bounded == transfers
+    torch.testing.assert_close(result, expected)
+
+
 def test_recompute_retries_only_the_failed_tile(monkeypatch):
     from tabkit.models.causilo_1_5.execution.recompute import RecomputeRunner
 

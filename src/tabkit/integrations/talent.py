@@ -7,6 +7,7 @@ from TALENT.model.methods.foundation_base import SklearnFoundationMethod
 from tabkit.auto import AutoModel
 from tabkit.inference.profiles import profile_defaults
 from tabkit.nn._backends import FUSION_OPTIONS
+from tabkit.processing_config import expand_processing
 
 
 class TabKitMethod(SklearnFoundationMethod):
@@ -20,6 +21,9 @@ class TabKitMethod(SklearnFoundationMethod):
         defaults = profile_defaults(name, benchmark=True)
         options = {key: defaults[key] for key in FUSION_OPTIONS if key in defaults}
         options.update(self.args.config.get("model", {}))
+        if "member_options" in defaults:
+            options = expand_processing(options)
+            options["member_options"] = defaults["member_options"] | (options.get("member_options") or {})
         if options.get("cache_context", True) and "stream_from_cpu" not in options:
             options.setdefault("cache_device", defaults["cache_device"])
         if "n_estimators" in general:

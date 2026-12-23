@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from ...configuration import MemberwiseConfig
+from ...configuration import MemberSamplingMixin, MemberwiseConfig
 from ...nn.attention import FP8ICLConfigMixin
 from ...preprocessing.context import DEFAULT_MEMBER_ROWS, validate_context_limit
 
@@ -89,8 +89,12 @@ class NetworkConfig:
 
 
 @dataclass(frozen=True, kw_only=True)
-class TabSil15Config(FP8ICLConfigMixin, MemberwiseConfig):
-    member_fields = {"transforms": "config.member_kinds"}
+class TabSil15Config(FP8ICLConfigMixin, MemberSamplingMixin, MemberwiseConfig):
+    sampling_strategies = (*MemberSamplingMixin.sampling_strategies, "shared")
+    member_fields = {
+        "context_sampling": "config.context_sampling",
+        "transforms": "config.member_kinds",
+    }
     model_type = "tabsil_1_5"
     member_kinds: tuple[str, ...] = DEFAULT_MEMBER_KINDS
     postprocessing_defaults = {"average_logits": False, "temperature": 1.0}

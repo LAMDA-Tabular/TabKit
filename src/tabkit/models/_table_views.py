@@ -13,16 +13,19 @@ from ..callbacks import inner_member, observe_members, observing_members
 from ..context import CacheBlock, ManagedCache, PreparedContext
 from ..modeling_outputs import fitted_tensor_output
 from ..postprocessing import classification_probabilities, mean_array_members, mean_members
-from ..preprocessing import OrdinalFrameEncoder
+from ..preprocessing import OrdinalFrameEncoder, member_context_indices
 from ..preprocessing.columns import query_frame
 from ..preprocessing.transforms import fit_member_views, fit_numerical
 from ..processing_config import PreprocessingConfig
+from ..selection import _take_rows, select_shared_context
 from ..tab_tensor import TabTensor
 from ..task import (
     ClassificationPrediction,
     RegressionPrediction,
     TabSchema,
+    context_labels,
     predict_point,
+    regression_targets,
 )
 
 
@@ -55,6 +58,22 @@ class TabViewEnsemble(ManagedCache):
             share_custom=True,
         )
         transformed = {k: self._frame(frame, values, view) for k, view in self.views.items()}
+        # Each view below runs as a single-member head. Plan a balanced draw
+        # here so that the permutation continues across views.
+        samples = None
+        limit = options.get("max_context", getattr(config, "max_context", None))
+        strategy = getattr(config, "context_sampling", None)
+        if strategy == "balanced_permutation" and limit and len(frame) > limit:
+            labels = None
+            if config.task == "classification":
+                y = context_labels(y, len(frame))
+                labels = np.unique(y, return_inverse=True)[1]
+            else:
+                y = regression_targets(y, len(frame))
+            samples = member_context_indices(
+                len(frame), config.num_estimators, max_context=limit, seed=config.seed,
+                labels=labels, strategy=strategy,
+            )
         kinds = set()
         for index, view_id in enumerate(view_ids):
             # Every estimator gets its own settings. The frozen network is shared.
@@ -66,10 +85,15 @@ class TabViewEnsemble(ManagedCache):
                 preprocessing=None,
                 postprocessing=None,
             )
+            inputs = transformed[view_id]
+            target = y
+            if samples is not None:
+                inputs = _take_rows(inputs, samples[index], family=True)
+                target = y[samples[index]]
             fitted = prepare(
                 member,
-                self._member_input(transformed[view_id]),
-                y,
+                self._member_input(inputs),
+                target,
                 categorical_columns=categories,
                 **options,
             )
@@ -210,6 +234,16 @@ def with_table_views(prepare):
 
     @wraps(prepare)
     def wrapped(head, *args, **kwargs):
+        # Bare task heads bypass fit-time table selection. Select once before
+        # splitting the network into single-member heads with different seeds.
+        if getattr(head.config, "context_sampling", None) == "shared":
+            call = parameters.bind(head, *args, **kwargs)
+            x, y, _ = select_shared_context(
+                call.arguments[x_name], call.arguments[y_name],
+                size=head.config.max_context, task=head.config.task, seed=head.config.seed,
+            )
+            call.arguments[x_name], call.arguments[y_name] = x, y
+            args, kwargs = call.args[1:], call.kwargs
         # Wrapping a release in one estimator per view changes its feature
         # permutations and member groups. Output-only options must never do so.
         if head.config.preprocessing is None:

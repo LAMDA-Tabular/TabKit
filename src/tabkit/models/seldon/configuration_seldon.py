@@ -4,19 +4,20 @@ from dataclasses import dataclass, field
 from math import isfinite
 from typing import ClassVar
 
-from ...configuration import MemberwiseConfig
+from ...configuration import MemberSamplingMixin, MemberwiseConfig
 from ...nn.attention import FP8ICLConfigMixin
 from ...preprocessing.context import DEFAULT_MEMBER_ROWS
 from .inference import REVISIONS
 
 
 @dataclass(frozen=True, kw_only=True)
-class SeldonConfig(FP8ICLConfigMixin, MemberwiseConfig):
+class SeldonConfig(FP8ICLConfigMixin, MemberSamplingMixin, MemberwiseConfig):
     member_choices = {
         "class_shuffle": {"shift": True, "none": False},
         "feature_shuffle": {"latin": "latin", "random": "random", "none": None},
     }
     member_fields = {
+        "context_sampling": "config.context_sampling",
         "outlier_threshold": "config.recipe.clip_sigma",
         "transforms": "config.recipe.transforms",
         "feature_shuffle": "config.recipe.feature_shuffle",

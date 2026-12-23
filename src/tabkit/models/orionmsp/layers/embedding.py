@@ -6,7 +6,7 @@ from collections import OrderedDict
 import torch
 from torch import Tensor, nn
 
-from ....nn.embeddings import SkippableLinear
+from ....nn.embeddings import ColumnInputLinear, SkippableLinear
 from ....nn.set_transformer import SetTransformer
 from .layers import MultiheadAttentionBlock
 from ....stage_batching import StageOptions, StageRunner
@@ -38,7 +38,7 @@ class ColEmbedding(nn.Module):
         super().__init__()
         self.embed_dim = embed_dim
         self.reserve_cls_tokens = reserve_cls_tokens
-        self.in_linear = SkippableLinear(1, embed_dim)
+        self.in_linear = ColumnInputLinear(1, embed_dim)
 
         self.tf_col = SetTransformer(
             MultiheadAttentionBlock,

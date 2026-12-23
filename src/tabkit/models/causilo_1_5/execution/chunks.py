@@ -22,7 +22,7 @@ from .memory import (
     reserve_host_spill,
 )
 from .precision import run_inference
-from .transfers import device_cache_layers, streamable_layers
+from .transfers import streamable_layers
 
 _tiled_direct_outputs = ContextVar("tiled_direct_outputs", default=False)
 
@@ -194,9 +194,7 @@ class CacheRunner:
 
         def attend(part, section):
             if stream_layers and section is None and streamable_layers(cache, part, workload, self.device):
-                with device_cache_layers(cache, self.device) as layers:
-                    if layers is not None:
-                        return operation(part, layers)
+                return operation(part, cache.staged(self.device))
             selected = BlockCache({
                 index: pair.map(lambda t: batch_items(t, leading, section).to(self.device))
                 for index, pair in cache.layers.items()

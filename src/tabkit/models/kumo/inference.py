@@ -115,6 +115,7 @@ def preset(size):
         query_batch_size=512,
         independent_queries=True,
         member_context_option="max_context",
+        benchmark_context_sampling="balanced_permutation",
         cache_devices=("device", "cpu", "cpu_members"),
         estimate_memory=estimate_memory,
         serving_batch_sizing=KumoBatchSizing.for_head,

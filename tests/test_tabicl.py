@@ -9,6 +9,75 @@ from tiny_models import small_icl_architecture, task_factory
 import tabkit as tk
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@torch.inference_mode()
+def test_column_projection_rounds_before_bias_for_single_column_tail(device):
+    from tabkit.models._tabicl_shared.layers.embedding import ColEmbedding
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    dtype = torch.float16 if device == "cuda" else torch.bfloat16
+    layer = ColEmbedding.projection_cls(3, 8).to(device)
+    # (1 + 2^-7)^2 rounds to 1 + 2^-6 in either dtype. Fusing the bias
+    # into the product would leave 2^-14 instead of zero.
+    value = 1 + 2**-7
+    layer.weight.zero_()
+    layer.weight[:, 0] = value
+    layer.bias.fill_(-(1 + 2**-6))
+    columns = torch.full((2, 13, 5, 3), value, device=device).transpose(1, 2)
+    columns[:, 0] = layer.skip_value
+    with torch.autocast(device, dtype=dtype):
+        full = layer(columns)
+        split = torch.cat([layer(chunk) for chunk in columns.split(4, dim=1)], dim=1)
+    assert full.dtype == dtype
+    assert (full[:, 0] == layer.skip_value).all()
+    assert full[:, 1:].count_nonzero() == 0
+    torch.testing.assert_close(split, full, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@torch.inference_mode()
+def test_icl_repr_keeps_the_autocast_projection_input(device):
+    from torch.utils._pytree import tree_map_only
+
+    from tabkit._projection import projection_window
+    from tabkit.models._tabicl_shared.layers.encoders import Encoder
+    from tabkit.nn.kv_cache import KVCache, LayerInputCache
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA autocast required")
+    dtype = torch.float16 if device == "cuda" else torch.bfloat16
+    encoder = Encoder(2, 32, 4, 64, zero_init=False).to(device).eval()
+    encoder.blocks[0].norm1.bias.fill_(0.5)
+    rows = torch.randn(2, 19, 32, device=device) + 5
+    query = torch.randn(2, 5, 32, device=device)
+    inputs, kv = LayerInputCache(), KVCache()
+
+    def predict(cache):
+        return encoder.forward_with_cache(query, cache, use_cache=True, store_cache=False)
+
+    with torch.autocast(device, dtype):
+        for cache in (inputs, kv):
+            encoder.forward_with_cache(rows, cache, train_size=rows.size(1))
+        stored, _ = inputs.replay(0)
+        assert stored.nbytes == rows.nbytes // 2
+        torch.testing.assert_close(stored, encoder.blocks[0].norm1(rows).to(dtype), rtol=0, atol=0)
+        expected = predict(kv)
+        torch.testing.assert_close(predict(inputs), expected)
+        with projection_window():
+            torch.testing.assert_close(predict(inputs), expected)
+
+    # A full-precision replay should only have to widen the stored inputs.
+    widened = LayerInputCache(tree_map_only(torch.Tensor, torch.Tensor.float, inputs.kv))
+    torch.testing.assert_close(predict(inputs), predict(widened))
+    full = LayerInputCache()
+    encoder.forward_with_cache(rows, full, train_size=rows.size(1))
+    assert full.replay(0)[0].dtype == rows.dtype
+    expected = predict(full)
+    full.store(0, rows)  # Earlier snapshots kept the raw hidden state.
+    torch.testing.assert_close(predict(full), expected)
+
+
 def test_release_scaler_preserves_numpy_reductions():
     from tabkit.preprocessing.sklearn import CustomStandardScaler
 
