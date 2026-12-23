@@ -210,7 +210,7 @@ def try_joint_rows(model: "LightPFN", X, stats, n, y_slots, labels, cat_dev, cat
             xm = buf_2d[:, i:i1]
             nxm = nx_ref if nr == rows_ref else torch.empty((m, nr, E), device=X.device, dtype=dt_amp)
             model.refine.forward_mne(xm, None, nx_mne=nxm, has_nx=False)
-            _triton.add_rowvec_rmsnorm(xm, lbl1_flat[i:i1], None, do_rms=False, x_out=xm)
+            xm.add_(lbl1_flat[i:i1])
         del nx_ref, lbl1, lbl1_pad, lbl1_flat
         reuse_nx = (type(model.row.blocks[0].norm_kv) is FoldedRMSNorm
                     and model.row.blocks[0].norm_kv.eps == model.col_refine.cell_blocks[0].norm_q.eps)

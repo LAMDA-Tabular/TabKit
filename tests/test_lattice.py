@@ -57,6 +57,30 @@ def test_release_scheduler_respects_shared_member_limit(monkeypatch):
         assert group == 2
 
 
+@torch.inference_mode()
+def test_column_replay_preserves_padding_and_dense_inplace_outputs():
+    from tabkit.models.lattice.layers.blocks import InducedSelfAttentionBlock, MultiheadAttentionBlock
+    from tabkit.models.lattice.layers.kv_cache import KVCache
+
+    block = InducedSelfAttentionBlock(
+        MultiheadAttentionBlock, 16, 2, 32, num_inds=3, zero_init=False,
+    ).eval()
+    x = torch.randn(2, 3, 9, 16)
+    cache = KVCache()
+    block.forward_with_cache(x[:, :, :5], cache, 0, train_size=5)
+    query = x[:, :, 5:].clone()
+    expected = block.replay_cached(query, cache.kv[0])
+    padded = query.clone()
+    padded[0, 1].fill_(block.skip_value)
+    block.replay_cached(padded, cache.kv[0], out=padded)
+    assert (padded[0, 1] == block.skip_value).all()
+    torch.testing.assert_close(padded[1], expected[1])
+
+    block.unpadded_replay = True
+    block.replay_cached(query, cache.kv[0], out=query)
+    torch.testing.assert_close(query, expected)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA fastpath")
 @torch.no_grad()
 def test_uncached_fastpath_preserves_column_attention():
@@ -79,12 +103,12 @@ def test_uncached_fastpath_preserves_column_attention():
 
     if not fastpath.install(model, use_amp=True, allow_kv_cache=False):
         pytest.skip("Lattice kernel self-checks declined this device")
-    assert block.forward != original
+    assert block.forward != original and block.share_kv_projection
     with torch.autocast("cuda", dtype=torch.float16):
         torch.testing.assert_close(block(x, train_size=5), joint)
         torch.testing.assert_close(block(x), support)
     fastpath.uninstall(model)
-    assert block.forward == original
+    assert block.forward == original and not block.share_kv_projection
 
     # A fit on a small table uses FP32. Reinstall for cache replay without
     # enabling AMP-only shortcuts or applying RoPE twice.
@@ -92,12 +116,15 @@ def test_uncached_fastpath_preserves_column_attention():
     layer = row.row_blocks[0]
     tokens = torch.randn(1, 3, 7, model.embed_dim, device="cuda")
     expected = layer(tokens, rope=row.rope)
-    assert fastpath.install(model, use_amp=False, allow_kv_cache=True)
+    assert fastpath.install(model, use_amp=False, allow_kv_cache=True, unpadded_columns=True)
+    assert block.unpadded_replay == fastpath.HAS_FUSED_RMS_NORM
     with record_inference() as trace:
         actual = layer(tokens, rope=row._attention_rope)
     torch.testing.assert_close(actual, expected)
     assert actual.dtype == torch.float32 and block.forward == original
     assert trace.operator_backends["rotary_rmsnorm"] == {"triton"}
+    assert fastpath.install(model, use_amp=False, allow_kv_cache=True)
+    assert not block.unpadded_replay
     fastpath.uninstall(model)
     assert row._attention_rope is row.rope
 

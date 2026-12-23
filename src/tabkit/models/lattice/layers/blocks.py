@@ -347,8 +347,12 @@ class MultiheadAttentionBlock(nn.TransformerEncoderLayer):
 class InducedSelfAttentionBlock(CachedInducedSelfAttentionBlock):
     """The interleaved row stack can write cached attention into a reusable buffer."""
 
+    unpadded_replay = False
+
     def replay_cached(self, src: Tensor, entry: KVCacheEntry, out: Optional[Tensor] = None) -> Tensor:
         """Apply cached inducing attention and restore padding before reusing the buffer."""
+        if self.unpadded_replay:
+            return self.multihead_attn2(src, cached_kv=entry, out=out)
         # Compute the mask before writing the residual when src and out alias.
         skip_mask = (src == self.skip_value).all(dim=(-2, -1))
         result = self.multihead_attn2(src, cached_kv=entry, out=out)

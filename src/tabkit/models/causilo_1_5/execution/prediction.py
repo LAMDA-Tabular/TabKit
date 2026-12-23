@@ -7,10 +7,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ....batching import QueryWindow, query_window_size, request_batch_rows
-from ....callbacks import observing_members
 from ..data.dataset import join_context
-from .device_mean import trimmed_mean_reducer
-from .direct import EnsembleRunner, ReducedMean, concatenate_parts
+from .direct import concatenate_parts
 from .fit import ContextState, SampledFitState
 from .memory import is_allocation_error
 from .outputs import (
@@ -67,13 +65,6 @@ def predict_context(
     if limit is not None:
         batch_size = min(batch_size, limit)
     train = dataset.training_table() if caches is None else None
-    finish = None
-    if (
-        target_limits is not None and output_type == "mean" and isinstance(runner, EnsembleRunner)
-        and not observing_members() and (policy is None or policy.member_reducer is None)
-    ):
-        finish = trimmed_mean_reducer(runner, dataset, caches, alignment)
-    finish_options = {} if finish is None else {"finish": finish}
 
     class_orders = dataset.ensemble.class_permutations
     # Bounded replay can keep a member's context for the duration of this prediction.
@@ -90,14 +81,12 @@ def predict_context(
             )
         if caches is None:
             outputs = runner.predict_table(
-                dataset, inputs, output_type=model_output, levels=member_levels, **replay_options, **finish_options,
+                dataset, inputs, output_type=model_output, levels=member_levels, **replay_options,
             )
         else:
             outputs = runner.predict_cached(
-                dataset, inputs, caches, output_type=model_output, levels=member_levels, **finish_options,
+                dataset, inputs, caches, output_type=model_output, levels=member_levels,
             )
-        if isinstance(outputs, ReducedMean):
-            return outputs.values
         return combine_members(outputs)
 
     def combine_members(outputs):

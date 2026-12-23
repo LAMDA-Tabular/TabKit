@@ -9,6 +9,7 @@ from torch import nn
 
 from ....modeling_outputs import record_query_layer
 from ....nn.attention import SDPA_MAX_BATCH
+from ....nn.residual import add_folded_rms_norm_
 from ..._lightpfn_shared.layers import (
     FoldedRMSNorm,
     OrthogonalEmbedding,
@@ -461,8 +462,7 @@ class ICLStage(nn.Module):
                 and all(isinstance(b, (Block, HedgehogBlock)) for b in self.blocks))
 
     def _query_triton_chained(self, x, icl_kv):
-        """In-place chained Triton ICL query: eliminates per-block residual clones and fuses each block's
-        residual-add + next-block RMSNorm into one res_add_rmsnorm_f32_f16 kernel."""
+        """Reuse the FP32 residual and pass normalized inputs to the next ICL block."""
         dt = torch.get_autocast_dtype("cuda")
         blks = self.blocks
         nb = len(blks)
@@ -495,13 +495,13 @@ class ICLStage(nn.Module):
                     o4 = _layers.sdpa(q, k.repeat_interleave(r, dim=1), v.repeat_interleave(r, dim=1))
             Bo, H, Lo, Do = o4.shape
             delta1 = a.out(o4.transpose(1, 2).reshape(Bo, Lo, H * Do))
-            x, nx_ff = _triton.res_add_rmsnorm_f32_f16(x, delta1, blk.norm_ff.eps, do_norm=True)
-            delta2 = blk.mlp.fc2(_triton.gelu_inplace(blk.mlp.fc1(nx_ff)))
+            x, nx_ff = add_folded_rms_norm_(x, delta1, blk.norm_ff.eps, backend="auto")
+            delta2 = blk.mlp(nx_ff)
             nxt_ok = (bi + 1 < nb and type(blks[bi + 1]) is Block and blks[bi + 1]._can_triton_icl(x))
             if nxt_ok:
-                x, nx = _triton.res_add_rmsnorm_f32_f16(x, delta2, blks[bi + 1].norm_q.eps, do_norm=True)
+                x, nx = add_folded_rms_norm_(x, delta2, blks[bi + 1].norm_q.eps, backend="auto")
             else:
-                x = _triton.res_add_rmsnorm_f32_f16(x, delta2, None, do_norm=False)
+                x.add_(delta2)
                 nx = None
             record_query_layer(blk, x)
         return self.norm(x)
@@ -619,8 +619,7 @@ class ICLStage(nn.Module):
         return self.norm(x_ctx)[:, T:], self.norm(x_qry)
 
     def _context_query_triton_chained(self, x, L, ctx_valid=None, attn_mask=None, ctx_lens=None):
-        """Unified Triton-chained hybrid/dense context+query ICL pass: keeps [ctx, qry] in one contiguous
-        fp32 buffer across all blocks, halving norms/Q/out/MLP launches and chaining res_add_rmsnorm_f32_f16."""
+        """Advance support and query rows together in one contiguous residual buffer."""
         dt = torch.get_autocast_dtype("cuda")
         kv_h = self.kv_heads_test
         B, S_tot, E = x.shape
@@ -640,7 +639,7 @@ class ICLStage(nn.Module):
             kv = a.kv(nx[:, :L])
             if not kv.is_contiguous():
                 kv = kv.contiguous()
-            k, v = _triton.kv_split_2d(kv, a.n_heads, a.head_dim, k_col_off=0, v_col_off=E)
+            k, v = _layers.split_context_kv(kv, a.n_heads)
             q = blk._icl_q_proj(nx, nk)
             q_ctx = q[:, :, :L].contiguous()
             q_qry = q[:, :, L:].contiguous()
@@ -658,13 +657,13 @@ class ICLStage(nn.Module):
                                      vq.repeat_interleave(r, dim=1), attn_mask)
             o4 = torch.cat([o_ctx, o_qry], dim=2)
             delta1 = a.out(o4.transpose(1, 2).reshape(B, S_tot, E))
-            x, nx_ff = _triton.res_add_rmsnorm_f32_f16(x, delta1, blk.norm_ff.eps, do_norm=True)
-            delta2 = blk.mlp.fc2(_triton.gelu_inplace(blk.mlp.fc1(nx_ff)))
+            x, nx_ff = add_folded_rms_norm_(x, delta1, blk.norm_ff.eps, backend="auto")
+            delta2 = blk.mlp(nx_ff)
             nxt_ok = (bi + 1 < nb and type(blks[bi + 1]) is Block and blks[bi + 1]._can_triton_icl(x))
             if nxt_ok:
-                x, nx = _triton.res_add_rmsnorm_f32_f16(x, delta2, blks[bi + 1].norm_q.eps, do_norm=True)
+                x, nx = add_folded_rms_norm_(x, delta2, blks[bi + 1].norm_q.eps, backend="auto")
             else:
-                x = _triton.res_add_rmsnorm_f32_f16(x, delta2, None, do_norm=False)
+                x.add_(delta2)
                 nx = None
         return self.norm(x)
 

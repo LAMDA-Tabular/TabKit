@@ -9,6 +9,25 @@ import pytest
 from tiny_models import mixed_table, save_lightpfn_checkpoint, task_factory
 
 
+def test_column_replay_matches_joint_pass_with_nonstandard_inducing_count(monkeypatch):
+    import torch
+    from tabkit.models.lightpfn_2.configuration_lightpfn_2 import LightPFN2Architecture
+    from tabkit.models.lightpfn_2.layers import _triton_ops
+    from tabkit.models.lightpfn_2.layers.column import ColumnStage
+
+    monkeypatch.setattr(_triton_ops, "HAS_TRITON", False)
+    stage = ColumnStage(LightPFN2Architecture(col_dim=32, n_inducing=5)).eval()
+    with torch.inference_mode():
+        for block in stage.cell_blocks:
+            block.attn.out.reset_parameters()
+            block.mlp.fc2.reset_parameters()
+        cells = torch.randn(3, 11, 32)
+        support, cache = stage.context_mne(cells[:, :7].clone())
+        query = stage.query_mne(cells[:, 7:].clone(), cache)
+        joint = stage.context_query_mne(cells.clone(), 7)
+        torch.testing.assert_close(joint, torch.cat((support, query), dim=1))
+
+
 @pytest.mark.parametrize("family", ["LightPFN", "LightPFN-2"])
 def test_fitted_multiclass_gradients(tmp_path, family):
     from importlib import import_module

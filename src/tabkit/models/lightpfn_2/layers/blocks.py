@@ -16,6 +16,8 @@ from ....batching import cuda_available_bytes
 from ....nn.attention import SDPA_MAX_BATCH
 from ....nn.attention import batched_sdpa as sdpa
 from ....nn.kv_cache import KVCacheEntry, prepare_context_kv
+from ....nn.multihead import split_heads
+from ....nn.residual import add_folded_rms_norm_
 from ..._lightpfn_shared.layers import (
     AttentionProjections,
     FoldedRMSNorm,
@@ -24,6 +26,13 @@ from ..._lightpfn_shared.layers import (
     fuse_enabled,
 )
 from ..._lightpfn_shared.mlp import MLP as MLP
+
+
+def split_context_kv(projected, heads):
+    """Split a packed key/value projection into contiguous attention heads."""
+    key, value = projected.chunk(2, dim=-1)
+    return split_heads(key, heads).contiguous(), split_heads(value, heads).contiguous()
+
 
 # Inference ICL context blocks on long contexts work on row chunks of about this many tokens (all tasks of a batch
 # together): their activations then stay O(chunk) instead of O(context) (Block.anchor_ctx_inplace,
@@ -142,7 +151,7 @@ class Block(nn.Module):
             dt = torch.get_autocast_dtype("cuda")
             nx = _triton.rmsnorm_f32_to_f16(kv_input, self.norm_kv.eps, dt)
             kv = a.kv(nx)
-            return _triton.kv_split_2d(kv, a.n_heads, a.head_dim, k_col_off=0, v_col_off=kv_input.shape[-1])
+            return split_context_kv(kv, a.n_heads)
         return self.attn.keys_values(self.norm_kv(kv_input))
 
     def forward(self, x, k, v, mask=None, q_rope=None, kv_heads=None, q_rope_tables=None, n_keys=None):
@@ -168,8 +177,7 @@ class Block(nn.Module):
                 and type(self.norm_q) is FoldedRMSNorm and type(self.norm_ff) is FoldedRMSNorm
                 and not hasattr(self.attn, "q_norm") and not hasattr(self.attn, "k_norm")
                 and _triton.triton_enabled("triton_icl")
-                and not _triton.any_broken("rmsnorm_f32_to_f16", "res_add_rmsnorm_f32_f16",
-                                           "gelu_inplace", "kv_split_2d"))
+                and not _triton.is_broken("rmsnorm_f32_to_f16"))
 
     def _icl_q_proj(self, nx_f16, n_keys):
         """Project nx_f16 (B, L, E) -> contiguous scaled Q (B, H, L, D) via fused split_softmax_scaling."""
@@ -186,9 +194,9 @@ class Block(nn.Module):
         o2 = o4.transpose(1, 2).reshape(B, L, H * D)
         x_buf = x_f32 if inplace else x_f32.clone()
         delta1 = self.attn.out(o2)
-        x_buf, nx_ff = _triton.res_add_rmsnorm_f32_f16(x_buf, delta1, self.norm_ff.eps, do_norm=True)
-        delta2 = self.mlp.fc2(_triton.gelu_inplace(self.mlp.fc1(nx_ff)))
-        return _triton.res_add_rmsnorm_f32_f16(x_buf, delta2, None, do_norm=False)
+        x_buf, nx_ff = add_folded_rms_norm_(x_buf, delta1, self.norm_ff.eps, backend="auto")
+        delta2 = self.mlp(nx_ff)
+        return x_buf.add_(delta2)
 
     def _forward(self, x, k, v, mask=None, q_rope=None, kv_heads=None, q_rope_tables=None, n_keys=None):
         if self._can_triton_fuse(x):
@@ -240,7 +248,7 @@ class Block(nn.Module):
                 w_qkv = _triton.cached_qkv_weight(a.q.weight, a.kv.weight, dt)
                 qkv = F.linear(nx, w_qkv)
                 E = x.shape[-1]
-                k, v = _triton.kv_split_2d(qkv, a.n_heads, a.head_dim, k_col_off=E, v_col_off=2 * E)
+                k, v = split_context_kv(qkv[..., E:], a.n_heads)
                 nk = k.shape[2] if n_keys is None else n_keys
                 if not isinstance(nk, torch.Tensor) and a.scaling is not None and _triton.can_fuse_softmax_scaling(a.scaling, dt):
                     q = _triton.split_softmax_scaling(qkv, a.scaling, nk, q_col_off=0)
@@ -336,7 +344,7 @@ class Block(nn.Module):
             w_qkv = _triton.cached_qkv_weight(a.q.weight, a.kv.weight, dt)
             qkv = F.linear(nx, w_qkv)
             E = x.shape[-1]
-            k_all, v_all = _triton.kv_split_2d(qkv, a.n_heads, a.head_dim, k_col_off=E, v_col_off=2 * E)
+            k_all, v_all = split_context_kv(qkv[..., E:], a.n_heads)
             k_hub = k_all[:, :, :hub_len].contiguous()
             v_hub = v_all[:, :, :hub_len].contiguous()
             if a.scaling is not None and _triton.can_fuse_softmax_scaling(a.scaling, dt):
@@ -483,7 +491,7 @@ class Block(nn.Module):
             w_qkv = _triton.cached_qkv_weight(a.q.weight, a.kv.weight, dt)
             qkv_all = F.linear(nx_all, w_qkv)
             del nx_all
-            k_all, v_all = _triton.kv_split_2d(qkv_all, H_all, a.head_dim, k_col_off=E, v_col_off=2 * E)
+            k_all, v_all = split_context_kv(qkv_all[..., E:], H_all)
             if len(hub_slices) == 1:
                 sl0 = hub_slices[0]
                 k_hub = k_all[:, :, sl0].contiguous()
@@ -536,7 +544,7 @@ class Block(nn.Module):
             nx_hub = _triton.rmsnorm_f32_to_f16(x_hub, self.norm_q.eps, dt)
             w_qkv = _triton.cached_qkv_weight(a.q.weight, a.kv.weight, dt)
             qkv_hub = F.linear(nx_hub, w_qkv)
-            k_hub, v_hub = _triton.kv_split_2d(qkv_hub, H_all, a.head_dim, k_col_off=E, v_col_off=2 * E)
+            k_hub, v_hub = split_context_kv(qkv_hub[..., E:], H_all)
             if a.scaling is not None and _triton.can_fuse_softmax_scaling(a.scaling, dt):
                 q_hub = _triton.split_softmax_scaling(qkv_hub, a.scaling, L, q_col_off=0)
             else:
@@ -570,7 +578,7 @@ class Block(nn.Module):
                 if use_tri:
                     nx_c = _triton.rmsnorm_f32_to_f16(x.contiguous(), self.norm_q.eps, dt)
                     kv_c = a.kv(nx_c)
-                    k_c, v_c = _triton.kv_split_2d(kv_c, H_all, a.head_dim, k_col_off=0, v_col_off=E)
+                    k_c, v_c = split_context_kv(kv_c, H_all)
                     del nx_c, kv_c
                 else:
                     k_c, v_c = a.keys_values(norm_kv(x))
@@ -588,7 +596,7 @@ class Block(nn.Module):
                     if use_tri:
                         nx_c = _triton.rmsnorm_f32_to_f16(x[:, i:i1].contiguous(), self.norm_q.eps, dt)
                         kv_c = a.kv(nx_c)
-                        k_c, v_c = _triton.kv_split_2d(kv_c, H_all, a.head_dim, k_col_off=0, v_col_off=E)
+                        k_c, v_c = split_context_kv(kv_c, H_all)
                         del nx_c, kv_c
                     else:
                         k_c, v_c = a.keys_values(norm_kv(x[:, i:i1]))
@@ -949,7 +957,7 @@ class HedgehogBlock(nn.Module):
                 and x.shape[0] * x.shape[1] >= _triton.triton_min_icl_tokens()
                 and type(self.norm_q) is FoldedRMSNorm and type(self.norm_ff) is FoldedRMSNorm
                 and _triton.triton_enabled("triton_icl")
-                and not _triton.any_broken("rmsnorm_f32_to_f16", "res_add_rmsnorm_f32_f16", "gelu_inplace")
+                and not _triton.is_broken("rmsnorm_f32_to_f16")
                 and _triton.can_fuse_hedgehog(self.attn, torch.get_autocast_dtype("cuda")))
 
     def build_state(self, kv_input, valid_mask=None):
@@ -971,9 +979,9 @@ class HedgehogBlock(nn.Module):
             dt = torch.get_autocast_dtype("cuda")
             nx = _triton.rmsnorm_f32_to_f16(x, self.norm_q.eps, dt)
             delta1 = self.attn.attend_state(nx, kv_state, k_mean)
-            x_buf, nx_ff = _triton.res_add_rmsnorm_f32_f16(x.clone(), delta1, self.norm_ff.eps, do_norm=True)
-            delta2 = self.mlp.fc2(_triton.gelu_inplace(self.mlp.fc1(nx_ff)))
-            return _triton.res_add_rmsnorm_f32_f16(x_buf, delta2, None, do_norm=False)
+            x_buf, nx_ff = add_folded_rms_norm_(x.clone(), delta1, self.norm_ff.eps, backend="auto")
+            delta2 = self.mlp(nx_ff)
+            return x_buf.add_(delta2)
         x = x + self.attn.attend_state(self.norm_q(x), kv_state, k_mean)
         return x + self.mlp(self.norm_ff(x))
 
@@ -995,9 +1003,9 @@ class HedgehogBlock(nn.Module):
                 r_c = rows if (B == 1 and rows.is_contiguous()) else rows.contiguous()
                 nx = _triton.rmsnorm_f32_to_f16(r_c, self.norm_q.eps, dt)
                 delta1 = self.attn.attend_state(nx, kv_state, k_mean)
-                r_c, nx_ff = _triton.res_add_rmsnorm_f32_f16(r_c, delta1, self.norm_ff.eps, do_norm=True)
-                delta2 = self.mlp.fc2(_triton.gelu_inplace(self.mlp.fc1(nx_ff)))
-                _triton.res_add_rmsnorm_f32_f16(r_c, delta2, None, do_norm=False)
+                r_c, nx_ff = add_folded_rms_norm_(r_c, delta1, self.norm_ff.eps, backend="auto")
+                delta2 = self.mlp(nx_ff)
+                r_c.add_(delta2)
                 if r_c is not rows:
                     x[:, i : i + step] = r_c
             else:

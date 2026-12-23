@@ -37,7 +37,7 @@ def _check_fallback(backend):
         raise ValueError(f"Unknown SwiGLU backend {backend!r}")
 
 
-def try_silu_mul(gate, value, *, native=True, bf16_workspace=False):
+def try_silu_mul(gate, value, *, bf16_workspace=False):
     """Try a split projection. Only pass a private, disposable FP16 value as BF16 workspace."""
     if (
         not _eligible(gate)
@@ -55,7 +55,7 @@ def try_silu_mul(gate, value, *, native=True, bf16_workspace=False):
     else:
         out = torch.empty_like(gate)
     observe("swiglu", "triton")
-    return _kernel()(gate, value, out, native=native, round_silu=not bf16_workspace)
+    return _kernel()(gate, value, out, round_silu=not bf16_workspace)
 
 
 def silu_mul(gate: Tensor, value: Tensor, *, backend="torch") -> Tensor:
@@ -83,7 +83,7 @@ def triton_swiglu(packed: Tensor, *, gate_first: bool, round_silu=False) -> Tens
     observe("swiglu", "triton")
     return _kernel()(
         packed, packed, out, packed_width=width, gate_first=gate_first,
-        native=round_silu, round_silu=round_silu,
+        round_silu=round_silu,
     )
 
 

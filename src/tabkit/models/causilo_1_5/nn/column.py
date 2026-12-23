@@ -5,10 +5,11 @@ from __future__ import annotations
 import torch
 from torch import Tensor, nn
 
+from ....nn.residual import try_add_autocast_rms_norm
+from ..kernels import triton_enabled
 from .cache import KVPair
 from .frequency import FrequencyWeights
 from .layers.attention import AttentionLayer
-from .layers.normalization import feedforward_residual, large_residual
 from .model_config import COLUMN_HEADS, COLUMN_LATENTS, EXPANSION, ModelConfig
 
 
@@ -16,9 +17,12 @@ class ColumnAttention(AttentionLayer):
     """Prepare large column residuals directly in the feedforward input precision."""
 
     def _finish(self, rows: Tensor, update: Tensor) -> Tensor:
-        if large_residual(rows):
-            residual, normalized = feedforward_residual(rows, update, self.feedforward_norm)
-            return residual + self.feedforward(normalized)
+        # Expanded latent templates stay views. Only fuse dense column updates.
+        if rows.is_cuda and rows.numel() >= 8 * 1024 * 1024 and triton_enabled():
+            fused = try_add_autocast_rms_norm(rows, update, self.feedforward_norm, inplace=False, backend="auto")
+            if fused is not None:
+                residual, normalized = fused
+                return residual + self.feedforward(normalized)
         return super()._finish(rows, update)
 
 

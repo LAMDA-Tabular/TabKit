@@ -69,35 +69,14 @@ def _layer_norm(x, w, bias, out, update, residual, rows, D: tl.constexpr, eps: t
     tl.store(out + offset, norm, valid)
 
 
-@triton.jit
-def _layer_norm_kernel(x, w, b, out, rows, D: tl.constexpr, eps: tl.constexpr,
-                       BR: tl.constexpr):
-    row = tl.program_id(0) * BR + tl.arange(0, BR)
-    cols = tl.arange(0, D)
-    valid = row[:, None] < rows
-    offset = row[:, None].to(tl.int64) * D + cols[None, :]
-    value = tl.load(x + offset, mask=valid, other=0.0).to(tl.float32)
-    mean = tl.sum(value, 1) / D
-    centered = value - mean[:, None]
-    var = tl.sum(centered * centered, 1) / D
-    scale = tl.rsqrt(var + eps)[:, None]
-    value = centered * scale
-    value = value * tl.load(w + cols).to(tl.float32) + tl.load(b + cols).to(tl.float32)
-    tl.store(out + offset, value, mask=valid)
-
-
-def layer_norm(x, weight, bias, eps, *, half_output=False, update=None, residual=None):
+def layer_norm(x, weight, bias, eps, *, update=None, residual=None, output_dtype=torch.float32):
     dim = x.size(-1)
     rows = x.numel() // dim
-    out = torch.empty_like(x, dtype=x.dtype if half_output else torch.float32)
+    # Round only on store. The reduction and residual keep their own precision.
+    out = torch.empty_like(x, dtype=output_dtype)
     with torch.cuda.device(x.device):
-        if half_output:
-            _layer_norm_kernel[(triton.cdiv(rows, 8),)](
-                x, weight, bias, out, rows, dim, eps, 8, num_warps=4 if dim <= 256 else 8,
-            )
-        else:
-            _layer_norm[(triton.cdiv(rows, 4),)](
-                x, weight, bias, out, update, residual, rows, dim, eps, 4, bias is not None,
-                enable_fp_fusion=False, num_warps=4,
-            )
+        _layer_norm[(triton.cdiv(rows, 4),)](
+            x, weight, bias, out, update, residual, rows, dim, eps, 4, bias is not None,
+            enable_fp_fusion=False, num_warps=4,
+        )
     return out

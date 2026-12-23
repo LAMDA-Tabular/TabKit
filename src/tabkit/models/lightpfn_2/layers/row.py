@@ -403,7 +403,7 @@ class RowRefinement(_RotaryWeightCache):
                 and torch.is_autocast_enabled("cuda") and x.dtype in (torch.float16, torch.bfloat16)
                 and self.rope_interleaved and self.summary.shape[0] == 4
                 and x.shape[-1] in (64, 128) and len(self.broadcast) == len(self.gather) + 1
-                and self.broadcast[0].attn.head_dim in (16, 32, 64, 128)
+                and self.broadcast[0].attn.head_dim in (16, 32)
                 and all(type(g.norm_kv) is FoldedRMSNorm and type(b.norm_q) is FoldedRMSNorm
                         and type(b.norm_ff) is FoldedRMSNorm and g.norm_kv.eps == b.norm_q.eps
                         for g, b in zip(self.gather, self.broadcast[1:]))
@@ -415,7 +415,7 @@ class RowRefinement(_RotaryWeightCache):
                         and b.mlp.fc1.weight.shape[0] in (64, 128, 256)
                         for b in self.broadcast)
                 and _triton.triton_enabled("triton_refine")
-                and not _triton.any_broken("bcast_out_res_rmsnorm_k4", "bcast_attn_k4",
+                and not _triton.any_broken("bcast_out_res_rmsnorm_k4",
                                            "mlp_res_rmsnorm", "rmsnorm_3d", "out_res_rmsnorm"))
 
     def _can_triton_gather_block(self, ga):
@@ -426,13 +426,8 @@ class RowRefinement(_RotaryWeightCache):
                 and _triton.triton_enabled("triton_row")
                 and not _triton.any_broken("gather_attn_q4", "out_res_rmsnorm", "mlp_res_rmsnorm"))
 
-    def forward_mne(self, x_mne, mask=None, *, nx_mne=None, o_buf=None, has_nx=False):
-        """In-place RowRefinement on (m, N, E) fp16/bf16 (contiguous or strided) with fused Triton kernels.
-
-        Uses rotbmm for m <= 1024 (fits L2/ROT_CACHE) and single GEMM + in-register RoPE for wide m > 1024
-        (e.g. m = 2000, zero rot_cache overhead). Eliminates o_buf via bcast_out_res_rmsnorm_k4 and replaces
-        low-Lq FlashAttention gather with gather_attn_q4 for m <= 160.
-        """
+    def forward_mne(self, x_mne, mask=None, *, nx_mne=None, has_nx=False):
+        """Refine rows in place with four summary tokens and fused broadcast attention."""
         m, N, E = x_mne.shape
         dt = x_mne.dtype
         H, D = self.broadcast[0].attn.n_heads, self.broadcast[0].attn.head_dim
@@ -442,9 +437,6 @@ class RowRefinement(_RotaryWeightCache):
             has_nx = False
         if not has_nx:
             _triton.rmsnorm_3d(x_mne, self.broadcast[0].norm_q.eps, out=nx_mne)
-        use_fused_bcast = D in (16, 32)
-        if not use_fused_bcast and (o_buf is None or o_buf.shape != x_mne.shape or o_buf.dtype != dt):
-            o_buf = torch.empty((m, N, E), device=x_mne.device, dtype=dt)
         use_rotbmm = m <= 1024 and m * E * E <= ROTBMM_MAX_MEE and fuse_enabled("rotbmm")
         bc0 = self.broadcast[0]
         ks0, vs0 = bc0.keys_values(self.summary.to(dt)[None])
@@ -452,14 +444,9 @@ class RowRefinement(_RotaryWeightCache):
         if use_rotbmm:
             Wq0, W3 = self._rot_weights(m, dt, x_mne.device)
             q0 = torch.bmm(nx_mne, Wq0)
-            if use_fused_bcast:
-                _triton.bcast_out_res_rmsnorm_k4(q0, ks0, vs0, x_mne, bc0.attn.out, bc0.norm_ff.eps,
-                                                 q_col_off=0, x_out=x_mne, nx_out=nx_mne)
-                del q0
-            else:
-                _triton.bcast_attn_k4(q0, ks0, vs0, q_col_off=0, out=o_buf)
-                del q0
-                _triton.out_res_rmsnorm(o_buf, x_mne, bc0.attn.out, bc0.norm_ff.eps, x_out=x_mne, nx_out=nx_mne)
+            _triton.bcast_out_res_rmsnorm_k4(q0, ks0, vs0, x_mne, bc0.attn.out, bc0.norm_ff.eps,
+                                             q_col_off=0, x_out=x_mne, nx_out=nx_mne)
+            del q0
             _triton.mlp_res_rmsnorm(nx_mne, x_mne, bc0.mlp.fc1, bc0.mlp.fc2,
                                     self.gather[0].norm_kv.eps if n_rounds else None,
                                     do_norm=bool(n_rounds), x_out=x_mne, nx_out=nx_mne)
@@ -494,14 +481,9 @@ class RowRefinement(_RotaryWeightCache):
                     v_g = kvq[:, :, E : 2 * E].view(m, N, H, D).permute(1, 2, 0, 3)
                     s = ga(s, k_g, v_g, mask)
                     ks, vs = bc.keys_values(s)
-                if use_fused_bcast:
-                    _triton.bcast_out_res_rmsnorm_k4(kvq, ks, vs, x_mne, bc.attn.out, bc.norm_ff.eps,
-                                                     q_col_off=2 * E, x_out=x_mne, nx_out=nx_mne)
-                    del kvq
-                else:
-                    _triton.bcast_attn_k4(kvq, ks, vs, q_col_off=2 * E, out=o_buf)
-                    del kvq
-                    _triton.out_res_rmsnorm(o_buf, x_mne, bc.attn.out, bc.norm_ff.eps, x_out=x_mne, nx_out=nx_mne)
+                _triton.bcast_out_res_rmsnorm_k4(kvq, ks, vs, x_mne, bc.attn.out, bc.norm_ff.eps,
+                                                 q_col_off=2 * E, x_out=x_mne, nx_out=nx_mne)
+                del kvq
                 need_next = ri < n_rounds - 1
                 next_eps = self.gather[ri + 1].norm_kv.eps if need_next else None
                 _triton.mlp_res_rmsnorm(nx_mne, x_mne, bc.mlp.fc1, bc.mlp.fc2, next_eps,
@@ -510,14 +492,9 @@ class RowRefinement(_RotaryWeightCache):
         cos, sin = rope_tables(m, D, self.rope_base, torch.float32, x_mne.device, False)
         cos, sin = cos.contiguous(), sin.contiguous()
         q0 = F.linear(nx_mne, bc0.attn.q.weight if bc0.attn.q.weight.dtype == dt else bc0.attn.q.weight.to(dt))
-        if use_fused_bcast:
-            _triton.bcast_out_res_rmsnorm_k4(q0, ks0, vs0, x_mne, bc0.attn.out, bc0.norm_ff.eps,
-                                             q_col_off=0, x_out=x_mne, nx_out=nx_mne, cos=cos, sin=sin)
-            del q0
-        else:
-            _triton.bcast_attn_k4(q0, ks0, vs0, q_col_off=0, out=o_buf, cos=cos, sin=sin)
-            del q0
-            _triton.out_res_rmsnorm(o_buf, x_mne, bc0.attn.out, bc0.norm_ff.eps, x_out=x_mne, nx_out=nx_mne)
+        _triton.bcast_out_res_rmsnorm_k4(q0, ks0, vs0, x_mne, bc0.attn.out, bc0.norm_ff.eps,
+                                         q_col_off=0, x_out=x_mne, nx_out=nx_mne, cos=cos, sin=sin)
+        del q0
         _triton.mlp_res_rmsnorm(nx_mne, x_mne, bc0.mlp.fc1, bc0.mlp.fc2,
                                 self.gather[0].norm_kv.eps if n_rounds else None,
                                 do_norm=bool(n_rounds), x_out=x_mne, nx_out=nx_mne)
@@ -532,14 +509,9 @@ class RowRefinement(_RotaryWeightCache):
             _triton.rope_perm_kv(kvq, cos, sin, k_g, v_g, 0, E)
             s = ga(s, k_g, v_g, mask)
             ks, vs = bc.keys_values(s)
-            if use_fused_bcast:
-                _triton.bcast_out_res_rmsnorm_k4(kvq, ks, vs, x_mne, bc.attn.out, bc.norm_ff.eps,
-                                                 q_col_off=2 * E, x_out=x_mne, nx_out=nx_mne, cos=cos, sin=sin)
-                del kvq
-            else:
-                _triton.bcast_attn_k4(kvq, ks, vs, q_col_off=2 * E, out=o_buf, cos=cos, sin=sin)
-                del kvq
-                _triton.out_res_rmsnorm(o_buf, x_mne, bc.attn.out, bc.norm_ff.eps, x_out=x_mne, nx_out=nx_mne)
+            _triton.bcast_out_res_rmsnorm_k4(kvq, ks, vs, x_mne, bc.attn.out, bc.norm_ff.eps,
+                                             q_col_off=2 * E, x_out=x_mne, nx_out=nx_mne, cos=cos, sin=sin)
+            del kvq
             need_next = ri < n_rounds - 1
             next_eps = self.gather[ri + 1].norm_kv.eps if need_next else None
             _triton.mlp_res_rmsnorm(nx_mne, x_mne, bc.mlp.fc1, bc.mlp.fc2, next_eps,

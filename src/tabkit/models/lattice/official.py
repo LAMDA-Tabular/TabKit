@@ -1,6 +1,5 @@
 """The released type-aware table recipe, bound to an independently owned native context."""
 
-import os
 from copy import deepcopy
 
 import numpy as np
@@ -31,9 +30,7 @@ class _BoundWeights:
     def _load_model(self):
         network = self.owner.network
         if getattr(self, "reuse_network", False):
-            self.model_ = validation_network(
-                network, self, (self.fused_backend, os.environ.get("LATTICE_FUSED"))
-            )
+            self.model_ = validation_network(network, self, (self.fused_backend,))
         else:
             self.model_ = deepcopy(network, {id(p): p for p in network.parameters()})
         self.model_impl_ = MODEL_IMPL

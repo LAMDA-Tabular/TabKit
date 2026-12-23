@@ -1,11 +1,8 @@
 # Adapted from LightPFN 2.0.1 (Apache-2.0); see ../NOTICE.
-"""Optional CUDA Triton inference kernels for LightPFN (zero extra package dependencies).
+"""Optional kernels for LightPFN-2 cell, row, and context attention.
 
-Triton is bundled with PyTorch on Linux CUDA; on CPU, Windows, macOS, ROCm, or environments without
-Triton, HAS_TRITON is False and every caller falls back transparently to identical PyTorch eager ops.
-All kernels use static block configs per (E, H) so compilation happens once per process with zero
-per-shape autotune overhead on small/medium tables.
-"""
+Use the shared normalization and PyTorch paths for simpler operations. Each
+specialized kernel has a PyTorch fallback for unsupported devices or layouts."""
 
 from __future__ import annotations
 
@@ -18,6 +15,7 @@ import torch
 import torch.nn.functional as F
 
 from ....nn._backends import fused_kernels_enabled
+from ....nn.attention import batched_sdpa
 from ....nn.rmsnorm import folded_rms_norm
 from ..._lightpfn_shared.layers import fuse_enabled
 
@@ -276,47 +274,17 @@ if HAS_TRITON:
     from ....kernels.triton._reductions import inverse_rms
 
     # -----------------------------------------------------------------------
-    # 1. Fused MLP (E -> H -> E) + residual add + optional FoldedRMSNorm
+    # Fused MLP (E -> H -> E) + residual add + optional FoldedRMSNorm
     # -----------------------------------------------------------------------
-    @triton.jit(do_not_specialize=("M",))
-    def _mlp_res_rmsnorm_kernel(
-        NX_ptr, X_ptr, W1_ptr, W2_ptr, XOUT_ptr, NXOUT_ptr,
-        M, eps,
-        E: tl.constexpr, H: tl.constexpr,
-        DO_NORM: tl.constexpr, BLOCK_M: tl.constexpr,
-    ):
-        pid = tl.program_id(0).to(tl.int64)
-        offs_m = pid * BLOCK_M + tl.arange(0, BLOCK_M)
-        mask_m = offs_m < M
-        offs_e = tl.arange(0, E)
-        offs_h = tl.arange(0, H)
-
-        nx = tl.load(NX_ptr + offs_m[:, None] * E + offs_e[None, :], mask=mask_m[:, None], other=0.0)
-        dt = nx.dtype
-        w1 = tl.load(W1_ptr + offs_e[:, None] * H + offs_h[None, :])
-        h = tl.dot(nx, w1, out_dtype=tl.float32)
-        h = 0.5 * h * (1.0 + _erf(h * 0.7071067811865475))
-        w2 = tl.load(W2_ptr + offs_h[:, None] * E + offs_e[None, :])
-        delta = tl.dot(h.to(dt), w2, out_dtype=tl.float32).to(dt)
-
-        x = tl.load(X_ptr + offs_m[:, None] * E + offs_e[None, :], mask=mask_m[:, None], other=0.0)
-        x_new = (x.to(tl.float32) + delta.to(tl.float32)).to(dt)
-        tl.store(XOUT_ptr + offs_m[:, None] * E + offs_e[None, :], x_new, mask=mask_m[:, None])
-
-        if DO_NORM:
-            xf = x_new.to(tl.float32)
-            rstd = inverse_rms(xf, E, eps)
-            tl.store(NXOUT_ptr + offs_m[:, None] * E + offs_e[None, :], (xf * rstd[:, None]).to(dt), mask=mask_m[:, None])
-
     @triton.jit(do_not_specialize=("N",))
-    def _mlp_res_rmsnorm_3d_kernel(
+    def _mlp_res_rmsnorm_kernel(
         NX_ptr, X_ptr, W1_ptr, W2_ptr, XOUT_ptr, NXOUT_ptr,
         N, eps,
         nx_sb, nx_sn, x_sb, x_sn, xout_sb, xout_sn, nxout_sb, nxout_sn,
         E: tl.constexpr, H: tl.constexpr,
         DO_NORM: tl.constexpr, BLOCK_N: tl.constexpr,
     ):
-        """Strided 3D (B, N, E) variant supporting non-contiguous row slices of (m, n_total, E) in place."""
+        """Run the same MLP over a flat buffer or strided 3D slices."""
         pid_n = tl.program_id(0).to(tl.int64)
         b = tl.program_id(1).to(tl.int64)
         offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
@@ -343,7 +311,7 @@ if HAS_TRITON:
                      (xf * rstd[:, None]).to(dt), mask=mask_n[:, None])
 
     # -----------------------------------------------------------------------
-    # 2. Fused Linear (E -> E) + residual add + FoldedRMSNorm (attn.out)
+    # Fused Linear (E -> E) + residual add + FoldedRMSNorm (attn.out)
     # -----------------------------------------------------------------------
     @triton.jit(do_not_specialize=("M",))
     def _out_res_rmsnorm_kernel(
@@ -368,30 +336,6 @@ if HAS_TRITON:
         xf = x_new.to(tl.float32)
         rstd = inverse_rms(xf, E, eps)
         tl.store(NXOUT_ptr + offs_m[:, None] * E + offs_e[None, :], (xf * rstd[:, None]).to(dt), mask=mask_m[:, None])
-
-    # -----------------------------------------------------------------------
-    # 3. Fused Q-proj + split & KV-proj + split: (Bm, N, E) -> (Bm, H, N, D)
-    # -----------------------------------------------------------------------
-    @triton.jit(do_not_specialize=("N",))
-    def _qproj_split_kernel(
-        NX_ptr, W_ptr, Q_ptr,
-        N, nx_sb, nx_sn,
-        H: tl.constexpr, D: tl.constexpr, E: tl.constexpr, BLOCK_N: tl.constexpr,
-    ):
-        pid_n = tl.program_id(0).to(tl.int64)
-        b = tl.program_id(1).to(tl.int64)
-        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
-        mask_n = offs_n < N
-        offs_e = tl.arange(0, E)
-
-        nx = tl.load(NX_ptr + b * nx_sb + offs_n[:, None] * nx_sn + offs_e[None, :], mask=mask_n[:, None], other=0.0)
-        dt = nx.dtype
-        w = tl.load(W_ptr + offs_e[:, None] * E + offs_e[None, :])
-        q = tl.dot(nx, w, out_dtype=tl.float32).to(dt)
-        offs_h = offs_e // D
-        offs_d = offs_e % D
-        q_ptrs = Q_ptr + b * H * N * D + offs_h[None, :].to(tl.int64) * N * D + offs_n[:, None] * D + offs_d[None, :]
-        tl.store(q_ptrs, q, mask=mask_n[:, None])
 
     @triton.jit(do_not_specialize=("N",))
     def _kvproj_split_kernel(
@@ -418,39 +362,7 @@ if HAS_TRITON:
         tl.store(V_ptr + dst, v, mask=mask_n[:, None])
 
     # -----------------------------------------------------------------------
-    # 4. Fused 4D SDPA out (Bm, H, N, D) -> out_proj + res add + RMSNorm -> (Bm, N, E)
-    # -----------------------------------------------------------------------
-    @triton.jit(do_not_specialize=("N",))
-    def _out4d_res_rmsnorm_kernel(
-        O_ptr, X_ptr, W_ptr, XOUT_ptr, NXOUT_ptr,
-        N, eps, x_sb, x_sn, xout_sb, xout_sn, nxout_sb, nxout_sn,
-        H: tl.constexpr, D: tl.constexpr, E: tl.constexpr, BLOCK_N: tl.constexpr,
-    ):
-        pid_n = tl.program_id(0).to(tl.int64)
-        b = tl.program_id(1).to(tl.int64)
-        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
-        mask_n = offs_n < N
-        offs_e = tl.arange(0, E)
-        offs_h = offs_e // D
-        offs_d = offs_e % D
-
-        o_ptrs = O_ptr + b * H * N * D + offs_h[None, :].to(tl.int64) * N * D + offs_n[:, None] * D + offs_d[None, :]
-        o = tl.load(o_ptrs, mask=mask_n[:, None], other=0.0)
-        dt = o.dtype
-        w = tl.load(W_ptr + offs_e[:, None] * E + offs_e[None, :])
-        delta = tl.dot(o, w, out_dtype=tl.float32).to(dt)
-
-        x = tl.load(X_ptr + b * x_sb + offs_n[:, None] * x_sn + offs_e[None, :], mask=mask_n[:, None], other=0.0)
-        x_new = (x.to(tl.float32) + delta.to(tl.float32)).to(dt)
-        tl.store(XOUT_ptr + b * xout_sb + offs_n[:, None] * xout_sn + offs_e[None, :], x_new, mask=mask_n[:, None])
-
-        xf = x_new.to(tl.float32)
-        rstd = inverse_rms(xf, E, eps)
-        tl.store(NXOUT_ptr + b * nxout_sb + offs_n[:, None] * nxout_sn + offs_e[None, :],
-                 (xf * rstd[:, None]).to(dt), mask=mask_n[:, None])
-
-    # -----------------------------------------------------------------------
-    # 4b. Fused ColumnStage Attention + Out + Res + RMSNorm (ZERO q_buf / o4!)
+    # Column attention with output projection, residual and RMSNorm
     #     Handles Lk in (16, 32, 64), H=4, D in (16, 32), E in (64, 128).
     # -----------------------------------------------------------------------
     @triton.jit(do_not_specialize=("N",))
@@ -496,80 +408,6 @@ if HAS_TRITON:
         rstd1 = inverse_rms(x1f, E, eps1)
         tl.store(NXOUT_ptr + b * nxout_sb + offs_n[:, None] * nxout_sn + offs_e[None, :],
                  (x1f * rstd1[:, None]).to(dt), mask=mask_n[:, None])
-
-    # -----------------------------------------------------------------------
-    # 5. Fused Broadcast Attention (Lk = 4) directly on (m, N, stride_q) -> (m, N, E)
-    #    Plus fused Bcast + Out + Res + RMSNorm (zero o_buf allocation!).
-    # -----------------------------------------------------------------------
-    @triton.jit(do_not_specialize=("m", "N"))
-    def _bcast_attn_k4_kernel(
-        Q_ptr, KS_ptr, VS_ptr, COS_ptr, SIN_ptr, OUT_ptr,
-        m, N,
-        q_stride_m, q_stride_n, q_col_off,
-        ks_stride_n, ks_stride_h, ks_stride_k,
-        vs_stride_n, vs_stride_h, vs_stride_k,
-        out_stride_m, out_stride_n,
-        scale,
-        D: tl.constexpr,
-        APPLY_ROPE: tl.constexpr,
-        BLOCK_N: tl.constexpr,
-        M_TILE: tl.constexpr,
-    ):
-        pid_n = tl.program_id(0).to(tl.int64)
-        pid_m = tl.program_id(1)
-        h = tl.program_id(2).to(tl.int64)
-
-        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
-        mask_n = offs_n < N
-        offs_d = tl.arange(0, D)
-
-        k_base = KS_ptr + offs_n[:, None] * ks_stride_n + h * ks_stride_h + offs_d[None, :]
-        v_base = VS_ptr + offs_n[:, None] * vs_stride_n + h * vs_stride_h + offs_d[None, :]
-        k0_raw = tl.load(k_base + 0 * ks_stride_k, mask=mask_n[:, None], other=0.0)
-        dt = k0_raw.dtype
-        k0 = k0_raw.to(tl.float32) * scale
-        k1 = tl.load(k_base + 1 * ks_stride_k, mask=mask_n[:, None], other=0.0).to(tl.float32) * scale
-        k2 = tl.load(k_base + 2 * ks_stride_k, mask=mask_n[:, None], other=0.0).to(tl.float32) * scale
-        k3 = tl.load(k_base + 3 * ks_stride_k, mask=mask_n[:, None], other=0.0).to(tl.float32) * scale
-
-        v0 = tl.load(v_base + 0 * vs_stride_k, mask=mask_n[:, None], other=0.0).to(tl.float32)
-        v1 = tl.load(v_base + 1 * vs_stride_k, mask=mask_n[:, None], other=0.0).to(tl.float32)
-        v2 = tl.load(v_base + 2 * vs_stride_k, mask=mask_n[:, None], other=0.0).to(tl.float32)
-        v3 = tl.load(v_base + 3 * vs_stride_k, mask=mask_n[:, None], other=0.0).to(tl.float32)
-
-        m0 = pid_m * M_TILE
-        m1 = tl.minimum(m0 + M_TILE, m)
-        q_head_off = q_col_off + h * D
-        o_head_off = h * D
-        half_d: tl.constexpr = D // 2
-        offs_pair = tl.arange(0, half_d)
-
-        for mi in range(m0, m1):
-            mi64 = tl.cast(mi, tl.int64)
-            q = tl.load(Q_ptr + mi64 * q_stride_m + offs_n[:, None] * q_stride_n + q_head_off + offs_d[None, :],
-                        mask=mask_n[:, None], other=0.0).to(tl.float32)
-            if APPLY_ROPE:
-                c = tl.load(COS_ptr + mi64 * half_d + offs_pair).to(tl.float32)[None, :]
-                s = tl.load(SIN_ptr + mi64 * half_d + offs_pair).to(tl.float32)[None, :]
-                qe, qo = tl.split(tl.reshape(q, (BLOCK_N, half_d, 2)))
-                q = tl.reshape(tl.join(qe * c - qo * s, qe * s + qo * c), (BLOCK_N, D))
-            s0 = tl.sum(q * k0, axis=1)
-            s1 = tl.sum(q * k1, axis=1)
-            s2 = tl.sum(q * k2, axis=1)
-            s3 = tl.sum(q * k3, axis=1)
-            mx = tl.maximum(tl.maximum(s0, s1), tl.maximum(s2, s3))
-            p0 = tl.exp(s0 - mx)
-            p1 = tl.exp(s1 - mx)
-            p2 = tl.exp(s2 - mx)
-            p3 = tl.exp(s3 - mx)
-            inv = 1.0 / (p0 + p1 + p2 + p3)
-            p0 *= inv
-            p1 *= inv
-            p2 *= inv
-            p3 *= inv
-            o = (p0[:, None] * v0 + p1[:, None] * v1 + p2[:, None] * v2 + p3[:, None] * v3).to(dt)
-            tl.store(OUT_ptr + mi64 * out_stride_m + offs_n[:, None] * out_stride_n + o_head_off + offs_d[None, :],
-                     o, mask=mask_n[:, None])
 
     @triton.jit(do_not_specialize=("m", "N"))
     def _bcast_out_res_rmsnorm_k4_kernel(
@@ -646,7 +484,7 @@ if HAS_TRITON:
                  (x1f * rstd1[:, None]).to(dt), mask=mask_n[:, None])
 
     # -----------------------------------------------------------------------
-    # 5b. Fused Gather Attention (Lq = 4) directly on (m, N, stride) -> (N, 4, E)
+    # Fused Gather Attention (Lq = 4) directly on (m, N, stride) -> (N, 4, E)
     #     Optional HAS_SELF=True prepends 4 summary K/V tokens (RowStage).
     # -----------------------------------------------------------------------
     @triton.jit(do_not_specialize=("m", "N"))
@@ -765,7 +603,7 @@ if HAS_TRITON:
         tl.store(ob + 3 * out_sq, (o3 / l3[:, None]).to(dt), mask=mask_n[:, None])
 
     # -----------------------------------------------------------------------
-    # 6. Fused Interleaved RoPE(K) + transpose (m, N, stride) -> K, V (N, H, m, D)
+    # Fused Interleaved RoPE(K) + transpose (m, N, stride) -> K, V (N, H, m, D)
     # -----------------------------------------------------------------------
     @triton.jit(do_not_specialize=("m", "N"))
     def _rope_perm_kv_kernel(
@@ -799,7 +637,7 @@ if HAS_TRITON:
             tl.store(V_ptr + dst, v_raw, mask=mask_n[:, None])
 
     # -----------------------------------------------------------------------
-    # 7. Fused CellEmbedder -> (T_sub, nr, E) from X + uint16 r_train
+    # Fused CellEmbedder -> (T_sub, nr, E) from X + uint16 r_train
     #    Sequential g=0,1,2 Fourier accumulation keeps register spills near zero.
     # -----------------------------------------------------------------------
     @triton.jit(do_not_specialize=("B", "nr", "m", "col_start", "T_sub", "x_sb", "x_stride_n", "r_sb", "r_stride_n", "m_sb", "out_sb", "out_sm"))
@@ -927,7 +765,7 @@ if HAS_TRITON:
             tl.store(NX_ptr + dst, (of * rstd_rms[:, None]).to(dt), mask=mask_n[:, None])
 
     # -----------------------------------------------------------------------
-    # 7b. General Fused CellEmbedder from normalized (Z, R, NAN) (B, N, M) fp32
+    # General Fused CellEmbedder from normalized (Z, R, NAN) (B, N, M) fp32
     #     Supports B >= 1, optional shared-(1,N,M) column perm (B, M), optional cat_adapter,
     #     optional label add + RMSNorm, and bnme / bmne / mbne output layouts.
     # -----------------------------------------------------------------------
@@ -1075,34 +913,7 @@ if HAS_TRITON:
             tl.store(NX_ptr + dst, (of * rstd_rms[:, None]).to(dt), mask=mask_n[:, None])
 
     # -----------------------------------------------------------------------
-    # 8. Standalone FoldedRMSNorm + add_label (m, nr, E) helper for Pass 2/3 lbl1
-    # -----------------------------------------------------------------------
-    @triton.jit(do_not_specialize=("nr",))
-    def _add_rowvec_rmsnorm_kernel(
-        X_ptr, V_ptr, XOUT_ptr, NXOUT_ptr,
-        nr, eps, x_sm, x_sn, xout_sm, xout_sn, nx_sm, nx_sn,
-        E: tl.constexpr, DO_RMS: tl.constexpr, BLOCK_N: tl.constexpr,
-    ):
-        """x_out[j, n, :] = x[j, n, :] + v[n, :] and optional RMSNorm -> nx_out."""
-        pid_n = tl.program_id(0).to(tl.int64)
-        j = tl.program_id(1).to(tl.int64)
-        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
-        mask_n = offs_n < nr
-        offs_e = tl.arange(0, E)
-
-        x = tl.load(X_ptr + j * x_sm + offs_n[:, None] * x_sn + offs_e[None, :], mask=mask_n[:, None], other=0.0)
-        dt = x.dtype
-        v = tl.load(V_ptr + offs_n[:, None] * E + offs_e[None, :], mask=mask_n[:, None], other=0.0)
-        x_new = (x.to(tl.float32) + v.to(tl.float32)).to(dt)
-        tl.store(XOUT_ptr + j * xout_sm + offs_n[:, None] * xout_sn + offs_e[None, :], x_new, mask=mask_n[:, None])
-        if DO_RMS:
-            xf = x_new.to(tl.float32)
-            rstd = inverse_rms(xf, E, eps)
-            tl.store(NXOUT_ptr + j * nx_sm + offs_n[:, None] * nx_sn + offs_e[None, :],
-                     (xf * rstd[:, None]).to(dt), mask=mask_n[:, None])
-
-    # -----------------------------------------------------------------------
-    # 9. Fused Split + SoftmaxScaling: Q (B, L, stride_l) -> Q_out (B, H, L, D)
+    # Fused Split + SoftmaxScaling: Q (B, L, stride_l) -> Q_out (B, H, L, D)
     # -----------------------------------------------------------------------
     @triton.jit(do_not_specialize=("L",))
     def _split_softmax_scaling_kernel(
@@ -1134,52 +945,7 @@ if HAS_TRITON:
         tl.store(OUT_ptr + bh * L * D + offs_l[:, None] * D + offs_d[None, :], out, mask=mask_l[:, None])
 
     # -----------------------------------------------------------------------
-    # 10. Fused KV split from (B, L, stride_l) -> contiguous K, V (B, H, L, D)
-    # -----------------------------------------------------------------------
-    @triton.jit(do_not_specialize=("L",))
-    def _kv_split_2d_kernel(
-        SRC_ptr, K_ptr, V_ptr,
-        L, src_sb, src_sl, k_off, v_off,
-        H: tl.constexpr, D: tl.constexpr, BLOCK_L: tl.constexpr,
-    ):
-        pid_l = tl.program_id(0).to(tl.int64)
-        bh = tl.program_id(1).to(tl.int64)
-        b = bh // H
-        h = bh % H
-        offs_l = pid_l * BLOCK_L + tl.arange(0, BLOCK_L)
-        mask_l = offs_l < L
-        offs_d = tl.arange(0, D)
-        base = SRC_ptr + b * src_sb + offs_l[:, None] * src_sl + h * D + offs_d[None, :]
-        k = tl.load(base + k_off, mask=mask_l[:, None], other=0.0)
-        v = tl.load(base + v_off, mask=mask_l[:, None], other=0.0)
-        dst = bh * L * D + offs_l[:, None] * D + offs_d[None, :]
-        tl.store(K_ptr + dst, k, mask=mask_l[:, None])
-        tl.store(V_ptr + dst, v, mask=mask_l[:, None])
-
-    # -----------------------------------------------------------------------
-    # 11. Fused FP32-Residual + FP16-RMSNorm & Standalone FP32->FP16 RMSNorm (ICL E=256/512)
-    # -----------------------------------------------------------------------
-    @triton.jit(do_not_specialize=("M",))
-    def _res_add_rmsnorm_f32_f16_kernel(
-        X_ptr, DELTA_ptr, NX_ptr,
-        M, eps,
-        E: tl.constexpr, DO_NORM: tl.constexpr, BLOCK_M: tl.constexpr,
-    ):
-        pid = tl.program_id(0).to(tl.int64)
-        offs_m = pid * BLOCK_M + tl.arange(0, BLOCK_M)
-        mask_m = offs_m < M
-        offs_e = tl.arange(0, E)
-        ptrs = offs_m[:, None] * E + offs_e[None, :]
-        x = tl.load(X_ptr + ptrs, mask=mask_m[:, None], other=0.0)
-        d = tl.load(DELTA_ptr + ptrs, mask=mask_m[:, None], other=0.0)
-        x_new = x + d.to(tl.float32)
-        tl.store(X_ptr + ptrs, x_new, mask=mask_m[:, None])
-        if DO_NORM:
-            rstd = inverse_rms(x_new, E, eps)
-            tl.store(NX_ptr + ptrs, (x_new * rstd[:, None]).to(d.dtype), mask=mask_m[:, None])
-
-    # -----------------------------------------------------------------------
-    # 12. Fused Online FlashAttention-LSE merge in place
+    # Fused Online FlashAttention-LSE merge in place
     # -----------------------------------------------------------------------
     @triton.jit(do_not_specialize=("N_rows",))
     def _lse_merge_inplace_kernel(
@@ -1208,7 +974,7 @@ if HAS_TRITON:
         tl.store(OACC_ptr + ptrs, o_new, mask=mask_r[:, None])
 
     # -----------------------------------------------------------------------
-    # 13. Fused HedgehogAttention (exact IEEE fp32, ZERO (B, H, L, F) VRAM!)
+    # Fused HedgehogAttention (exact IEEE fp32, ZERO (B, H, L, F) VRAM!)
     # -----------------------------------------------------------------------
     @triton.jit(do_not_specialize=("L",))
     def _hedgehog_attend_kernel(
@@ -1312,65 +1078,6 @@ if HAS_TRITON:
         tl.store(m_base + offs_hf, sum_p)
         tl.store(m_base + HALF_F + offs_hf, sum_m)
 
-    # -----------------------------------------------------------------------
-    # 14. Fused Regression Multi-Center Moments Value Packing: z (B, N) -> V (B, N, DH) fp16
-    # -----------------------------------------------------------------------
-    @triton.jit(do_not_specialize=("N",))
-    def _pack_reg_moments_v_kernel(
-        Z_ptr, C_ptr, S1_ptr, S2_ptr, SC_ptr, SC2_ptr, V_ptr,
-        N, KC: tl.constexpr, DH: tl.constexpr, BLOCK_N: tl.constexpr,
-    ):
-        pid_n = tl.program_id(0).to(tl.int64)
-        b = tl.program_id(1).to(tl.int64)
-        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
-        mask_n = offs_n < N
-        offs_d = tl.arange(0, DH)
-
-        z = tl.load(Z_ptr + b * N + offs_n, mask=mask_n, other=0.0).to(tl.float32)
-        s1 = tl.load(S1_ptr + b)
-        s2 = tl.load(S2_ptr + b)
-
-        # Map each channel d in [0..DH-1]:
-        # d==0: z/s1, d==1: z^2/s2, 2<=d<2+KC: (z-c[j])/sc[b,j], 2+KC<=d<2+2*KC: (z-c[j])^2/sc2[b,j], else 0
-        is_c1 = (offs_d >= 2) & (offs_d < 2 + KC)
-        is_c2 = (offs_d >= 2 + KC) & (offs_d < 2 + 2 * KC)
-        j_idx = tl.where(is_c1, offs_d - 2, tl.where(is_c2, offs_d - (2 + KC), 0))
-        c_val = tl.load(C_ptr + j_idx)
-        sc_val = tl.load(SC_ptr + b * KC + j_idx)
-        sc2_val = tl.load(SC2_ptr + b * KC + j_idx)
-
-        dz = z[:, None] - c_val[None, :]
-        val = tl.where(
-            offs_d[None, :] == 0, z[:, None] / s1,
-            tl.where(
-                offs_d[None, :] == 1, (z * z)[:, None] / s2,
-                tl.where(
-                    is_c1[None, :], dz / sc_val[None, :],
-                    tl.where(is_c2[None, :], (dz * dz) / sc2_val[None, :], 0.0),
-                ),
-            ),
-        )
-        tl.store(V_ptr + (b * N + offs_n[:, None]) * DH + offs_d[None, :],
-                 val.to(V_ptr.dtype.element_ty), mask=mask_n[:, None])
-
-    # -----------------------------------------------------------------------
-    # 15. In-place exact GELU for the ICL MLP.
-    # -----------------------------------------------------------------------
-    @triton.jit(do_not_specialize=("N_elems",))
-    def _gelu_inplace_kernel(
-        X_ptr, N_elems,
-        BLOCK: tl.constexpr,
-    ):
-        pid = tl.program_id(0).to(tl.int64)
-        offs = pid * BLOCK + tl.arange(0, BLOCK)
-        mask = offs < N_elems
-        x = tl.load(X_ptr + offs, mask=mask, other=0.0)
-        dt = x.dtype
-        xf = x.to(tl.float32)
-        y = 0.5 * xf * (1.0 + _erf(xf * 0.7071067811865475))
-        tl.store(X_ptr + offs, y.to(dt), mask=mask)
-
-
 def _match_w(w: torch.Tensor, dt: torch.dtype) -> torch.Tensor:
     return cached_wt(w) if w.dtype == dt else w.to(dt).t().contiguous()
 
@@ -1417,34 +1124,28 @@ def mlp_res_rmsnorm(nx: torch.Tensor, x: torch.Tensor, fc1, fc2, eps: float | No
         eps_val = torch.finfo(torch.float32).eps if eps is None else float(eps)
         cc, smem = _device_caps(x.device)
         if IS_HIP:
-            block_m, num_warps, num_stages = 64, 4, 1  # RDNA3 sweep (runs/infer_levers_20261205): parity with eager
+            block_m, num_warps, num_stages = 64, 4, 1
         elif E >= 128 and (cc < (8, 0) or smem < (80 << 10)):
             block_m, num_warps, num_stages = 32, 4, 1
         else:
             block_m = 64
             num_warps = 8 if E >= 128 else 4
             num_stages = _cap_stages(x.device, 3 if E >= 128 else 2)
-        if x.is_contiguous() and nx.is_contiguous() and x_out.is_contiguous() and (not do_norm or nx_out.is_contiguous()):
-            M = x.numel() // E
-            grid = (triton.cdiv(M, block_m),)
-            _mlp_res_rmsnorm_kernel[grid](
-                nx.reshape(M, E), x.reshape(M, E), w1_t, w2_t,
-                x_out.reshape(M, E), (nx_out if do_norm else x_out).reshape(M, E),
-                M, eps_val, E=E, H=H, DO_NORM=do_norm, BLOCK_M=block_m,
-                num_warps=num_warps, num_stages=num_stages,
-            )
+        nxo = nx_out if do_norm else x_out
+        buffers = (nx, x, x_out, nxo)
+        if all(t.is_contiguous() for t in buffers):
+            # Flatten dense batches to keep short rows in the same tile.
+            batches, rows = 1, x.numel() // E
+            strides = (0, E) * 4
         else:
-            assert x.ndim == 3 and x.stride(2) == 1 and nx.stride(2) == 1
-            Bm, N, _ = x.shape
-            nxo = nx_out if do_norm else x_out
-            grid = (triton.cdiv(N, block_m), Bm)
-            _mlp_res_rmsnorm_3d_kernel[grid](
-                nx, x, w1_t, w2_t, x_out, nxo, N, eps_val,
-                nx.stride(0), nx.stride(1), x.stride(0), x.stride(1),
-                x_out.stride(0), x_out.stride(1), nxo.stride(0), nxo.stride(1),
-                E=E, H=H, DO_NORM=do_norm, BLOCK_N=block_m,
-                num_warps=num_warps, num_stages=num_stages,
-            )
+            assert all(t.ndim == 3 and t.stride(2) == 1 for t in buffers)
+            batches, rows, _ = x.shape
+            strides = tuple(stride for t in buffers for stride in t.stride()[:2])
+        _mlp_res_rmsnorm_kernel[(triton.cdiv(rows, block_m), batches)](
+            nx, x, w1_t, w2_t, x_out, nxo, rows, eps_val, *strides,
+            E=E, H=H, DO_NORM=do_norm, BLOCK_N=block_m,
+            num_warps=num_warps, num_stages=num_stages,
+        )
         return (x_out, nx_out) if do_norm else x_out
     except Exception as exc:
         if _is_oom(exc):
@@ -1501,35 +1202,6 @@ def out_res_rmsnorm(o: torch.Tensor, x: torch.Tensor, out_lin, eps: float | None
         return _eager_out_res_rmsnorm(o, x, out_lin, eps, x_out, nx_out)
 
 
-def _eager_qproj_split(nx: torch.Tensor, q_lin, q_buf: torch.Tensor, H: int, D: int) -> torch.Tensor:
-    Bm, N, _ = nx.shape
-    w = q_lin.weight if q_lin.weight.dtype == nx.dtype else q_lin.weight.to(nx.dtype)
-    q = F.linear(nx, w).view(Bm, N, H, D).transpose(1, 2)
-    q_buf.copy_(q)
-    return q_buf
-
-
-def qproj_split(nx: torch.Tensor, q_lin, q_buf: torch.Tensor, H: int, D: int) -> torch.Tensor:
-    """Fused nx (Bm, N, E) @ W_q^T -> q_buf (Bm, H, N, D) without transpose copy."""
-    if not HAS_TRITON or "qproj_split" in _BROKEN_KERNELS:
-        return _eager_qproj_split(nx, q_lin, q_buf, H, D)
-    try:
-        Bm, N, E = nx.shape
-        wq_t = _match_w(q_lin.weight, nx.dtype)
-        block_n = 64
-        grid = (triton.cdiv(N, block_n), Bm)
-        _qproj_split_kernel[grid](
-            nx, wq_t, q_buf, N, nx.stride(0), nx.stride(1),
-            H=H, D=D, E=E, BLOCK_N=block_n, num_warps=4, num_stages=_cap_stages(nx.device, 2),
-        )
-        return q_buf
-    except Exception as exc:
-        if _is_oom(exc):
-            raise
-        _mark_broken("qproj_split", exc)
-        return _eager_qproj_split(nx, q_lin, q_buf, H, D)
-
-
 def _eager_kvproj_split(nx: torch.Tensor, kv_lin, k_buf: torch.Tensor, v_buf: torch.Tensor, H: int, D: int):
     Bm, N, E = nx.shape
     w = kv_lin.weight if kv_lin.weight.dtype == nx.dtype else kv_lin.weight.to(nx.dtype)
@@ -1560,54 +1232,6 @@ def kvproj_split(nx: torch.Tensor, kv_lin, k_buf: torch.Tensor, v_buf: torch.Ten
         return _eager_kvproj_split(nx, kv_lin, k_buf, v_buf, H, D)
 
 
-def _eager_out4d_res_rmsnorm(o4: torch.Tensor, x: torch.Tensor, out_lin, eps: float | None, H: int, D: int,
-                             x_out: torch.Tensor | None, nx_out: torch.Tensor | None):
-    Bm, N, E = x.shape
-    dt = x.dtype
-    eps_val = torch.finfo(torch.float32).eps if eps is None else float(eps)
-    o = o4.transpose(1, 2).reshape(Bm, N, E)
-    wo = out_lin.weight if out_lin.weight.dtype == dt else out_lin.weight.to(dt)
-    delta = F.linear(o, wo)
-    x_new = (x.float() + delta.float()).to(dt)
-    if x_out is None:
-        x_out = x
-    x_out.copy_(x_new)
-    nx_new = F.rms_norm(x_new.float(), (E,), None, eps_val).to(dt)
-    if nx_out is None:
-        nx_out = nx_new
-    else:
-        nx_out.copy_(nx_new)
-    return x_out, nx_out
-
-
-def out4d_res_rmsnorm(o4: torch.Tensor, x: torch.Tensor, out_lin, eps: float | None, H: int, D: int,
-                      x_out: torch.Tensor | None = None, nx_out: torch.Tensor | None = None):
-    """Fused 4D SDPA out (Bm, H, N, D) -> out_proj + res add + RMSNorm -> (Bm, N, E)."""
-    if not HAS_TRITON or "out4d_res_rmsnorm" in _BROKEN_KERNELS:
-        return _eager_out4d_res_rmsnorm(o4, x, out_lin, eps, H, D, x_out, nx_out)
-    try:
-        Bm, N, E = x.shape
-        wo_t = _match_w(out_lin.weight, x.dtype)
-        if x_out is None:
-            x_out = x
-        if nx_out is None:
-            nx_out = torch.empty_like(x)
-        eps_val = torch.finfo(torch.float32).eps if eps is None else float(eps)
-        block_n = 64
-        grid = (triton.cdiv(N, block_n), Bm)
-        _out4d_res_rmsnorm_kernel[grid](
-            o4, x, wo_t, x_out, nx_out, N, eps_val,
-            x.stride(0), x.stride(1), x_out.stride(0), x_out.stride(1), nx_out.stride(0), nx_out.stride(1),
-            H=H, D=D, E=E, BLOCK_N=block_n, num_warps=4, num_stages=_cap_stages(x.device, 2),
-        )
-        return x_out, nx_out
-    except Exception as exc:
-        if _is_oom(exc):
-            raise
-        _mark_broken("out4d_res_rmsnorm", exc)
-        return _eager_out4d_res_rmsnorm(o4, x, out_lin, eps, H, D, x_out, nx_out)
-
-
 def _eager_col_attn_out_res_rmsnorm(
     x: torch.Tensor, nx: torch.Tensor, kh: torch.Tensor, vh: torch.Tensor,
     q_lin, out_lin, eps1: float | None, H: int, D: int,
@@ -1621,7 +1245,7 @@ def _eager_col_attn_out_res_rmsnorm(
     q = F.linear(nx, wq).view(Bm, N, H, D).transpose(1, 2)
     k_ = kh if kh.dtype == dt else kh.to(dt)
     v_ = vh if vh.dtype == dt else vh.to(dt)
-    o4 = F.scaled_dot_product_attention(q, k_, v_)
+    o4 = batched_sdpa(q, k_, v_)
     delta = F.linear(o4.transpose(1, 2).reshape(Bm, N, E), wo)
     x_new = (x.float() + delta.float()).to(dt)
     if x_out is None:
@@ -1640,7 +1264,11 @@ def col_attn_out_res_rmsnorm(
     x_out: torch.Tensor | None = None, nx_out: torch.Tensor | None = None,
 ):
     """Fused ColumnStage Q-proj + exact attention (Lk in 16/32/64) + Out-proj + Res-add + RMSNorm (zero q/o buf)."""
-    if not HAS_TRITON or "col_attn_out_res_rmsnorm" in _BROKEN_KERNELS:
+    if (
+        not HAS_TRITON or "col_attn_out_res_rmsnorm" in _BROKEN_KERNELS
+        or kh.shape[2] not in (16, 32, 64) or D not in (16, 32)
+        or kh.stride(-1) != 1 or vh.stride(-1) != 1
+    ):
         return _eager_col_attn_out_res_rmsnorm(x, nx, kh, vh, q_lin, out_lin, eps1, H, D, x_out, nx_out)
     try:
         Bm, N, E = x.shape
@@ -1678,9 +1306,7 @@ def col_attn_out_res_rmsnorm(
         return _eager_col_attn_out_res_rmsnorm(x, nx, kh, vh, q_lin, out_lin, eps1, H, D, x_out, nx_out)
 
 
-def _eager_bcast_attn_k4(q_buf: torch.Tensor, ks: torch.Tensor, vs: torch.Tensor,
-                         q_col_off: int, out: torch.Tensor | None,
-                         cos: torch.Tensor | None, sin: torch.Tensor | None) -> torch.Tensor:
+def _eager_bcast_attention(q_buf, ks, vs, q_col_off, cos, sin):
     m, N = q_buf.shape[0], q_buf.shape[1]
     H, _, D = ks.shape[1], ks.shape[2], ks.shape[3]
     E = H * D
@@ -1694,47 +1320,7 @@ def _eager_bcast_attn_k4(q_buf: torch.Tensor, ks: torch.Tensor, vs: torch.Tensor
     q4 = q.permute(1, 2, 0, 3)  # (N, H, m, D)
     k4 = ks.float().expand(N, -1, -1, -1)
     v4 = vs.float().expand(N, -1, -1, -1)
-    o = F.scaled_dot_product_attention(q4, k4, v4).to(dt).permute(2, 0, 1, 3).reshape(m, N, E)
-    if out is None:
-        return o
-    out.copy_(o)
-    return out
-
-
-def bcast_attn_k4(q_buf: torch.Tensor, ks: torch.Tensor, vs: torch.Tensor,
-                  q_col_off: int = 0, out: torch.Tensor | None = None,
-                  cos: torch.Tensor | None = None, sin: torch.Tensor | None = None) -> torch.Tensor:
-    """Broadcast attention (Lk = 4) directly on q_buf (m, N, stride_n) -> out (m, N, E)."""
-    if not HAS_TRITON or "bcast_attn_k4" in _BROKEN_KERNELS:
-        return _eager_bcast_attn_k4(q_buf, ks, vs, q_col_off, out, cos, sin)
-    try:
-        m, N = q_buf.shape[0], q_buf.shape[1]
-        H, _, D = ks.shape[1], ks.shape[2], ks.shape[3]
-        E = H * D
-        if out is None:
-            out = torch.empty((m, N, E), device=q_buf.device, dtype=q_buf.dtype)
-        ks_sn = 0 if ks.shape[0] == 1 else ks.stride(0)
-        vs_sn = 0 if vs.shape[0] == 1 else vs.stride(0)
-        apply_rope = cos is not None and sin is not None
-        block_n = 32 if N <= 256 else 64
-        m_tile = 32
-        grid = (triton.cdiv(N, block_n), triton.cdiv(m, m_tile), H)
-        _bcast_attn_k4_kernel[grid](
-            q_buf, ks, vs, cos if apply_rope else q_buf, sin if apply_rope else q_buf, out,
-            m, N,
-            q_buf.stride(0), q_buf.stride(1), q_col_off,
-            ks_sn, ks.stride(1), ks.stride(2),
-            vs_sn, vs.stride(1), vs.stride(2),
-            out.stride(0), out.stride(1),
-            1.0 / math.sqrt(D),
-            D=D, APPLY_ROPE=apply_rope, BLOCK_N=block_n, M_TILE=m_tile, num_warps=4,
-        )
-        return out
-    except Exception as exc:
-        if _is_oom(exc):
-            raise
-        _mark_broken("bcast_attn_k4", exc)
-        return _eager_bcast_attn_k4(q_buf, ks, vs, q_col_off, out, cos, sin)
+    return batched_sdpa(q4, k4, v4).to(dt).permute(2, 0, 1, 3).reshape(m, N, E)
 
 
 def _eager_bcast_out_res_rmsnorm_k4(
@@ -1745,7 +1331,7 @@ def _eager_bcast_out_res_rmsnorm_k4(
 ):
     dt = x.dtype
     eps_val = torch.finfo(torch.float32).eps if eps1 is None else float(eps1)
-    o = _eager_bcast_attn_k4(q_buf, ks, vs, q_col_off, None, cos, sin)
+    o = _eager_bcast_attention(q_buf, ks, vs, q_col_off, cos, sin)
     wo = out_lin.weight if out_lin.weight.dtype == dt else out_lin.weight.to(dt)
     delta = F.linear(o, wo)
     x_new = (x.float() + delta.float()).to(dt)
@@ -1819,7 +1405,7 @@ def _eager_gather_attn_q4(
     if ks is not None and vs is not None:
         k = torch.cat([ks.float(), k], dim=2)
         v = torch.cat([vs.float(), v], dim=2)
-    o = F.scaled_dot_product_attention(qs.float(), k, v).to(qs.dtype).transpose(1, 2).reshape(N, 4, E)
+    o = batched_sdpa(qs.float(), k, v).to(qs.dtype).transpose(1, 2).reshape(N, 4, E)
     if out is None:
         return o
     out.copy_(o)
@@ -1914,56 +1500,6 @@ def rope_perm_kv(kvq: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
             raise
         _mark_broken("rope_perm_kv", exc)
         return _eager_rope_perm_kv(kvq, cos, sin, k_out, v_out, k_col_off, v_col_off)
-
-
-def _eager_add_rowvec_rmsnorm(x_mne: torch.Tensor, v_ne: torch.Tensor, eps: float | None,
-                              do_rms: bool, x_out: torch.Tensor | None, nx_out: torch.Tensor | None):
-    dt = x_mne.dtype
-    eps_val = torch.finfo(torch.float32).eps if eps is None else float(eps)
-    x_new = (x_mne.float() + v_ne[None].float()).to(dt)
-    if x_out is None:
-        x_out = x_mne
-    x_out.copy_(x_new)
-    if do_rms:
-        nx_new = F.rms_norm(x_new.float(), (x_mne.shape[-1],), None, eps_val).to(dt)
-        if nx_out is None:
-            nx_out = nx_new
-        else:
-            nx_out.copy_(nx_new)
-        return x_out, nx_out
-    return x_out
-
-
-def add_rowvec_rmsnorm(x_mne: torch.Tensor, v_ne: torch.Tensor, eps: float | None,
-                       do_rms: bool = True, x_out: torch.Tensor | None = None,
-                       nx_out: torch.Tensor | None = None):
-    """x_out[j, n, :] = x_mne[j, n, :] + v_ne[n, :] and optional RMSNorm -> nx_out."""
-    if not HAS_TRITON or "add_rowvec_rmsnorm" in _BROKEN_KERNELS:
-        return _eager_add_rowvec_rmsnorm(x_mne, v_ne, eps, do_rms, x_out, nx_out)
-    try:
-        m, nr, E = x_mne.shape
-        if x_out is None:
-            x_out = x_mne
-        if do_rms and nx_out is None:
-            nx_out = torch.empty_like(x_mne)
-        eps_val = torch.finfo(torch.float32).eps if eps is None else float(eps)
-        block_n = 64
-        nxo = nx_out if do_rms else x_out
-        grid = (triton.cdiv(nr, block_n), m)
-        _add_rowvec_rmsnorm_kernel[grid](
-            x_mne, v_ne, x_out, nxo,
-            nr, eps_val,
-            x_mne.stride(0), x_mne.stride(1),
-            x_out.stride(0), x_out.stride(1),
-            nxo.stride(0), nxo.stride(1),
-            E=E, DO_RMS=do_rms, BLOCK_N=block_n, num_warps=4,
-        )
-        return (x_out, nx_out) if do_rms else x_out
-    except Exception as exc:
-        if _is_oom(exc):
-            raise
-        _mark_broken("add_rowvec_rmsnorm", exc)
-        return _eager_add_rowvec_rmsnorm(x_mne, v_ne, eps, do_rms, x_out, nx_out)
 
 
 def can_fuse_cell_embed(cells_mod, dtype: torch.dtype, d, catg, stride: int, allow_cat: bool = False) -> bool:
@@ -2329,99 +1865,6 @@ def split_softmax_scaling(
         return _eager_split_softmax_scaling(q_src, scaling_mod, n_keys, q_col_off, out)
 
 
-def _eager_kv_split_2d(
-    src: torch.Tensor, H: int, D: int, k_col_off: int, v_col_off: int | None,
-    k_out: torch.Tensor | None, v_out: torch.Tensor | None,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    B, L = src.shape[0], src.shape[1]
-    E = H * D
-    if v_col_off is None:
-        v_col_off = k_col_off + E
-    k = src[:, :, k_col_off : k_col_off + E].contiguous().view(B, L, H, D).transpose(1, 2)
-    v = src[:, :, v_col_off : v_col_off + E].contiguous().view(B, L, H, D).transpose(1, 2)
-    if k_out is None:
-        k_out = k.contiguous()
-    else:
-        k_out.copy_(k)
-    if v_out is None:
-        v_out = v.contiguous()
-    else:
-        v_out.copy_(v)
-    return k_out, v_out
-
-
-def kv_split_2d(
-    src: torch.Tensor, H: int, D: int, k_col_off: int = 0, v_col_off: int | None = None,
-    k_out: torch.Tensor | None = None, v_out: torch.Tensor | None = None,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Fused (B, L, stride) -> contiguous K, V (B, H, L, D)."""
-    if not HAS_TRITON or "kv_split_2d" in _BROKEN_KERNELS:
-        return _eager_kv_split_2d(src, H, D, k_col_off, v_col_off, k_out, v_out)
-    try:
-        B, L = src.shape[0], src.shape[1]
-        if v_col_off is None:
-            v_col_off = k_col_off + H * D
-        if k_out is None:
-            k_out = torch.empty((B, H, L, D), device=src.device, dtype=src.dtype)
-        if v_out is None:
-            v_out = torch.empty((B, H, L, D), device=src.device, dtype=src.dtype)
-        block_l = 64
-        grid = (triton.cdiv(L, block_l), B * H)
-        _kv_split_2d_kernel[grid](
-            src, k_out, v_out, L, src.stride(0), src.stride(1), k_col_off, v_col_off,
-            H=H, D=D, BLOCK_L=block_l, num_warps=4, num_stages=_cap_stages(src.device, 2),
-        )
-        return k_out, v_out
-    except Exception as exc:
-        if _is_oom(exc):
-            raise
-        _mark_broken("kv_split_2d", exc)
-        return _eager_kv_split_2d(src, H, D, k_col_off, v_col_off, k_out, v_out)
-
-
-def _eager_res_add_rmsnorm_f32_f16(
-    x_f32: torch.Tensor, delta_f16: torch.Tensor, eps: float | None,
-    do_norm: bool, nx_out: torch.Tensor | None,
-):
-    x_f32.add_(delta_f16.float())
-    if do_norm:
-        eps_val = torch.finfo(torch.float32).eps if eps is None else float(eps)
-        nx = F.rms_norm(x_f32, (x_f32.shape[-1],), None, eps_val).to(delta_f16.dtype)
-        if nx_out is None:
-            nx_out = nx
-        else:
-            nx_out.copy_(nx)
-        return x_f32, nx_out
-    return x_f32
-
-
-def res_add_rmsnorm_f32_f16(
-    x_f32: torch.Tensor, delta_f16: torch.Tensor, eps: float | None,
-    do_norm: bool = True, nx_out: torch.Tensor | None = None,
-):
-    """Exact fp32 in-place residual add x_f32 += delta_f16 and optional fp16 FoldedRMSNorm -> nx_out."""
-    if not HAS_TRITON or "res_add_rmsnorm_f32_f16" in _BROKEN_KERNELS:
-        return _eager_res_add_rmsnorm_f32_f16(x_f32, delta_f16, eps, do_norm, nx_out)
-    try:
-        E = x_f32.shape[-1]
-        M = x_f32.numel() // E
-        if do_norm and nx_out is None:
-            nx_out = torch.empty_like(delta_f16)
-        eps_val = torch.finfo(torch.float32).eps if eps is None else float(eps)
-        block_m = 32 if E >= 512 else 64
-        grid = (triton.cdiv(M, block_m),)
-        _res_add_rmsnorm_f32_f16_kernel[grid](
-            x_f32.reshape(M, E), delta_f16.reshape(M, E), (nx_out if do_norm else delta_f16).reshape(M, E),
-            M, eps_val, E=E, DO_NORM=do_norm, BLOCK_M=block_m, num_warps=4,
-        )
-        return (x_f32, nx_out) if do_norm else x_f32
-    except Exception as exc:
-        if _is_oom(exc):
-            raise
-        _mark_broken("res_add_rmsnorm_f32_f16", exc)
-        return _eager_res_add_rmsnorm_f32_f16(x_f32, delta_f16, eps, do_norm, nx_out)
-
-
 def _folded_norm(name, x, eps, dtype, out):
     if HAS_TRITON and name not in _BROKEN_KERNELS:
         try:
@@ -2573,68 +2016,3 @@ def hedgehog_build_state_kv(kv_raw: torch.Tensor, attn_mod, k_col_off: int = 0, 
             raise
         _mark_broken("hedgehog_build_state_kv", exc)
         return _eager_hedgehog_build_state_kv(kv_raw, attn_mod, k_col_off, v_col_off)
-
-
-def _eager_pack_reg_moments_v(
-    zf: torch.Tensor, c: torch.Tensor, s1: torch.Tensor, s2: torch.Tensor,
-    sc: torch.Tensor, sc2: torch.Tensor, head_dim: int, dtype: torch.dtype,
-) -> torch.Tensor:
-    B, N = zf.shape
-    kc = c.shape[0]
-    s1_ = s1.reshape(B, 1, 1)
-    s2_ = s2.reshape(B, 1, 1)
-    sc_ = sc.reshape(B, 1, kc)
-    sc2_ = sc2.reshape(B, 1, kc)
-    dz = zf[..., None] - c
-    v = torch.cat([zf[..., None] / s1_, (zf * zf)[..., None] / s2_, dz / sc_, (dz * dz) / sc2_], dim=-1)
-    if v.shape[-1] < head_dim:
-        v = F.pad(v, (0, head_dim - v.shape[-1]))
-    return v.to(dtype)
-
-
-def pack_reg_moments_v(
-    zf: torch.Tensor, c: torch.Tensor, s1: torch.Tensor, s2: torch.Tensor,
-    sc: torch.Tensor, sc2: torch.Tensor, head_dim: int, dtype: torch.dtype,
-) -> torch.Tensor:
-    """Pack shifted regression moment basis into (B, N, head_dim) fp16/bf16 in one Triton kernel."""
-    if not HAS_TRITON or "pack_reg_moments_v" in _BROKEN_KERNELS:
-        return _eager_pack_reg_moments_v(zf, c, s1, s2, sc, sc2, head_dim, dtype)
-    try:
-        B, N = zf.shape
-        kc = c.shape[0]
-        v = torch.empty((B, N, head_dim), device=zf.device, dtype=dtype)
-        block_n = 256
-        grid = (triton.cdiv(N, block_n), B)
-        _pack_reg_moments_v_kernel[grid](
-            zf.contiguous(), c.contiguous(), s1.reshape(B).contiguous(), s2.reshape(B).contiguous(),
-            sc.reshape(B, kc).contiguous(), sc2.reshape(B, kc).contiguous(), v,
-            N, KC=kc, DH=head_dim, BLOCK_N=block_n, num_warps=4,
-        )
-        return v
-    except Exception as exc:
-        if _is_oom(exc):
-            raise
-        _mark_broken("pack_reg_moments_v", exc)
-        return _eager_pack_reg_moments_v(zf, c, s1, s2, sc, sc2, head_dim, dtype)
-
-
-def _eager_gelu_inplace(x: torch.Tensor) -> torch.Tensor:
-    x.copy_(F.gelu(x.float()).to(x.dtype))
-    return x
-
-
-def gelu_inplace(x: torch.Tensor) -> torch.Tensor:
-    """Exact in-place GELU on contiguous CUDA fp16/bf16 tensor (avoids temp allocation in ICL MLP)."""
-    if not HAS_TRITON or "gelu_inplace" in _BROKEN_KERNELS:
-        return _eager_gelu_inplace(x)
-    try:
-        N_elems = x.numel()
-        block = 1024
-        grid = (triton.cdiv(N_elems, block),)
-        _gelu_inplace_kernel[grid](x.reshape(N_elems), N_elems, BLOCK=block, num_warps=4)
-        return x
-    except Exception as exc:
-        if _is_oom(exc):
-            raise
-        _mark_broken("gelu_inplace", exc)
-        return _eager_gelu_inplace(x)

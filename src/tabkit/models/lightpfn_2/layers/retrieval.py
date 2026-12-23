@@ -11,7 +11,6 @@ from ..._lightpfn_shared.layers import (
     SoftmaxScaling,
     fuse_enabled,
 )
-from . import _triton_ops as _triton
 
 
 class RetrievalDecoder(nn.Module):
@@ -101,18 +100,13 @@ class RetrievalDecoder(nn.Module):
                     dmax = torch.maximum((zmax - c[None, :]).abs(), (zmin - c[None, :]).abs())
                     sc = (dmax / 16384.0).clamp_min(1.0)[:, None, :]
                     sc2 = (dmax.square() / 16384.0).clamp_min(1.0)[:, None, :]
-                    if _triton.triton_enabled("triton_dec") and self.head_dim in (64, 128):
-                        v = _triton.pack_reg_moments_v(zf, c, s1, s2, sc, sc2, self.head_dim, dt)
-                        v = v[:, None].expand(-1, self.n_heads, -1, -1)
-                    else:
-                        z2 = zf * zf
-                        dz = zf[..., None] - c
-                        dz2 = dz * dz
-                        v = torch.cat([zf[..., None] / s1[..., None], z2[..., None] / s2[..., None],
-                                       dz / sc, dz2 / sc2], -1)
-                        if v.shape[-1] < self.head_dim:
-                            v = F.pad(v, (0, self.head_dim - v.shape[-1]))
-                        v = v[:, None].expand(-1, self.n_heads, -1, -1).to(dt)
+                    # Pack the shifted moments once, then share the basis across heads.
+                    dz = zf[..., None] - c
+                    v = torch.cat([zf[..., None] / s1[..., None], zf.square()[..., None] / s2[..., None],
+                                   dz / sc, dz.square() / sc2], -1)
+                    if v.shape[-1] < self.head_dim:
+                        v = F.pad(v, (0, self.head_dim - v.shape[-1]))
+                    v = v.to(dt)[:, None].expand(-1, self.n_heads, -1, -1)
                     out = F.scaled_dot_product_attention(q.to(dt), k.to(dt), v).float().mean(1)
                     mu0 = out[..., :1] * s1[:, None]
                     m20 = out[..., 1:2] * s2[:, None]

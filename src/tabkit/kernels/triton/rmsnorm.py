@@ -195,7 +195,7 @@ def head_norm(x, weight, eps, *, rope, vectorized, sequence_dim, interleaved, fp
 
 # Folded RMSNorm adapted from LightPFN 2.0.1 (Apache-2.0). See models/lightpfn_2/NOTICE.
 @triton.jit(do_not_specialize=["rows"])
-def _folded(x, out, rows, eps, batch_stride, row_stride,
+def _folded(x, out, update, rows, eps, batch_stride, row_stride,
             width: tl.constexpr, block: tl.constexpr):
     batch = tl.program_id(1).to(tl.int64)
     row = tl.program_id(0).to(tl.int64) * block + tl.arange(0, block)
@@ -203,12 +203,14 @@ def _folded(x, out, rows, eps, batch_stride, row_stride,
     mask = row[:, None] < rows
     src = batch * batch_stride + row[:, None] * row_stride + col
     value = tl.load(x + src, mask, 0.).to(tl.float32)
+    if update is not None:
+        value = add_residual(value, update, x, src, mask)
     scale = inverse_rms(value, width, eps)
     dst = (batch * rows + row[:, None]) * width + col
     tl.store(out + dst, value * scale[:, None], mask)
 
 
-def folded(x, out, eps):
+def folded(x, out, eps, *, update=None):
     width = x.size(-1)
     if x.is_contiguous():
         batches, rows, batch_stride, row_stride = 1, x.numel() // width, 0, width
@@ -218,6 +220,6 @@ def folded(x, out, eps):
     block = 32 if width >= 512 else 64
     with torch.cuda.device(x.device):
         _folded[(triton.cdiv(rows, block), batches)](
-            x, out, rows, eps, batch_stride, row_stride, width, block, num_warps=4,
+            x, out, update, rows, eps, batch_stride, row_stride, width, block, num_warps=4,
         )
     return out

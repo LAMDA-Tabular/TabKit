@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..kernels.triton import can_fuse
-from ._backends import aligned_residual, observe
+from ._backends import aligned_residual, has_forward_hooks, observe
 
 
 @cache
@@ -19,27 +19,21 @@ def _kernel():
     return layer_norm
 
 
-def try_layer_norm(x, weight, bias, eps, *, half_output=False, update=None):
-    """Return a fused result or None. Explicit half output is for FP16 residual paths."""
+def try_layer_norm(x, weight, bias, eps, *, update=None, autocast_output=False):
+    """Optionally store projection inputs in the autocast dtype after FP32 normalization."""
     if not can_fuse(x) or weight is None or not x.ndim or not x.numel():
         return None
-    if update is not None and (half_output or not aligned_residual(x, update)):
+    if update is not None and not aligned_residual(x, update):
         return None
     dim = x.size(-1)
-    if half_output:
-        if (
-            x.dtype != torch.float16 or not x.is_contiguous() or bias is None
-            or not 16 <= dim <= 4096 or dim & (dim - 1)
-        ):
-            return None
-    elif dim not in (64, 128, 256, 512, 1024) or not (
+    if dim not in (64, 128, 256, 512, 1024) or not (
         x.dtype == torch.float32
         or (x.dtype in (torch.float16, torch.bfloat16) and torch.is_autocast_enabled("cuda"))
     ):
         return None
     if any(
         t.device != x.device or t.shape != (dim,) or not t.is_contiguous()
-        or (not half_output and (t.dtype != torch.float32 or t.storage_offset() % 4))
+        or t.dtype != torch.float32 or t.storage_offset() % 4
         for t in (weight, bias) if t is not None
     ):
         return None
@@ -50,21 +44,24 @@ def try_layer_norm(x, weight, bias, eps, *, half_output=False, update=None):
     if x.dtype == torch.float32 and x.storage_offset() % 4:
         return None
     observe("layernorm", "triton")
+    dtype = torch.float32
+    if autocast_output and torch.is_autocast_enabled("cuda"):
+        dtype = torch.get_autocast_dtype("cuda")
     if update is not None:
         residual = torch.empty_like(x, dtype=torch.promote_types(x.dtype, update.dtype))
-        normalized = kernel(x, weight, bias, float(eps), update=update, residual=residual)
+        normalized = kernel(x, weight, bias, float(eps), update=update, residual=residual, output_dtype=dtype)
         observe("add_layernorm", "triton")
         return residual, normalized
-    return kernel(x, weight, bias, float(eps), half_output=half_output)
+    return kernel(x, weight, bias, float(eps), output_dtype=dtype)
 
 
-def layer_norm(x, normalized_shape, weight=None, bias=None, eps=1e-5, *, backend="torch"):
-    """Match F.layer_norm, with optional inference-only CUDA acceleration."""
+def layer_norm(x, normalized_shape, weight=None, bias=None, eps=1e-5, *, backend="torch", autocast_output=False):
+    """Only opt into a fused output cast when every consumer is an autocast projection."""
     if isinstance(normalized_shape, int):
         normalized_shape = (normalized_shape,)
     if backend in ("auto", "triton"):
         if x.ndim and tuple(normalized_shape) == (x.size(-1),):
-            result = try_layer_norm(x, weight, bias, eps)
+            result = try_layer_norm(x, weight, bias, eps, autocast_output=autocast_output)
             if result is not None:
                 return result
         if backend == "triton":
@@ -82,7 +79,11 @@ class LayerNorm(nn.LayerNorm):
     """Identical parameters to nn.LayerNorm. By default use eager PyTorch."""
 
     layernorm_backend = "torch"
+    autocast_output = False
 
     def forward(self, x):
-        return layer_norm(x, self.normalized_shape, self.weight, self.bias, self.eps,
-                          backend=self.layernorm_backend)
+        return layer_norm(
+            x, self.normalized_shape, self.weight, self.bias, self.eps,
+            backend=self.layernorm_backend,
+            autocast_output=self.autocast_output and not self.training and not has_forward_hooks(self),
+        )

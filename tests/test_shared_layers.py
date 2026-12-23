@@ -243,11 +243,11 @@ def test_residual_norms_preserve_rounding_and_storage():
     pytest.importorskip("triton")
     if torch.version.cuda is None or torch.cuda.get_device_capability() < (8, 0):
         pytest.skip("requires NVIDIA compute capability 8.0+")
-    from tabkit.nn.residual import try_add_autocast_rms_norm
+    from tabkit.nn.residual import add_folded_rms_norm_, try_add_autocast_rms_norm
     from tabkit.nn.rmsnorm import AutocastRMSNorm
 
     with torch.autocast("cuda"), record_inference() as trace:
-        for width in (64, 256, 1024):
+        for width in (64, 128, 256, 1024):
             norm = LayerNorm(width, bias=width != 256, device="cuda")
             norm.layernorm_backend = "auto"
             rms = AutocastRMSNorm(width, device="cuda")
@@ -255,6 +255,16 @@ def test_residual_norms_preserve_rounding_and_storage():
             x = torch.randn(37, width, device="cuda")
             update = torch.randn_like(x, dtype=torch.float16)
             residual = x + update
+            if width == 256:
+                scratch = x.clone()
+                summed, normalized = add_folded_rms_norm_(scratch, update, 1e-5, backend="auto")
+                assert summed is scratch and torch.equal(summed, residual)
+                reference = folded_rms_norm(residual, 1e-5, output_dtype=update.dtype, backend="triton")
+                torch.testing.assert_close(normalized, reference, rtol=0, atol=0)
+                plain = torch.nn.RMSNorm(width, eps=1e-5, device="cuda")
+                summed, normalized = try_add_autocast_rms_norm(x, update, plain, inplace=False, backend="auto")
+                assert torch.equal(summed, residual)
+                torch.testing.assert_close(normalized, plain(residual).half())
             summed, value = add_rms_norm(x, update, rms.weight, backend="auto", inplace=True)
             assert summed is x and torch.equal(summed, residual)
             torch.testing.assert_close(value, rms_norm(residual, rms.weight, backend="auto"))
@@ -266,6 +276,16 @@ def test_residual_norms_preserve_rounding_and_storage():
             summed, value = add_layer_norm(half, update, norm)
             assert torch.equal(summed, expected)
             torch.testing.assert_close(value, norm(expected))
+            # Fusing a projection's input cast must leave the residual in FP32.
+            norm.eval()
+            reference = norm(x).half()
+            reference_sum = norm(x + update).half()
+            norm.autocast_output = True
+            summed, value = add_layer_norm(x, update, norm)
+            assert summed.dtype == x.dtype and torch.equal(summed, x + update)
+            assert value.dtype == torch.float16 and torch.equal(value, reference_sum)
+            projected = norm(x)
+            assert projected.dtype == torch.float16 and torch.equal(projected, reference)
     assert trace.operator_backends["add_rmsnorm"] == trace.operator_backends["add_layernorm"] == {"triton"}
 
 

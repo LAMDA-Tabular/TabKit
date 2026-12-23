@@ -224,7 +224,7 @@ def _train_rows_buffered(model: "LightPFN", X, stats, y_slots, d, has_padding, c
                 xm = buf_2d[:, i:i1]
                 nxm = nx_ref if nr == rows_ref else torch.empty((m, nr, E), device=X.device, dtype=dt_amp)
                 model.refine.forward_mne(xm, None, nx_mne=nxm, has_nx=False)
-                _triton.add_rowvec_rmsnorm(xm, lbl1_flat[i:i1], None, do_rms=False, x_out=xm)
+                xm.add_(lbl1_flat[i:i1])
             del nx_ref, lbl1, lbl1_flat
             eps_cr0 = model.col_refine.cell_blocks[0].norm_q.eps
             reuse_row_nx = (
@@ -441,14 +441,8 @@ def _train_rows_streaming(model: "LightPFN", X, stats, y_slots, d, has_padding, 
     )
     if use_fast_mne:
         rows_mne = min(n, max(64, min(256, (131072 // max(1, m)) // 32 * 32)))
-        H_c = model.col.cell_blocks[0].attn.n_heads
-        D_c = E // H_c
-        need_o_full = model.refine.broadcast[0].attn.head_dim not in (16, 32)
-        need_q_full = not (col_kv[0][0].shape[2] in (16, 32, 64) and D_c in (16, 32))
         x_full = torch.empty((m, rows_mne, E), device=X.device, dtype=dt_amp)
         nx_full = torch.empty((m, rows_mne, E), device=X.device, dtype=dt_amp)
-        o_full = torch.empty((m, rows_mne, E), device=X.device, dtype=dt_amp) if need_o_full else None
-        q_full = torch.empty((m, H_c, rows_mne, D_c), device=X.device, dtype=dt_amp) if need_q_full else None
         eps_col0 = model.col.cell_blocks[0].norm_q.eps
         eps_cr0 = model.col_refine.cell_blocks[0].norm_q.eps
         eps_ref0 = model.refine.broadcast[0].norm_q.eps
@@ -459,8 +453,6 @@ def _train_rows_streaming(model: "LightPFN", X, stats, y_slots, d, has_padding, 
             nr = r1 - r0
             xm = x_full if nr == rows_mne else torch.empty((m, nr, E), device=X.device, dtype=dt_amp)
             nxm = nx_full if nr == rows_mne else torch.empty((m, nr, E), device=X.device, dtype=dt_amp)
-            ob = (o_full if nr == rows_mne else torch.empty((m, nr, E), device=X.device, dtype=dt_amp)) if need_o_full else None
-            qb = (q_full if nr == rows_mne else torch.empty((m, H_c, nr, D_c), device=X.device, dtype=dt_amp)) if need_q_full else None
             if can_fused_embed:
                 _embed_train_mne(model, X, stats, y_slots, labels[0], sl, 0, m, dt_amp,
                                       out_buf=xm, nx_buf=nxm, do_rms=True, eps_rms=eps_col0)
@@ -471,12 +463,13 @@ def _train_rows_streaming(model: "LightPFN", X, stats, y_slots, d, has_padding, 
                         else labels[0][:, sl].to(c.dtype))
                 xm.copy_((c + lbl0[:, :, None])[0].transpose(0, 1))
                 has_nx = False
-            model.col.query_mne(xm, col_kv, nx_mne=nxm, q_buf=qb, has_nx=has_nx, return_nx=True)
-            model.refine.forward_mne(xm, None, nx_mne=nxm, o_buf=ob,
+            model.col.query_mne(xm, col_kv, nx_mne=nxm, has_nx=has_nx, return_nx=True)
+            model.refine.forward_mne(xm, None, nx_mne=nxm,
                                     has_nx=(eps_col0 == eps_ref0))
             lbl1 = (model.col_refine.y_emb(y_slots[0, sl]) if labels[1] is None else labels[1][0, sl]).to(dt_amp)
-            _triton.add_rowvec_rmsnorm(xm, lbl1, eps_cr0, do_rms=True, x_out=xm, nx_out=nxm)
-            return xm, nxm, qb
+            xm.add_(lbl1)
+            _triton.rmsnorm_3d(xm, eps_cr0, out=nxm)
+            return xm, nxm
 
         # Pass 2: col_refine inducing blocks via unified (m, nr, E) + kvproj_split + FlashAttention-LSE.
         col_refine_kv = []
@@ -494,11 +487,11 @@ def _train_rows_streaming(model: "LightPFN", X, stats, y_slots, d, has_padding, 
             for i in range(0, n_ind, rows_mne):
                 i1 = min(n_ind, i + rows_mne)
                 nr = i1 - i
-                xm, nxm, qb = fill_refined_mne(i, i1, sel)
+                xm, nxm = fill_refined_mne(i, i1, sel)
                 if b_idx > 0:
                     model.col_refine.query_mne(
                         xm, col_refine_kv, blocks=model.col_refine.cell_blocks[:b_idx],
-                        nx_mne=nxm, q_buf=qb, has_nx=True, return_nx=share_kv_norm,
+                        nx_mne=nxm, has_nx=True, return_nx=share_kv_norm,
                     )
                 if use_kv_tri:
                     kc_buf = k_p2 if nr == rows_mne else torch.empty((m, H, nr, D), device=X.device, dtype=dt_amp)
@@ -547,12 +540,12 @@ def _train_rows_streaming(model: "LightPFN", X, stats, y_slots, d, has_padding, 
         row_parts = []
         for i in range(0, n, rows_mne):
             i1 = min(n, i + rows_mne)
-            xm, nxm, qb = fill_refined_mne(i, i1)
-            model.col_refine.query_mne(xm, col_refine_kv, nx_mne=nxm, q_buf=qb, has_nx=True,
+            xm, nxm = fill_refined_mne(i, i1)
+            model.col_refine.query_mne(xm, col_refine_kv, nx_mne=nxm, has_nx=True,
                                       return_nx=reuse_row_nx)
             (row_parts.append if sink is None else sink)(
                 model.row.forward_mne(xm, None, cn=nxm if reuse_row_nx else None))
-        del x_full, nx_full, o_full, q_full
+        del x_full, nx_full
         return (torch.cat(row_parts, 1) if sink is None else None), col_kv, col_refine_kv
 
     # Pass 2 (portable fallback): column stage 2 (col_refine) via row-chunked online softmax.

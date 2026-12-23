@@ -142,6 +142,9 @@ class LatticeBaseEstimator(BaseEstimator):
             with torch.no_grad():
                 self.fastpath_enabled_ = fastpath.install(
                     model, use_amp=use_amp, allow_kv_cache=kv,
+                    # Lattice views batch equal-width tables. The row stack
+                    # removes the reserved CLS slots before replaying columns.
+                    unpadded_columns=kv and self._use_lattice_preprocessing(),
                 )
         except RuntimeError:
             return False

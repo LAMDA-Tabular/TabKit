@@ -5,7 +5,7 @@ from torch import Tensor, nn
 
 from .layers.attention import Attention
 from .layers.feedforward import FeedForward
-from .layers.normalization import create_norm, feedforward_residual, large_residual
+from .layers.normalization import create_norm
 from .model_config import EXPANSION, ROW_HEADS, ROW_LATENTS, ModelConfig
 
 
@@ -44,13 +44,7 @@ class RowLayer(nn.Module):
         query = self.broadcast_norm(combined)
         # A distinct, packed K/V view keeps the original projection layout even on latent-only replay.
         context = query[..., :ROW_LATENTS, :].contiguous()
-        if large_residual(combined, extra_elements=0 if keep_features else features.numel()):
-            update = self.broadcast(query, context, full_query_count=full_query_count)
-            del query, context
-            combined, normalized = feedforward_residual(combined, update, self.feedforward_norm, prefix=ROW_LATENTS)
-            del update
-            latents = combined[..., :ROW_LATENTS, :] + self.feedforward(normalized)
-            return latents, combined, broadcast_latents
+        # Only the four latent tokens enter the feedforward layer.
         combined = combined + self.broadcast(query, context, full_query_count=full_query_count)
         del query, context
         latents = combined[..., :ROW_LATENTS, :]

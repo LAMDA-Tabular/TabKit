@@ -13,6 +13,8 @@ from .kv_cache import KVCache, KVCacheEntry
 class InducedSelfAttentionBlock(nn.Module):
     """Summarize the support rows with learned vectors, then update every row."""
 
+    share_kv_projection = False
+
     def __init__(
         self,
         attention_block: type[nn.Module],
@@ -44,11 +46,11 @@ class InducedSelfAttentionBlock(nn.Module):
         vectors = self.ind_vectors.expand(*src.shape[:-2], -1, -1)
         if train_size is None:
             return self.multihead_attn1(vectors, src, src)
-        # The projection kernel checks object identity. Keep the two support views
-        # distinct to preserve the original separate K and V projections.
-        return self.multihead_attn1(
-            vectors, src[..., :train_size, :], src[..., :train_size, :]
-        )
+        # Identical objects allow one pre-norm and a packed KV projection.
+        # Preserve separate projections for training and families that rely on their rounding.
+        support = src[..., :train_size, :]
+        shared = self.share_kv_projection and not self.training and not torch.is_grad_enabled()
+        return self.multihead_attn1(vectors, support, support if shared else src[..., :train_size, :])
 
     def forward_unpadded(self, src: Tensor, train_size: int | None = None) -> Tensor:
         """Run induced attention without checking for padded columns on the host."""

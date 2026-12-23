@@ -11,10 +11,7 @@ from ..._lightpfn_shared.layers import (
     fuse_enabled,
 )
 from . import _triton_ops as _triton
-from . import blocks as _layers
-from .blocks import (
-    Block,
-)
+from .blocks import Block
 
 
 class ColumnStage(nn.Module):
@@ -71,8 +68,7 @@ class ColumnStage(nn.Module):
                         and not hasattr(cb.attn, "q_norm") and cb.attn.scaling is None
                         for cb in self.cell_blocks)
                 and _triton.triton_enabled("triton_col")
-                and not _triton.any_broken("col_attn_out_res_rmsnorm", "mlp_res_rmsnorm", "rmsnorm_3d",
-                                           "qproj_split", "out4d_res_rmsnorm"))
+                and not _triton.any_broken("col_attn_out_res_rmsnorm", "mlp_res_rmsnorm", "rmsnorm_3d"))
 
     def _can_triton_context_mne(self, x):
         return (self._can_triton_mne(x) and fuse_enabled("colnorm")
@@ -82,126 +78,61 @@ class ColumnStage(nn.Module):
                         and ib.attn.n_heads == cb.attn.n_heads and ib.attn.head_dim in (16, 32)
                         for ib, cb in zip(self.ind_blocks, self.cell_blocks)))
 
-    def query_mne(self, x_mne, col_kv, *, nx_mne=None, blocks=None, q_buf=None, has_nx=False, return_nx=False):
-        """Run cell_blocks in place on (Bm, N, E) fp16/bf16 (contiguous or strided) using fused Triton kernels."""
-        Bm, N, E = x_mne.shape
-        blks = self.cell_blocks if blocks is None else blocks
-        if not blks:
-            if return_nx:
-                if not has_nx:
-                    nx_mne = self.cell_blocks[0].norm_q(x_mne) if self.cell_blocks else x_mne
-                return x_mne, nx_mne
-            return x_mne
-        H = blks[0].attn.n_heads
-        D = E // H
-        if nx_mne is None or nx_mne.shape != x_mne.shape or nx_mne.dtype != x_mne.dtype:
-            nx_mne = torch.empty((Bm, N, E), device=x_mne.device, dtype=x_mne.dtype)
-            has_nx = False
-        if not has_nx:
-            _triton.rmsnorm_3d(x_mne, blks[0].norm_q.eps, out=nx_mne)
-        last = len(blks) - 1
-        for bi, (cb, (kh, vh)) in enumerate(zip(blks, col_kv)):
-            LK = kh.shape[2]
-            if LK in (16, 32, 64) and D in (16, 32) and kh.stride(-1) == 1 and vh.stride(-1) == 1:
-                _triton.col_attn_out_res_rmsnorm(
-                    x_mne, nx_mne, kh, vh, cb.attn.q, cb.attn.out, cb.norm_ff.eps,
-                    H, D, x_out=x_mne, nx_out=nx_mne,
-                )
-            else:
-                if q_buf is None or q_buf.shape != (Bm, H, N, D) or q_buf.dtype != x_mne.dtype:
-                    q_buf = torch.empty((Bm, H, N, D), device=x_mne.device, dtype=x_mne.dtype)
-                _triton.qproj_split(nx_mne, cb.attn.q, q_buf, H, D)
-                k_ = kh if kh.dtype == q_buf.dtype else kh.to(q_buf.dtype)
-                v_ = vh if vh.dtype == q_buf.dtype else vh.to(q_buf.dtype)
-                o4 = _layers.sdpa(q_buf, k_, v_)
-                _triton.out4d_res_rmsnorm(o4, x_mne, cb.attn.out, cb.norm_ff.eps, H, D, x_out=x_mne, nx_out=nx_mne)
-            need_next = bi < last or return_nx
-            next_eps = blks[bi + 1].norm_q.eps if bi < last else blks[0].norm_q.eps
-            _triton.mlp_res_rmsnorm(nx_mne, x_mne, cb.mlp.fc1, cb.mlp.fc2, next_eps,
-                                    do_norm=need_next, x_out=x_mne, nx_out=nx_mne)
-        return (x_mne, nx_mne) if return_nx else x_mne
+    def query_mne(self, x_mne, col_kv, *, nx_mne=None, blocks=None, has_nx=False, return_nx=False):
+        """Replay inducing keys and values on (columns, rows, features)."""
+        return self._run_mne(x_mne, nx_mne, has_nx, return_nx, col_kv=col_kv, blocks=blocks)
 
     def context_mne(self, x_mne, *, nx_mne=None, has_nx=False, return_nx=False):
-        """Run ind_blocks + cell_blocks in place on (Bm, N, E) fp16/bf16 (already label-added) using Triton."""
-        Bm, N, E = x_mne.shape
-        dt = x_mne.dtype
-        H = self.cell_blocks[0].attn.n_heads
-        D = E // H
-        if nx_mne is None or nx_mne.shape != x_mne.shape or nx_mne.dtype != dt:
-            nx_mne = torch.empty((Bm, N, E), device=x_mne.device, dtype=dt)
-            has_nx = False
-        if not has_nx:
-            _triton.rmsnorm_3d(x_mne, self.cell_blocks[0].norm_q.eps, out=nx_mne)
-        k_buf = torch.empty((Bm, H, N, D), device=x_mne.device, dtype=dt)
-        v_buf = torch.empty((Bm, H, N, D), device=x_mne.device, dtype=dt)
-        q_buf = None
-        col_kv = []
-        last = len(self.cell_blocks) - 1
-        for bi, (ind, ib, cb) in enumerate(zip(self.inducing, self.ind_blocks, self.cell_blocks)):
-            _triton.kvproj_split(nx_mne, ib.attn.kv, k_buf, v_buf, H, D)
-            h = ib(ind.expand(Bm, -1, -1), k_buf, v_buf)
-            kh, vh = cb.keys_values(h)
-            col_kv.append((kh, vh))
-            LK = kh.shape[2]
-            if LK in (16, 32, 64) and D in (16, 32) and kh.stride(-1) == 1 and vh.stride(-1) == 1:
-                _triton.col_attn_out_res_rmsnorm(
-                    x_mne, nx_mne, kh, vh, cb.attn.q, cb.attn.out, cb.norm_ff.eps,
-                    H, D, x_out=x_mne, nx_out=nx_mne,
-                )
-            else:
-                if q_buf is None:
-                    q_buf = torch.empty((Bm, H, N, D), device=x_mne.device, dtype=dt)
-                _triton.qproj_split(nx_mne, cb.attn.q, q_buf, H, D)
-                k_ = kh if kh.dtype == dt else kh.to(dt)
-                v_ = vh if vh.dtype == dt else vh.to(dt)
-                o4 = _layers.sdpa(q_buf, k_, v_)
-                _triton.out4d_res_rmsnorm(o4, x_mne, cb.attn.out, cb.norm_ff.eps, H, D, x_out=x_mne, nx_out=nx_mne)
-            need_next = bi < last or return_nx
-            next_eps = self.cell_blocks[bi + 1].norm_q.eps if bi < last else self.cell_blocks[0].norm_q.eps
-            _triton.mlp_res_rmsnorm(nx_mne, x_mne, cb.mlp.fc1, cb.mlp.fc2, next_eps,
-                                    do_norm=need_next, x_out=x_mne, nx_out=nx_mne)
-        del k_buf, v_buf, q_buf
-        return (x_mne, col_kv, nx_mne) if return_nx else (x_mne, col_kv)
+        """Encode context rows and retain the inducing projections for replay."""
+        return self._run_mne(x_mne, nx_mne, has_nx, return_nx, retain=True)
 
     def context_query_mne(self, x_mne, n, *, nx_mne=None, has_nx=False, return_nx=False, col_mask=None):
-        """Run one-pass context_query in place on contiguous (Bm, N, E) fp16/bf16 using fused Triton kernels."""
-        Bm, N, E = x_mne.shape
-        dt = x_mne.dtype
-        H = self.cell_blocks[0].attn.n_heads
-        D = E // H
-        if nx_mne is None or nx_mne.shape != x_mne.shape or nx_mne.dtype != dt:
-            nx_mne = torch.empty((Bm, N, E), device=x_mne.device, dtype=dt)
+        """Only the first n rows contribute to the inducing tokens."""
+        return self._run_mne(x_mne, nx_mne, has_nx, return_nx, support=n, mask=col_mask)
+
+    def _run_mne(self, x, nx, has_nx, return_nx, *, col_kv=None, blocks=None, support=None, mask=None, retain=False):
+        blocks = self.cell_blocks if blocks is None else blocks
+        if not blocks:
+            if not has_nx:
+                nx = self.cell_blocks[0].norm_q(x) if self.cell_blocks else x
+            return (x, nx) if return_nx else x
+
+        batch, rows, width = x.shape
+        heads = blocks[0].attn.n_heads
+        dim = width // heads
+        if nx is None or nx.shape != x.shape or nx.dtype != x.dtype:
+            nx = torch.empty(x.shape, device=x.device, dtype=x.dtype)
             has_nx = False
         if not has_nx:
-            _triton.rmsnorm_3d(x_mne, self.cell_blocks[0].norm_q.eps, out=nx_mne)
-        k_buf = torch.empty((Bm, H, n, D), device=x_mne.device, dtype=dt)
-        v_buf = torch.empty((Bm, H, n, D), device=x_mne.device, dtype=dt)
-        q_buf = None
-        last = len(self.cell_blocks) - 1
-        for bi, (ind, ib, cb) in enumerate(zip(self.inducing, self.ind_blocks, self.cell_blocks)):
-            _triton.kvproj_split(nx_mne[:, :n], ib.attn.kv, k_buf, v_buf, H, D)
-            h = ib(ind.expand(Bm, -1, -1), k_buf, v_buf, mask=col_mask)
-            kh, vh = cb.keys_values(h)
-            LK = kh.shape[2]
-            if LK in (16, 32, 64) and D in (16, 32) and kh.stride(-1) == 1 and vh.stride(-1) == 1:
-                _triton.col_attn_out_res_rmsnorm(
-                    x_mne, nx_mne, kh, vh, cb.attn.q, cb.attn.out, cb.norm_ff.eps,
-                    H, D, x_out=x_mne, nx_out=nx_mne,
-                )
+            _triton.rmsnorm_3d(x, blocks[0].norm_q.eps, out=nx)
+        if col_kv is None:
+            support = rows if support is None else support
+            k_buf = x.new_empty(batch, heads, support, dim)
+            v_buf = torch.empty_like(k_buf)
+        saved = []
+        for i, block in enumerate(blocks):
+            if col_kv is None:
+                inducing = self.ind_blocks[i]
+                _triton.kvproj_split(nx[:, :support], inducing.attn.kv, k_buf, v_buf, heads, dim)
+                hidden = inducing(self.inducing[i].expand(batch, -1, -1), k_buf, v_buf, mask=mask)
+                key, value = block.keys_values(hidden)
+                if retain:
+                    saved.append((key, value))
             else:
-                if q_buf is None:
-                    q_buf = torch.empty((Bm, H, N, D), device=x_mne.device, dtype=dt)
-                _triton.qproj_split(nx_mne, cb.attn.q, q_buf, H, D)
-                k_ = kh if kh.dtype == dt else kh.to(dt)
-                v_ = vh if vh.dtype == dt else vh.to(dt)
-                o4 = _layers.sdpa(q_buf, k_, v_)
-                _triton.out4d_res_rmsnorm(o4, x_mne, cb.attn.out, cb.norm_ff.eps, H, D, x_out=x_mne, nx_out=nx_mne)
-            need_next = bi < last or return_nx
-            next_eps = self.cell_blocks[bi + 1].norm_q.eps if bi < last else self.cell_blocks[0].norm_q.eps
-            _triton.mlp_res_rmsnorm(nx_mne, x_mne, cb.mlp.fc1, cb.mlp.fc2, next_eps,
-                                    do_norm=need_next, x_out=x_mne, nx_out=nx_mne)
-        del k_buf, v_buf, q_buf
-        return (x_mne, nx_mne) if return_nx else x_mne
+                key, value = col_kv[i]
+            _triton.col_attn_out_res_rmsnorm(
+                x, nx, key, value, block.attn.q, block.attn.out, block.norm_ff.eps,
+                heads, dim, x_out=x, nx_out=nx,
+            )
+            has_next = i + 1 < len(blocks)
+            eps = blocks[i + 1 if has_next else 0].norm_q.eps
+            _triton.mlp_res_rmsnorm(
+                nx, x, block.mlp.fc1, block.mlp.fc2, eps,
+                do_norm=has_next or return_nx, x_out=x, nx_out=nx,
+            )
+        if retain:
+            return (x, saved, nx) if return_nx else (x, saved)
+        return (x, nx) if return_nx else x
 
     def query(self, cells, col_kv):
         B, n, m, E = cells.shape

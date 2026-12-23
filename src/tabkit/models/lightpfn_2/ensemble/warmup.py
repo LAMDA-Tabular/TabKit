@@ -1,18 +1,8 @@
 # Adapted from LightPFN 2.0.1 (Apache-2.0); see ../NOTICE.
-"""One-time GPU warm-up: compile the Triton kernel variants before the first real fit.
+"""Warm up common LightPFN-2 inference shapes using seeded synthetic tables.
 
-The CUDA inference path dispatches Triton kernels that specialize on a few compile-time flags (estimator views,
-row permutations, categorical columns, cached or one-pass contexts) and on coarse shape classes (narrow or wide
-tables, short or long contexts). Each variant compiles on its first call, which costs one to several seconds and
-lands inside the first fit or predict that needs it. Triton keeps compiled kernels in its on-disk cache
-(``TRITON_CACHE_DIR``, by default ``~/.triton/cache``), so a long-lived machine pays this once; a fresh machine or
-container pays it on its first fits. :func:`warmup` pays it up front on synthetic tables drawn from a fixed seed. On an
-RTX PRO 6000 with an empty cache, two sets of 24 tables of random shapes, drawn after the grid was set, compiled
-nothing on 22 and 23 tables (without the warm-up: 7 tables, up to 28 s); a rare shape class can still compile one
-kernel on its first use.
-
-It touches no user data and leaves the global NumPy and PyTorch random states as they were.
-"""
+Triton caches each variant on first use. Rare shapes may still trigger compilation
+during inference. The warm-up preserves the caller's NumPy and PyTorch RNG states."""
 
 from __future__ import annotations
 

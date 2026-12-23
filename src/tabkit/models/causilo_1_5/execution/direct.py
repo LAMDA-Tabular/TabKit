@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
 from functools import partial
 from threading import Lock
 from typing import TYPE_CHECKING
@@ -33,23 +32,6 @@ predict_chunks = partial(_predict_chunks, retry_if=is_allocation_error)
 def concatenate_parts(parts: list[np.ndarray], *, axis: int) -> np.ndarray:
     """Join independent results, preserving a complete result's storage."""
     return parts[0] if len(parts) == 1 else np.concatenate(parts, axis=axis)
-
-
-@dataclass(frozen=True, slots=True)
-class ReducedMean:
-    """One final regression mean per query row, already combined across members."""
-
-    values: np.ndarray
-
-
-def _host_output(output, finish=None) -> np.ndarray | ReducedMean:
-    reduced = finish(output) if finish is not None else None
-    if reduced is not None:
-        means = reduced.cpu().numpy()
-        if np.isfinite(means).all():
-            return ReducedMean(means)
-        # Keep the standard target validation and error behavior for nonfinite forecasts.
-    return output.float().cpu().numpy()
 
 
 class PredictionLock:
@@ -215,12 +197,12 @@ class EnsembleRunner:
         with torch.autocast(self.device.type, dtype=torch.float16, enabled=self.device.type == "cuda"):
             return self._model_runner.predict_cached(x, cache, weights=self.weights)
 
-    def _predict_cached_group(self, dataset, query, cache, members, output_type, levels, finish=None):
+    def _predict_cached_group(self, dataset, query, cache, members, output_type, levels):
         x = torch.as_tensor(dataset.signed_views(query, members), device=self.device)
         out = self._model_runner.predict_cached(x, cache, weights=self.weights)
         if output_type is not None:
             out = regression_stats(out, output_type, levels)
-        return _host_output(out, finish)
+        return out.float().cpu().numpy()
 
     def predict_cached(
         self,
@@ -230,8 +212,7 @@ class EnsembleRunner:
         *,
         output_type=None,
         levels=None,
-        finish=None,
-    ) -> np.ndarray | ReducedMean:
+    ) -> np.ndarray:
         predictions = []
         start = 0
         with self._inference():
@@ -239,10 +220,7 @@ class EnsembleRunner:
                 stop = start + cache.context_shape[0]
                 result = self._predict_cached_group(
                     dataset, query, cache, slice(start, stop), output_type, levels,
-                    finish if len(caches) == 1 else None,
                 )
-                if isinstance(result, ReducedMean):
-                    return result
                 predictions.append(result)
                 start = stop
         return concatenate_parts(predictions, axis=0)
@@ -342,8 +320,8 @@ class EnsembleRunner:
 
     def predict(
         self, dataset: PreparedDataset, table: FeatureTable, targets: np.ndarray, *, output_type=None, levels=None,
-        replay_contexts=None, finish=None,
-    ) -> np.ndarray | ReducedMean:
+        replay_contexts=None,
+    ) -> np.ndarray:
         def predict_members(section):
             x = torch.from_numpy(dataset.signed_views(table, section)).float()
             y = torch.from_numpy(targets[section]).float()
@@ -352,7 +330,7 @@ class EnsembleRunner:
             output = self._model_runner.predict(x, y, num_classes=dataset.num_classes, weights=self.weights, **replay)
             if output_type is not None:
                 output = regression_stats(output, output_type, levels)
-            return _host_output(output, finish if section.stop - section.start == len(targets) else None)
+            return output.float().cpu().numpy()
 
         with self._inference():
             count = self._ensemble_batch_count((len(targets), *table.shape))
@@ -365,19 +343,16 @@ class EnsembleRunner:
                     lambda members: predict_members(slice(start + members.start, start + members.stop)),
                     rows=size, batch_size=size, device=self.device,
                 ):
-                    if isinstance(result, ReducedMean):
-                        return result
                     predictions.append(result)
                 start += size
         return concatenate_parts(predictions, axis=0)
 
     def predict_table(
         self, dataset: PreparedDataset, table: FeatureTable, *, output_type=None, levels=None,
-        replay_contexts=None, finish=None,
-    ) -> np.ndarray | ReducedMean:
+        replay_contexts=None,
+    ) -> np.ndarray:
         return self.predict(
             dataset, table, dataset.targets_for(slice(None)), output_type=output_type, levels=levels,
-            **({"finish": finish} if finish is not None else {}),
             **({"replay_contexts": replay_contexts} if replay_contexts is not None else {}),
         )
 

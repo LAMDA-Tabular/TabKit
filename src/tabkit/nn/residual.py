@@ -4,7 +4,9 @@ import torch
 
 from ._backends import aligned_residual, has_forward_hooks, observe
 from .layernorm import LayerNorm, try_layer_norm
-from .rmsnorm import AutocastRMSNorm, _can_use_triton, _triton_kernels, inference_autocast_dtype, rms_norm
+from .rmsnorm import (
+    AutocastRMSNorm, _can_use_triton, _triton_kernels, folded_rms_norm, inference_autocast_dtype, rms_norm,
+)
 
 
 def _try_rms(x, update, weight, eps, dtype, inplace):
@@ -24,10 +26,16 @@ def _try_rms(x, update, weight, eps, dtype, inplace):
     return residual, normalized
 
 
-def try_add_autocast_rms_norm(x, update, norm, *, inplace):
-    """Return None when the caller should keep its own residual workspace and module call."""
+def try_add_autocast_rms_norm(x, update, norm, *, inplace, backend=None):
+    """Fuse plain RMSNorm only when the caller opts into an autocast projection input."""
+    if backend is None:
+        if type(norm) is not AutocastRMSNorm:
+            return None
+        backend = norm.rmsnorm_backend
+    elif type(norm) is not torch.nn.RMSNorm:
+        return None
     if (
-        type(norm) is not AutocastRMSNorm or norm.rmsnorm_backend not in ("auto", "triton")
+        backend not in ("auto", "triton")
         or torch.compiler.is_compiling() or has_forward_hooks(norm)
     ):
         return None
@@ -35,6 +43,24 @@ def try_add_autocast_rms_norm(x, update, norm, *, inplace):
     if dtype is None or norm.normalized_shape != x.shape[-1:]:
         return None
     return _try_rms(x, update, norm.weight, norm.eps, dtype, inplace)
+
+
+def add_folded_rms_norm_(x, update, eps, *, backend="torch"):
+    """Update a private FP32 residual and normalize into the projection dtype."""
+    if (
+        backend == "auto" and x.dtype == torch.float32 and aligned_residual(x, update)
+        and x.size(-1) in (256, 512, 1024) and _can_use_triton(x, None, None)
+        and x.untyped_storage().data_ptr() != update.untyped_storage().data_ptr()
+    ):
+        normalized = torch.empty_like(update)
+        eps = torch.finfo(x.dtype).eps if eps is None else float(eps)
+        _triton_kernels().folded(x, normalized, eps, update=update)
+        torch.autograd.graph.increment_version(x)
+        observe("rmsnorm", "triton")
+        observe("add_rmsnorm", "triton")
+        return x, normalized
+    x.add_(update)
+    return x, folded_rms_norm(x, eps, output_dtype=update.dtype, backend=backend)
 
 
 def add_rms_norm(x, update, weight=None, eps=None, *, backend="torch", inplace=False):
@@ -69,7 +95,10 @@ def add_layer_norm(x, update, norm):
         and norm.normalized_shape == x.shape[-1:]
         and not torch.compiler.is_compiling() and not has_forward_hooks(norm)
     ):
-        result = try_layer_norm(x, norm.weight, norm.bias, norm.eps, update=update)
+        result = try_layer_norm(
+            x, norm.weight, norm.bias, norm.eps, update=update,
+            autocast_output=norm.autocast_output and not norm.training,
+        )
         if result is not None:
             return result
     residual = x + update
