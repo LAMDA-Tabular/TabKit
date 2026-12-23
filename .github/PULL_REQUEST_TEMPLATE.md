@@ -19,7 +19,7 @@
 
 <!-- Delete this section for other changes. Repeat for each added variant. You can use a draft PR for early feedback. -->
 
-Before merge, provide the released weights and both TabKit benchmark reports for each variant, including models submitted directly without an issue.
+Before merge, provide the released weights and TabKit's TabArena-Lite results for each variant.
 
 - Model name, size and supported tasks —
 - Released weights (URL or Hub ID, exact revision and filename) —
@@ -27,9 +27,9 @@ Before merge, provide the released weights and both TabKit benchmark reports for
 - Command to load these weights and expected predictions —
 - [Model card](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/model-cards/TEMPLATE.md) and catalog entry —
 - Training recipe for an original model or upstream revision for an adaptation —
-- [TabArena-Lite results](https://github.com/LAMDA-Tabular/TabKit/blob/main/.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md) —
-- [BeyondArena Quickstart results](https://github.com/LAMDA-Tabular/TabKit/blob/main/.github/PULL_REQUEST_TEMPLATE/beyondarena-quickstart.md) —
+- [TabArena-Lite results](https://github.com/LAMDA-Tabular/TabKit/blob/main/.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md) (required) —
+- [BeyondArena Lite results](https://github.com/LAMDA-Tabular/TabKit/blob/main/.github/PULL_REQUEST_TEMPLATE/beyondarena-lite.md) (optional) —
 
-<!-- Paste the completed tables or link to them. Include commands, split-level results, failures and exclusions. Only the upstream row can be N/A if there is no adapter. -->
+<!-- Omit the optional line if unused. For each report, paste or link the table, commands, split-level results, failures and exclusions. Mark the upstream row N/A if there is no adapter. -->
 
-- [ ] I verified each supported task with the linked weights and used those same revisions for both TabKit benchmark reports.
+- [ ] I verified each supported task with the linked weights and used those revisions for the reported results.

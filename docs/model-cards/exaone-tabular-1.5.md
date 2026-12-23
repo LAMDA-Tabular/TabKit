@@ -43,4 +43,4 @@ print(model.predict_proba(X_test.head()).shape)  # (5, 3)
 
 ## Evaluation
 
-Use the [TabArena runner](../../benchmarks/tabarena/README.md#run-a-benchmark) with `--backend native --model EXAONE-Tabular-1.5 --arena tabarena --subset lite`. No complete TabArena-Lite or BeyondArena Quickstart score is reported here.
+See the [TabArena-Lite results](../../benchmarks/tabarena/README.md#tabarena-lite-results) for all 51 splits. To reproduce the run, use the [TabArena runner](../../benchmarks/tabarena/README.md#run-a-benchmark) with `--backend native --model EXAONE-Tabular-1.5 --arena tabarena --subset lite --all-datasets`.

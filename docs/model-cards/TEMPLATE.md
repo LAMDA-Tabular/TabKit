@@ -39,14 +39,14 @@ print(model.predict(X_test.head()))
 
 ## Evaluation
 
-For every variant, report TabKit results on both suites using the [weights listed above](#model-and-weights). Add separate rows for upstream comparisons when available. Link the run commands, settings, score files and baseline snapshot. Include the method pool, hardware, software versions, precision, ensemble size, warmup and cache settings.
+For every variant, report TabArena-Lite results using the [weights listed above](#model-and-weights). Omit the optional BeyondArena Lite row if you did not run it. Add separate rows for upstream comparisons when available. Link the run commands, settings, score files and baseline snapshot. Include the method pool, hardware, software versions, precision, ensemble size, warmup and cache settings.
 
-| Suite | Variant / implementation | Completed / applicable splits | Elo ↑ | Improvability (%) ↓ | Fit s/1k ↓ | Infer s/1k ↓ |
-|---|---|---:|---:|---:|---:|---:|
-| [TabArena-Lite](../../benchmarks/tabarena/README.md#run-a-benchmark) | | | | N/A | | |
-| [BeyondArena Quickstart](../../benchmarks/tabarena/README.md#beyondarena-quickstart) | | | | | | |
+| Suite | Variant / implementation | Completed / applicable splits | Elo ↑ | Improvability (%) ↓ | Fit s/1k ↓ | Infer s/1k ↓ | Fit total (s) ↓ | Infer total (s) ↓ |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| [TabArena-Lite](../../benchmarks/tabarena/README.md#run-a-benchmark) | | | | N/A | | | | |
+| [BeyondArena Lite](../../benchmarks/tabarena/README.md#beyondarena-lite) (optional) | | | | | | | | |
 
-Use median seconds per 1,000 rows. Report Lite Elo only for all 51 splits. Label partial Quickstart results against the full 40 splits. Explain exclusions and failures, link split-level results and note any missing upstream adapter. See the [model PR checklist](../../CONTRIBUTING.md#add-a-model).
+Report median seconds per 1,000 rows and cumulative seconds across completed splits. Report TabArena-Lite Elo only for all 51 splits. Label partial BeyondArena Lite results against the full 142 splits. Explain exclusions and failures, link split-level results and note any missing upstream adapter. See the [model PR checklist](../../CONTRIBUTING.md#add-a-model).
 
 ## Limitations and responsible use
 

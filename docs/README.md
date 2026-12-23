@@ -44,5 +44,5 @@ With a [scikit-learn-style estimator](inference.md), `fit(X, y)` prepares the la
 - [Inspect inference](runtime.md) to see which batches, caches and kernels a request used.
 - [Run benchmarks](../benchmarks/README.md) on TabArena, BeyondArena or TALENT.
 - [Add a model](native-model-adaptation.md) using the [architecture guide](architecture.md) and [offline example](../examples/add_model.py).
-- Follow the [model contribution checklist](../CONTRIBUTING.md#add-a-model) to link released weights, a [model card](model-cards/TEMPLATE.md) and results on TabArena-Lite and BeyondArena Quickstart.
+- Follow the [model contribution checklist](../CONTRIBUTING.md#add-a-model) to link released weights, a [model card](model-cards/TEMPLATE.md) and TabArena-Lite results. BeyondArena Lite results are optional.
 - [Add a benchmark](../CONTRIBUTING.md#add-a-benchmark) with a reproducible example and checks against its upstream evaluator.

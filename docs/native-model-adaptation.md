@@ -11,7 +11,7 @@ Choose the smallest integration that fits your model. All four options use the s
 | An integration distributed in another Python package | [Publish a plugin](#distribute-a-plugin) |
 | A new architecture for the TabKit catalog | [Add a built-in family](#add-a-built-in-family) and [verify it](#verify-a-model) |
 
-You can discuss an adaptation in a [model integration issue](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=model-adaptation.yml) or submit a completed implementation directly as a PR. Before merge, each new catalog entry needs released weights and measured TabKit results on both suites in the [model contribution checklist](../CONTRIBUTING.md#add-a-model). You can prototype a model with local weights using the external registration API below.
+You can discuss an adaptation in a [model integration issue](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=model-adaptation.yml) or submit a completed implementation directly as a PR. The [model contribution checklist](../CONTRIBUTING.md#add-a-model) requires released weights and TabArena-Lite results for each new catalog entry. You can prototype a model with local weights using the external registration API below.
 
 ## Register a model outside the repository
 
@@ -176,14 +176,14 @@ TABKIT_CHECK_MODELS=Kumo-Small python -m pytest tests/test_inference_contracts.p
 
 ## Evaluate a model
 
-Use the checkpoint revisions from the model card and run the TabKit defaults on all supported splits in both suites. When an upstream adapter exists, run it separately on the same GPU with matching checkpoints, CPU budgets, warmup and compilation cache state. [Pair the scores](../benchmarks/tabarena/README.md#compare-and-score) within each suite. If an adapter is unavailable, mark its row N/A.
+Run the TabKit defaults on all supported TabArena-Lite splits with the checkpoints from the model card. For each suite you report, run the upstream adapter when available on the same GPU with matching checkpoints, CPU budgets, warmup and compilation cache state. [Pair the scores](../benchmarks/tabarena/README.md#compare-and-score) within each suite. If an adapter is unavailable, mark its row N/A.
 
-Record the leaderboard snapshot, method pool, hardware, environment, weights and commands. Link `scores.csv`, `experiments.yaml`, `run.json`, leaderboard files and any paired results in the PR. Report coverage, failures and exclusions alongside median Fit s/1k and Infer s/1k.
+Record the leaderboard snapshot, method pool, hardware, environment, weights and commands. Link `scores.csv`, `experiments.yaml`, `run.json`, leaderboard files and any paired results in the PR. Report coverage, failures and exclusions. For fit and inference, include median s/1k and cumulative seconds from `run_status.json`.
 
 ### Run paired TabArena-Lite evaluations
 
 Follow the [Lite commands](../benchmarks/tabarena/README.md#run-a-benchmark) for eight validation folds and full refit. Use the [Lite results table](../.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md). Report Elo only with all 51 `r0f0` splits. For smaller runs, give split errors and timings.
 
-### Run BeyondArena Quickstart
+### BeyondArena Lite (optional)
 
-Follow the [Quickstart commands](../benchmarks/tabarena/README.md#beyondarena-quickstart) for the 36 random and four grouped splits. Keep the official task-specific validation and refit. Report Improvability (%), Elo and timing in the [Quickstart results table](../.github/PULL_REQUEST_TEMPLATE/beyondarena-quickstart.md). Label any subset explicitly.
+For broader coverage, including temporal splits, follow the [BeyondArena Lite commands](../benchmarks/tabarena/README.md#beyondarena-lite). Keep the official task-specific validation and refit. Use the [optional results table](../.github/PULL_REQUEST_TEMPLATE/beyondarena-lite.md) to report coverage, Improvability (%), Elo and timings. Label any subset explicitly.

@@ -22,6 +22,7 @@ QUICKSTART_SOURCES = {
     "published": "Published by BeyondArena",
     "tabkit": LITE_SOURCES["tabkit"],
 }
+LITE_UNPUBLISHED = {"EXAONE-Tabular-1.5"}
 QUICKSTART_TABKIT_ONLY = ("LightPFN", "Lattice-tiny", "Lattice", "Inpriora")
 INK, MUTED, GRID = "#14161a", "#62635f", "#e4e3db"
 PURPLE, EDGE, GRAY = "#b07cf0", "#6a4a90", "#c7c6c0"
@@ -48,7 +49,7 @@ class View:
             return (2.1, 30), (2.5, 3, 4, 5, 7, 10, 15, 20, 25)
         if self.time == "infer_s_1k":
             return (0.0115, 0.61), (0.02, 0.05, 0.1, 0.2, 0.5)
-        return (0.15, 4.0), (0.2, 0.3, 0.5, 1, 2, 3)
+        return (0.15, 6.3), (0.2, 0.3, 0.5, 1, 2, 3, 5)
 
 
 INFERENCE = View("Inference", "infer_s_1k")
@@ -72,9 +73,9 @@ def read_points(path, *, quickstart=False):
     published = groups["published"].keys()
     if not published:
         raise ValueError("No published models in the plot data")
+    expected = published | (set(QUICKSTART_TABKIT_ONLY) if quickstart else LITE_UNPUBLISHED)
     for source, rows in groups.items():
-        tabkit_only = QUICKSTART_TABKIT_ONLY if quickstart and source == "tabkit" else ()
-        if published - rows.keys() or rows.keys() - published != set(tabkit_only):
+        if source != "published" and rows.keys() != expected:
             raise ValueError(f"Unexpected model coverage for {source} in {path}")
     return groups
 
@@ -105,6 +106,7 @@ def lite_offsets(view, source, *, paired):
     inference = view == INFERENCE
     offsets = {
         "Causilo-1.5": (9, -9) if inference and source == "published" else (-9, -9),
+        "EXAONE-Tabular-1.5": (-9, 25) if paired and source == "upstream" else (-9, 10),
         "Seldon": (-9, -9) if inference and source != "tabkit" else (9, -9),
         "Seldon-Mini": (-9, -9),
     }
@@ -112,6 +114,7 @@ def lite_offsets(view, source, *, paired):
         return {
             **offsets,
             "Inpriora": (9, -20) if view.time == "fit_s_1k" else (-9, -12),
+            "Kumo-Medium": (9, 0) if paired else (9, 9),
             "Kumo-Small": (-9, 9) if inference else (9, 16),
             "Lattice": (9, -6) if inference else (21, 6),
         }
@@ -125,18 +128,20 @@ def lite_offsets(view, source, *, paired):
             "TabPFN-3.5-Fast": (9, 9) if inference else (0, 20),
         }
 
-    offsets["Kumo-Medium"] = (-9, -9)
     if inference:
         return {
             **offsets,
-            "Kumo-Small": (0, 16) if paired else (-9, 9),
+            "Kumo-Medium": (-12, 6),
+            "Kumo-Small": (9, 7),
+            "TabPFN-3.5-Fast": (9, 23),
+            "Lattice-tiny": (9, 24),
             "Lattice": (-9, -11),
-            "Lattice-tiny": (-9, 9) if paired else (9, 9),
-            "TabPFN-3.5-Fast": (16, 9) if paired else (9, 9),
+            "TabPFN-3.5": (9, -8),
         }
     return {
         **offsets,
-        "Inpriora": (-9, -9),
+        "Inpriora": (9, 18),
+        "Kumo-Medium": (-9, -9),
         "Lattice-tiny": (9, 14),
         "TabPFN-3.5-Fast": (8, 20),
     }
@@ -147,26 +152,28 @@ def quickstart_offsets(view, source):
     if source == "published":
         return {
             "Causilo-1.5": (-9, -11),
+            "EXAONE-Tabular-1.5": (9, 0) if inference else (9, 14),
             "Kumo-Large": (9, 1),
-            "Kumo-Medium": (9, 1),
-            "Kumo-Small": (9, 0) if inference else (9, 10),
+            "Kumo-Medium": (-9, 1) if inference else (9, 1),
+            "Kumo-Small": (9, 0) if inference else (9, 21),
             "LightPFN-2": (9, 11),
-            "Seldon": (-9, -10) if inference else (-9, 1),
-            "Seldon-Mini": (-9, -10) if inference else (9, -16),
-            "TabPFN-3.5": (-9, 9) if inference else (-9, 3),
+            "Seldon": (-9, -10),
+            "Seldon-Mini": (-9, -10) if inference else (0, -19),
+            "TabPFN-3.5": (-9, 9) if inference else (-9, 14),
+            "TabPFN-3.5-Fast": (9, 10) if inference else (9, 26),
         }
     return {
         "Causilo-1.5": (9, -11),
-        "Inpriora": (9, 10) if inference else (-9, -14),
-        "Kumo-Large": (-9, -11) if inference else (9, 1),
-        "Kumo-Medium": (9, 16) if inference else (-9, -5),
-        "Kumo-Small": (2, 16) if inference else (-9, -11),
+        "Inpriora": (9, 10) if inference else (9, -6),
+        "Kumo-Large": (-9, -11) if inference else (-11, -5),
+        "Kumo-Medium": (-34, 3) if inference else (-9, -5),
+        "Kumo-Small": (4, 11) if inference else (-9, -11),
         "Lattice": (9, -5),
         "LightPFN-2": (9, -16),
-        "Seldon": (-9, -11) if inference else (9, 1),
+        "Seldon": (-9, -11) if inference else (10, -6),
         "Seldon-Mini": (-9, -11) if inference else (9, 10),
-        "TabPFN-3.5": (9, 1),
-        "TabPFN-3.5-Fast": (12, 10) if inference else (9, 16),
+        "TabPFN-3.5": (22, 14) if inference else (9, 16),
+        "TabPFN-3.5-Fast": (9, 10) if inference else (9, 16),
     }
 
 

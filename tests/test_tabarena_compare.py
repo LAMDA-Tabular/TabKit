@@ -14,6 +14,7 @@ def test_pair_scores_on_matching_splits_and_protocol(tmp_path, protocol):
     row = {
         "dataset": "iris", "repeat": 0, "fold": 0, "metric": "rmse", "n_train": 3,
         "n_test": 2, "fit_s_1k": 3.0, "infer_s_1k": 1.0,
+        "time_train_s": 0.009, "time_infer_s": 0.002,
     }
     if protocol != "no-cv":
         row["metric_error_val"] = 0.4
@@ -26,6 +27,8 @@ def test_pair_scores_on_matching_splits_and_protocol(tmp_path, protocol):
     assert paired.loc[0, "evaluation_protocol"] == protocol
     assert paired.loc[0, "error_delta"] == 0.125
     assert paired.loc[0, "infer_s_1k_native"] == 1.0
+    assert paired.loc[0, "time_train_s_native"] == 0.009
+    assert paired.loc[0, "time_infer_s_reference"] == 0.002
     assert ("metric_error_val_reference" in paired) == (protocol != "no-cv")
 
     pd.DataFrame([dict(row, metric_error=0.2, fold=1)]).to_csv(reference / "scores.csv", index=False)
@@ -85,14 +88,19 @@ def test_tabarena_timers_and_resume(arena_runner, tmp_path, monkeypatch, capsys,
             arena_runner.main([*args, "--subset", "all", "--continue-on-error"])
         status = json.loads((out / "run_status.json").read_text())
         assert status["completed"] == count - 1 and status["pending"] == [dataset]
+        assert status["fit_total_s"] == (count - 1) * 1.25
+        assert status["infer_total_s"] == (count - 1) * 0.25
         assert status["pending_splits"] == [{"dataset": dataset, "repeat": 1, "fold": 1}]
         args.extend(["--subset", "full"])
         with pytest.raises(ValueError, match="Cannot resume"):
             arena_runner.main([*args, "--resume", "--dataset-time-limit", f"{dataset}=30"])
         arena_runner.main([*args, "--resume"])
-        assert not json.loads((out / "run_status.json").read_text())["pending_splits"]
     else:
         arena_runner.main(args)
+    status = json.loads((out / "run_status.json").read_text())
+    assert not status["pending_splits"]
+    assert status["fit_total_s"] == count * 1.25
+    assert status["infer_total_s"] == count * 0.25
     run = json.loads((out / "run.json").read_text())
     assert run["subset"] == subset and run["num_splits"] == count
     experiment, = yaml.safe_load((out / "experiments.yaml").read_text())["methods"]
@@ -152,7 +160,9 @@ def test_tabarena_full_jobs_and_leaderboard(arena_runner, tmp_path, monkeypatch)
 
     monkeypatch.setattr(arena_runner.TabArenaContext, "leaderboard", leaderboard)
     evaluate.evaluate_run(tmp_path, args.cache_root)
-    assert (tmp_path / "leaderboard.csv").is_file()
+    board = pd.read_csv(tmp_path / "leaderboard.csv")
+    assert board.loc[0, "fit_total_s"] == len(grid)
+    assert board.loc[0, "infer_total_s"] == pytest.approx(len(grid) * 0.1)
     with pytest.raises(ValueError, match="exactly once"):
         evaluate.comparison_rows(ctx, env, scores.iloc[:-1])
     with pytest.raises(ValueError, match="exactly once"):

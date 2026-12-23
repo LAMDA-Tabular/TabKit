@@ -13,7 +13,7 @@ import pandas as pd
 from tabarena.caching import CacheConfig
 from tabarena.contexts import BeyondArenaContext, TabArenaContext
 
-from benchmarks._common import read_run, write_json
+from benchmarks._common import read_run, timing_totals, write_json
 from benchmarks.tabarena.suites import task_subset
 
 
@@ -102,6 +102,10 @@ def _summarize_pair(context, data, directory, model):
         raise ValueError(f"{model}: the pinned snapshot accepts only TabArena-Lite r0f0 pairs")
     paired = paired.set_index("dataset")
     method = f"{PUBLISHED_NAMES.get(model, model)} (default)"
+    # The pinned snapshot predates 1.5. Keep the original EXAONE as an opponent.
+    if model == "EXAONE-Tabular-1.5" and method not in data.method.values:
+        tasks = data.loc[data.method.eq(CALIBRATION)].assign(method=method, ta_name=method)
+        data = pd.concat([data, tasks], ignore_index=True)
     target = data.method.eq(method)
     if (
         set(paired.index) != set(data.dataset)
@@ -116,16 +120,19 @@ def _summarize_pair(context, data, directory, model):
     results = {}
     for side in ("native", "reference"):
         replaced = data.copy()
-        scores = replaced.loc[target, "dataset"].map(paired[f"metric_error_{side}"])
-        if not np.isfinite(scores).all():
-            raise ValueError(f"{model}: missing or non-finite {side} test errors")
-        replaced.loc[target, "metric_error"] = scores
+        for field in ("metric_error", "time_train_s", "time_infer_s"):
+            values = replaced.loc[target, "dataset"].map(paired[f"{field}_{side}"])
+            if not np.isfinite(values).all():
+                raise ValueError(f"{model}: missing or non-finite {side} {field}")
+            replaced.loc[target, field] = values
         result = _leaderboard(context, replaced).loc[method]
         results[side] = {
             "elo": float(result.elo),
             "elo_rank": int(result.elo_rank),
+            "entrants": data.method.nunique(),
             "fit_s_1k": float(paired[f"fit_s_1k_{side}"].median()),
             "infer_s_1k": float(paired[f"infer_s_1k_{side}"].median()),
+            **timing_totals(paired[f"time_train_s_{side}"], paired[f"time_infer_s_{side}"]),
         }
 
     return {"paired_splits": len(paired), "evaluation_protocol": protocol, **results}
@@ -241,12 +248,16 @@ def evaluate_run(directory, cache_root):
     if arena == "tabarena" and env["subset"] == "lite":
         scope = {"subset": "lite", "folds": [0]}
     board = ctx.leaderboard(new_results=rows, only_valid_tasks=True, verbose=False, **scope)
-    local = board[board.method == rows.method.iloc[0]]
-    if len(local) != 1:
+    local = board.method == rows.method.iloc[0]
+    if local.sum() != 1:
         raise ValueError("Expected one local entry in the leaderboard")
+    totals = timing_totals(scores.time_train_s, scores.time_infer_s)
+    for key, value in totals.items():
+        board.loc[local, key] = value
     board.to_csv(directory / "leaderboard.csv", index=False)
     print(f"{arena} {env['subset']} | {rows.dataset.nunique()} datasets | {len(rows)} splits")
-    print(local[["method", "elo", "median_time_train_s_per_1K", "median_time_infer_s_per_1K"]].to_string(index=False))
+    columns = ["method", "elo", "median_time_train_s_per_1K", "median_time_infer_s_per_1K", *totals]
+    print(board.loc[local, columns].to_string(index=False))
 
 
 def main(argv=None):

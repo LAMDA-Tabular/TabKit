@@ -6,46 +6,72 @@ TabArena v0.1 covers 51 datasets. Lite evaluates the first split of each dataset
 
 ## TabArena-Lite results
 
-**TabArena v0.1, 16 December 2026.** Compare **Upstream** and **TabKit** on matched hardware. **Published** gives the leaderboard reference. Each cell reports **Elo ↑ / Fit s/1k ↓ / Infer s/1k ↓**. Rows follow the published default Elo in the [Lite snapshot](https://huggingface.co/spaces/TabArena/leaderboard/resolve/7b402dbd9e32a23e3f1cf463e7aef5a350469bf1/data/entrants_models/imputation_yes/splits_lite/tasks_all/datasets_all/website_leaderboard.csv).
+**TabArena v0.1 · 23 December 2026 · 51 splits per model.** Each pair shows **upstream → TabKit** on the same RTX PRO 6000. Bold marks the lower time. Rows follow the [published default Elo](https://huggingface.co/spaces/TabArena/leaderboard/resolve/7b402dbd9e32a23e3f1cf463e7aef5a350469bf1/data/entrants_models/imputation_yes/splits_lite/tasks_all/datasets_all/website_leaderboard.csv), followed by EXAONE-Tabular-1.5.
 
-| Variant | Published by TabArena | Upstream (RTX PRO 6000) | TabKit (RTX PRO 6000) |
-|---|---:|---:|---:|
-| Causilo-1.5 | 2132 / 1.10 / 0.274 | 2129.57 / 0.8982 / 0.24448 | 2129.57 / 1.3486 / 0.15420 |
-| Kumo-Large | 2059 / 2.33 / 0.254 | 2059.55 / 2.4681 / 0.25402 | 2059.55 / 2.0300 / 0.17055 |
-| Seldon | 1944 / 1.78 / 0.124 | 1943.34 / 1.5511 / 0.11464 | 1943.34 / 1.0375 / 0.07685 |
-| Kumo-Medium | 1916 / 1.36 / 0.150 | 1916.52 / 1.3818 / 0.12978 | 1916.52 / 1.0089 / 0.07343 |
-| TabPFN-3.5 | 1868 / 1.85 / 0.473 | 1867.61 / 1.0222 / 0.27638 | 1868.50 / 1.1553 / 0.13992 |
-| Lattice | 1834 / 1.01 / 0.067 | 1834.25 / 0.8915 / 0.07741 | 1834.25 / 0.8247 / 0.05745 |
-| Seldon-Mini | 1826 / 0.56 / 0.037 | 1824.46 / 0.4950 / 0.03594 | 1824.46 / 0.3487 / 0.02785 |
-| Inpriora | 1816 / 1.05 / 0.063 | 1815.98 / 0.9823 / 0.05694 | 1816.73 / 0.8994 / 0.07970 |
-| Kumo-Small | 1801 / 0.79 / 0.092 | 1801.60 / 0.8278 / 0.08783 | 1801.60 / 0.5804 / 0.04147 |
-| TabPFN-3.5-Fast | 1794 / 0.73 / 0.153 | 1795.69 / 0.4923 / 0.09254 | 1796.12 / 0.4918 / 0.05026 |
-| Lattice-tiny | 1688 / 0.51 / 0.039 | 1687.88 / 0.4477 / 0.03209 | 1687.61 / 0.4380 / 0.02757 |
-| LightPFN-2 | 1609 / 0.28 / 0.027 | 1608.41 / 0.2373 / 0.02229 | 1608.41 / 0.3625 / 0.02836 |
-| TabICLv2 | 1562 / 0.73 / 0.137 | 1562.36 / 0.8454 / 0.12642 | 1563.25 / 0.7230 / 0.05964 |
-| LightPFN | 1411 / 0.24 / 0.019 | 1411.38 / 0.2244 / 0.01714 | 1411.55 / 0.2360 / 0.02136 |
+| Variant | Elo ↑ | Fit s/1k ↓ | Infer s/1k ↓ | Fit total (s) ↓ | Infer total (s) ↓ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Causilo-1.5 | 2129.57 → 2129.57 | **0.8982** → 1.3517 | 0.24448 → **0.14454** | **1102.50** → 1428.12 | 207.16 → **72.63** |
+| Kumo-Large | 2059.55 → 2059.55 | 2.4681 → **1.8751** | 0.25402 → **0.14991** | 2855.00 → **2495.44** | 160.74 → **139.01** |
+| Seldon | 1943.34 → 1942.32 | 1.5511 → **1.0064** | 0.11464 → **0.06393** | 1406.25 → **1262.69** | 160.14 → **64.74** |
+| Kumo-Medium | 1916.52 → 1915.52 | 1.3818 → **0.8936** | 0.12978 → **0.06729** | 1030.33 → **888.41** | 59.05 → **47.44** |
+| TabPFN-3.5 | 1867.61 → 1866.76 | **1.0222** → 1.1183 | 0.27638 → **0.08017** | 1305.08 → **1216.03** | 230.94 → **65.87** |
+| Lattice | 1834.25 → 1834.25 | 0.8915 → **0.7736** | 0.07741 → **0.06557** | 674.56 → **605.00** | 36.14 → **27.50** |
+| Seldon-Mini | 1824.46 → 1822.57 | 0.4950 → **0.3397** | 0.03594 → **0.02499** | 300.84 → **235.74** | 13.23 → **10.68** |
+| Inpriora | 1815.98 → 1816.73 | **0.9823** → 0.9964 | **0.05694** → 0.08012 | 966.42 → **789.97** | **37.53** → 45.38 |
+| Kumo-Small | 1801.60 → 1801.95 | 0.8278 → **0.5531** | 0.08783 → **0.03891** | 540.18 → **395.58** | 32.21 → **21.65** |
+| TabPFN-3.5-Fast | 1795.69 → 1797.17 | 0.4923 → **0.4768** | 0.09254 → **0.03465** | 432.56 → **360.45** | 66.12 → **16.73** |
+| Lattice-tiny | 1687.88 → 1687.61 | 0.4477 → **0.4340** | 0.03209 → **0.02877** | 251.04 → **233.61** | 10.86 → **9.33** |
+| LightPFN-2 | 1608.41 → 1608.41 | **0.2373** → 0.3638 | **0.02229** → 0.02791 | **159.05** → 167.40 | **8.55** → 9.31 |
+| TabICLv2 | 1562.36 → 1563.23 | 0.8454 → **0.6765** | 0.12642 → **0.05042** | 857.49 → **506.13** | 89.08 → **24.79** |
+| LightPFN | 1411.38 → 1411.55 | **0.2244** → 0.2559 | **0.01714** → 0.02107 | 104.14 → **102.96** | 6.75 → **6.41** |
+| EXAONE-Tabular-1.5 | 2002.86 → 1998.08 | 4.5693 → **4.1516** | **0.34999** → 0.40433 | **5326.14** → 5951.38 | 727.88 → **671.58** |
+| **All 15 models** | — | — | — | 17311.59 → **16638.91** | 1846.38 → **1233.04** |
 
-All 14 TabKit variants scored within one Elo point of their upstream counterparts on the same GPU. TabKit had lower median inference time for **11 of 14** variants, lower median fit time for **10 of 14** and lower median end-to-end time for **10 of 14**.
+TabKit had lower median Infer s/1k for **11 of 15** models and lower cumulative inference time for **13 of 15**. For example, EXAONE-Tabular-1.5 had a higher median Infer s/1k but saved **56.30 seconds** across all 51 splits. The median absolute Elo difference was **0.75**.
 
-- **Coverage.** Both implementations ran on 51 `r0f0` splits, with eight validation folds and a full refit per split. The leaderboard lists Kumo-Large as Kumo-Tabular.
-- **Environment.** RTX PRO 6000, PyTorch 2.13.0+cu130 and Triton 3.7.1. We reran Lattice-tiny after fixing uncached column attention. The upstream column uses earlier runs of TabArena's adapters on the same GPU.
-- **Execution.** TabKit ran each split in a fresh process. Each model started with an empty compilation cache shared across its splits. The refitted context was staged from CPU memory at prediction time. See [refit caches](#default-refit-caches).
-- **Timing.** For each dataset, divide fit and inference seconds by the official mean training and test row counts, respectively, and multiply by 1,000. Add those two rates **within each dataset** for end-to-end time. Report the median of each measure over the 51 datasets. See [timing records](records.py).
-- **Scoring.** For each upstream or TabKit run, replace the variant's default errors in the [pinned Lite snapshot](https://huggingface.co/spaces/TabArena/leaderboard/resolve/7b402dbd9e32a23e3f1cf463e7aef5a350469bf1/data/pages.sqlite) and recompute Elo and Improvability against the other 116 methods. Elo anchors `RandomForest (default)` at 1,000. Rounded public errors can shift recomputed Elo slightly.
+<details>
+<summary><strong>Published TabArena-Lite reference · 14 models</strong></summary>
+
+| Variant | Elo ↑ | Fit s/1k ↓ | Infer s/1k ↓ | Fit total (s) ↓ | Infer total (s) ↓ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Causilo-1.5 | 2132.40 | 1.1048 | 0.27402 | 1102.24 | 203.95 |
+| Kumo-Large | 2059.30 | 2.3278 | 0.25391 | 2642.75 | 155.52 |
+| Seldon | 1944.10 | 1.7789 | 0.12353 | 1732.99 | 79.68 |
+| Kumo-Medium | 1916.00 | 1.3633 | 0.15007 | 988.68 | 58.57 |
+| TabPFN-3.5 | 1867.60 | 1.8453 | 0.47336 | 1384.27 | 231.42 |
+| Lattice | 1834.00 | 1.0074 | 0.06711 | 689.55 | 31.05 |
+| Seldon-Mini | 1825.50 | 0.5619 | 0.03658 | 320.17 | 14.24 |
+| Inpriora | 1815.70 | 1.0474 | 0.06266 | 966.40 | 36.61 |
+| Kumo-Small | 1801.40 | 0.7915 | 0.09191 | 490.06 | 31.77 |
+| TabPFN-3.5-Fast | 1794.50 | 0.7334 | 0.15343 | 498.26 | 71.36 |
+| Lattice-tiny | 1687.60 | 0.5103 | 0.03874 | 266.69 | 11.32 |
+| LightPFN-2 | 1609.20 | 0.2763 | 0.02692 | 168.72 | 9.45 |
+| TabICLv2 | 1562.30 | 0.7280 | 0.13686 | 761.99 | 84.21 |
+| LightPFN | 1411.30 | 0.2384 | 0.01866 | 109.24 | 7.27 |
+
+The [pinned snapshot](https://huggingface.co/spaces/TabArena/leaderboard/resolve/7b402dbd9e32a23e3f1cf463e7aef5a350469bf1/data/pages.sqlite) reports mean seconds per dataset. Multiplying each mean by 51 gives the published totals. The leaderboard lists Kumo-Large as Kumo-Tabular.
+
+</details>
+
+**How to read both suites**
+
+- **Fit total and Infer total** sum the raw `time_train_s` and `time_infer_s` values over completed splits. These totals exclude failed attempts and time outside the benchmark timers, such as process startup.
+- **Fit s/1k and Infer s/1k** are medians across splits. On each split, divide seconds by the dataset's official mean training or test row count and multiply by 1,000. For end-to-end s/1k, add the two rates on each split before taking the median. The [Lite CSV](results/tabarena-lite/points.csv) and [Quickstart CSV](results/beyondarena-quickstart/points.csv) use `total_s_1k` for this rate and `fit_total_s` and `infer_total_s` for cumulative seconds.
+- **Environment.** TabKit used an RTX PRO 6000, 32 CPUs, PyTorch 2.13.0+cu130 and Triton 3.7.1. The upstream results come from separate runs of TabArena adapters on the same GPU. Each TabKit model started with an empty compilation cache shared across its splits. Each split ran in a fresh process.
+
+**Lite protocol.** Each implementation ran eight validation folds and a full refit on each `r0f0` split. Inference includes [cache transfers](#default-refit-caches) at query time. For each run we replaced the matching default errors in the pinned snapshot and recomputed Elo and Improvability against the other 116 methods. EXAONE-Tabular-1.5 is absent from that snapshot, so we scored it against all 117 methods. The Elo anchor is `RandomForest (default)` at 1,000. Rounding in the published errors can shift Elo slightly.
 
 ### Quality versus time
 
-The [TabArena time view](https://huggingface.co/spaces/TabArena/leaderboard?__theme=system&view=time) plots Improvability (%) against time on a log scale. **Lower and farther left is better.** The links show how many of the 14 models lie on each Pareto front.
+The [TabArena time view](https://huggingface.co/spaces/TabArena/leaderboard?__theme=system&view=time) plots Improvability (%) against median s/1k on a log scale. **Lower and farther left is better.** Purple markers show the Pareto front for each panel.
 
-| View | Published by TabArena | Upstream (RTX PRO 6000) | TabKit (RTX PRO 6000) |
+| Pareto front | Published by TabArena | Upstream (RTX PRO 6000) | TabKit (RTX PRO 6000) |
 |---|---:|---:|---:|
-| Pareto Front, inference time | [7 models](results/tabarena-lite/published-inference.svg) | [7 models](results/tabarena-lite/upstream-inference.svg) | [6 models](results/tabarena-lite/tabkit-inference.svg) |
-| Pareto Front, end-to-end time | [6 models](results/tabarena-lite/published-end-to-end.svg) | [6 models](results/tabarena-lite/upstream-end-to-end.svg) | [6 models](results/tabarena-lite/tabkit-end-to-end.svg) |
-| Pareto Front, fit time | [6 models](results/tabarena-lite/published-fit.svg) | [6 models](results/tabarena-lite/upstream-fit.svg) | [6 models](results/tabarena-lite/tabkit-fit.svg) |
+| Inference | [7 of 14](results/tabarena-lite/published-inference.svg) | [7 of 15](results/tabarena-lite/upstream-inference.svg) | [4 of 15](results/tabarena-lite/tabkit-inference.svg) |
+| End-to-end | [6 of 14](results/tabarena-lite/published-end-to-end.svg) | [6 of 15](results/tabarena-lite/upstream-end-to-end.svg) | [5 of 15](results/tabarena-lite/tabkit-end-to-end.svg) |
+| Fit | [6 of 14](results/tabarena-lite/published-fit.svg) | [6 of 15](results/tabarena-lite/upstream-fit.svg) | [5 of 15](results/tabarena-lite/tabkit-fit.svg) |
 
-![TabArena-Lite inference on RTX PRO 6000. Seven variants are on the upstream Pareto front and six are on the TabKit front.](results/tabarena-lite/inference-comparison.svg)
-
-The left panel shows the [upstream implementations](results/tabarena-lite/upstream-inference.svg) and the right panel shows [TabKit](results/tabarena-lite/tabkit-inference.svg). Both use the same GPU, 14 variants and axis scales. Purple markers trace each panel's Pareto front. The [published leaderboard](results/tabarena-lite/published-inference.svg) is a separate reference.
+![TabArena-Lite inference on RTX PRO 6000. Upstream implementations on the left and TabKit on the right share the same axes.](results/tabarena-lite/inference-comparison.svg)
 
 Run the [plotting script](results/plot_pareto.py) from the repository root to regenerate the comparison and the nine individual plots from the [plot data](results/tabarena-lite/points.csv).
 
@@ -56,15 +82,55 @@ python -m benchmarks.tabarena.results.plot_pareto
 
 ## BeyondArena Quickstart results
 
-**16 December 2026.** We evaluated 14 variants on the same 40 Quickstart splits. The plots show 13 TabKit variants and 9 from the [BeyondArena snapshot](https://github.com/autogluon/tabarena/blob/ca1c1f815085e7f4fcc48200bc9279aadd105c50/packages/tabarena/src/tabarena/contexts/beyondarena/methods.py). LightPFN, Lattice-tiny, Lattice and Inpriora appear only in the TabKit panel. Both panels omit TabICLv2, which remains in the CSV and the quality calculation.
+**23 December 2026 · 40 splits per model.** All 15 TabKit variants ran on the same 36 random and four grouped splits with task-specific validation and refit. The table ranks models by Elo. Each run was scored separately against the [56 published methods](https://github.com/autogluon/tabarena/blob/530f2f211418d9e75d807574a3ec5bf1281a1465/packages/tabarena/src/tabarena/contexts/beyondarena/methods.py).
 
-[Inference](results/beyondarena-quickstart/inference.svg) · [End-to-end](results/beyondarena-quickstart/end-to-end.svg) · [Fit](results/beyondarena-quickstart/fit.svg) · [Plot data](results/beyondarena-quickstart/points.csv)
+| Variant | Elo ↑ | Improvability (%) ↓ | Fit s/1k ↓ | Infer s/1k ↓ | Fit total (s) ↓ | Infer total (s) ↓ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Kumo-Large | 1619.0 | 8.97 | 8.0740 | 0.20812 | 100.53 | 1.877 |
+| Kumo-Medium | 1571.8 | 9.74 | 7.5758 | 0.16569 | 78.54 | 1.261 |
+| TabPFN-3.5 | 1565.4 | 10.31 | 8.5931 | 0.18587 | 93.13 | 1.342 |
+| EXAONE-Tabular-1.5 | 1565.1 | 9.84 | 9.3427 | 0.36284 | 170.08 | 4.213 |
+| Kumo-Small | 1560.8 | 10.56 | 4.8891 | 0.12732 | 53.98 | 0.835 |
+| Causilo-1.5 | 1555.7 | 8.64 | 8.3532 | 0.31166 | 91.50 | 2.122 |
+| Inpriora | 1544.5 | 9.51 | 10.9352 | 0.24699 | 120.50 | 2.123 |
+| Seldon | 1538.4 | 9.50 | 8.3884 | 0.13819 | 87.07 | 1.007 |
+| TabPFN-3.5-Fast | 1533.2 | 11.11 | 5.0999 | 0.11851 | 57.16 | 0.862 |
+| Seldon-Mini | 1503.5 | 10.70 | 5.0704 | 0.09672 | 53.49 | 0.598 |
+| Lattice | 1470.4 | 12.23 | 6.1678 | 0.18425 | 70.94 | 1.823 |
+| LightPFN-2 | 1462.1 | 13.21 | 5.4983 | 0.14048 | 60.41 | 1.048 |
+| TabICLv2 | 1458.7 | 12.27 | 5.2279 | 0.12190 | 63.24 | 1.857 |
+| Lattice-tiny | 1445.8 | 13.23 | 5.3029 | 0.18243 | 60.86 | 1.537 |
+| LightPFN | 1402.3 | 15.29 | 3.8016 | 0.09202 | 43.40 | 0.928 |
+| **All 15 models** | — | — | — | — | **1204.84** | **23.433** |
 
-![Quickstart inference fronts. Seldon-Mini, Seldon and Causilo-1.5 appear on both fronts. LightPFN-2 also appears on the published front. LightPFN, Kumo-Small, Inpriora and Kumo-Large also appear on the TabKit front.](results/beyondarena-quickstart/inference.svg)
+<details>
+<summary><strong>Published BeyondArena reference · 11 models</strong></summary>
 
-- **Quality.** Both panels use the lowest available error on each split across 54 published methods and 14 TabKit runs. Improvability is the mean of `100 × (1 − best error / model error)` over the 40 splits. A model with zero error scores 0% on that split. Lower is better.
-- **Time.** We report median seconds per 1,000 rows. For end-to-end time, we add the fit and inference rates on each split before taking the median. Published and TabKit runs used different environments.
-- **TabKit runs.** All runs used an RTX PRO 6000, PyTorch 2.13.0+cu130 and Triton 3.7.1. We took the 40 matching splits for LightPFN and LightPFN-2 from BeyondArena-Lite and ran the other 12 variants directly on Quickstart.
+The published results use the baseline pool alone. The published and TabKit runs used different environments.
+
+| Variant | Elo ↑ | Improvability (%) ↓ | Fit s/1k ↓ | Infer s/1k ↓ | Fit total (s) ↓ | Infer total (s) ↓ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Kumo-Large | 1622.9 | 8.92 | 18.4350 | 0.67834 | 205.72 | 4.259 |
+| Kumo-Medium | 1572.7 | 9.75 | 15.4627 | 0.55107 | 155.36 | 3.318 |
+| EXAONE-Tabular-1.5 | 1567.2 | 9.84 | 11.5664 | 0.55354 | 162.81 | 3.902 |
+| TabPFN-3.5 | 1567.2 | 10.29 | 23.8163 | 1.38315 | 224.66 | 7.796 |
+| Causilo-1.5 | 1563.4 | 8.62 | 7.2384 | 0.42531 | 81.16 | 3.460 |
+| Kumo-Small | 1558.7 | 10.58 | 11.1512 | 0.39591 | 115.80 | 2.317 |
+| Seldon | 1538.4 | 9.51 | 13.5344 | 0.28320 | 191.51 | 2.077 |
+| TabPFN-3.5-Fast | 1529.2 | 11.13 | 8.1463 | 0.44264 | 89.24 | 2.565 |
+| Seldon-Mini | 1504.5 | 10.71 | 9.4526 | 0.18966 | 101.82 | 1.187 |
+| LightPFN-2 | 1461.0 | 13.21 | 4.2911 | 0.13437 | 50.03 | 1.050 |
+| TabICLv2 | 1457.3 | 12.08 | 76.8948 | 3.97520 | 804.66 | 24.077 |
+
+</details>
+
+[Inference](results/beyondarena-quickstart/inference.svg) · [End-to-end](results/beyondarena-quickstart/end-to-end.svg) · [Fit](results/beyondarena-quickstart/fit.svg) · [Scores and timings](results/beyondarena-quickstart/points.csv)
+
+![BeyondArena Quickstart inference fronts. The left panel shows published results and the right panel shows TabKit on an RTX PRO 6000.](results/beyondarena-quickstart/inference.svg)
+
+- **Quality.** The tables use each run's Improvability (`run_improvability_pct`). For the plots, both panels share the best error per split across the 56 published methods and 15 TabKit runs. The plotted `improvability_pct` averages `100 × (1 − best error / model error)` over the 40 splits. A model with zero error scores 0% on that split.
+- **Coverage.** The plots omit TabICLv2 from both panels. It remains in the tables, CSV and quality calculation. LightPFN, Lattice-tiny, Lattice and Inpriora have no published entry in this snapshot.
+- **Timing.** The plots use median seconds per 1,000 rows. Fit total and Infer total sum raw seconds across all 40 splits.
 
 Run the [plotting script](results/plot_pareto.py) from the repository root with Matplotlib installed to regenerate all three SVGs.
 
@@ -139,11 +205,11 @@ Full records the original `repeat` and `fold` in `scores.csv` alongside TabArena
 | Resume Lite or Full | Repeat the command with `--resume`. Keep settings and completed split budgets unchanged. The runner skips completed dataset, repeat and fold combinations. Remove `--defer-datasets` to include postponed tables. |
 | Record failures | `--continue-on-error` continues after timeouts or CUDA memory errors and returns a nonzero status if any split fails. |
 
-Keep a separate directory for each run. With recovery enabled, `run_status.json` lists pending splits and `skipped_splits.jsonl` records individual failures. Check [scores and parameters](../README.md#read-the-results) and TabKit's `batch_sizes.jsonl` for actual batches and `torch_num_threads`.
+Keep a separate directory for each run. At the end of a run, `run_status.json` lists completed and pending splits and reports `fit_total_s` and `infer_total_s`. Resuming counts each completed split once. With `--continue-on-error`, `skipped_splits.jsonl` records individual failures. Check [scores and parameters](../README.md#read-the-results) and TabKit's `batch_sizes.jsonl` for actual batches and `torch_num_threads`.
 
 ## BeyondArena
 
-Select `--arena beyondarena` to use [BeyondArena's tasks, preprocessing and validation](https://github.com/autogluon/tabarena/tree/main/examples/beyondarena). For model PRs, run [BeyondArena Quickstart](#beyondarena-quickstart) alongside TabArena-Lite.
+Select `--arena beyondarena` to use [BeyondArena's tasks, preprocessing and validation](https://github.com/autogluon/tabarena/tree/main/examples/beyondarena). Model PRs require [TabArena-Lite results](#run-a-benchmark). You may also include [BeyondArena Lite results](#beyondarena-lite).
 
 | `--subset` | Datasets | Outer splits | Coverage |
 |---|---:|---:|---|
@@ -154,14 +220,49 @@ Select `--arena beyondarena` to use [BeyondArena's tasks, preprocessing and vali
 
 Counts follow [TabArena b43f4990](https://github.com/autogluon/tabarena/blob/b43f4990856110825842ad238f8f0274f456ef21/examples/beyondarena/README.md). Lite has 103 random, 21 temporal and 18 grouped splits. Smaller tasks usually run five folds repeated five times. Others usually run eight folds once. The official protocol adapts validation to groups, time and class counts, then refits. The default fit budget is four hours per outer split.
 
-### BeyondArena Quickstart
-
-Run from the repository root with the [benchmark prerequisites](#run-a-benchmark). Replace `Kumo-Small` throughout with your registered name. Select `quickstart` explicitly because the default is `lite`. Preview the supported splits before downloading the data.
+Run from the repository root with the [benchmark prerequisites](#run-a-benchmark). Replace `Kumo-Small` throughout with your registered name.
 
 ```bash
 python -m pip install --upgrade pip
 python -m pip install --all-releases autogluon.core,autogluon.tabular,data-foundry -e '.[kumo]' --group beyondarena-benchmark
 CACHE_ROOT="$HOME/.cache/tabarena"
+```
+
+Use `--list-datasets` to preview the scope. `--all-datasets` runs every supported task in it. With no selection, the runner uses any of the [four example tasks](suites.py) that match the scope. Pass short or hashed names to `--datasets` or narrow the scope with `--filter temporal`.
+
+The first run downloads Data Foundry tasks as needed. Text tasks use the official precomputed cache. `scores.csv` includes repeat, fold, split and actual validation fold count. The evaluator checks completeness and writes `leaderboard.csv` against baselines on the same splits. Only the evaluated method has cumulative timings in this file. Report the subset alongside the scores.
+
+### BeyondArena Lite
+
+This evaluation is **optional for model PRs**. Follow the [BeyondArena setup](#beyondarena) above, then preview the supported splits with the first command. Add `--filter temporal` to inspect time-based splits only.
+
+```bash
+python -m benchmarks.tabarena.main --arena beyondarena --subset lite \
+    --model Kumo-Small --list-datasets
+python -m benchmarks.tabarena.main --arena beyondarena --subset lite \
+    --model Kumo-Small --backend native --all-datasets \
+    --cache-root "$CACHE_ROOT" --output results/beyond-lite-native
+python -m benchmarks.tabarena.evaluate results/beyond-lite-native --cache-root "$CACHE_ROOT"
+```
+
+Check for an upstream adapter with `python -m benchmarks.tabarena.main --arena beyondarena --list-official-adapters Kumo-Small`. If available, install its dependencies and run the following commands on the same hardware with the same checkpoint. Otherwise, report the native run alone.
+
+```bash
+python -m benchmarks.tabarena.main --arena beyondarena --subset lite \
+    --model Kumo-Small --backend official --all-datasets \
+    --cache-root "$CACHE_ROOT" --output results/beyond-lite-upstream
+python -m benchmarks.tabarena.evaluate results/beyond-lite-upstream --cache-root "$CACHE_ROOT"
+python -m benchmarks.tabarena.compare results/beyond-lite-native results/beyond-lite-upstream \
+    --output results/beyond-lite-paired.csv
+```
+
+If you include BeyondArena Lite results, fill in the [optional results table](../../.github/PULL_REQUEST_TEMPLATE/beyondarena-lite.md) from the local method row in each `leaderboard.csv`. Report `elo`, `100 × improvability`, the baseline snapshot and the method pool. Use `median_time_train_s_per_1K` and `median_time_infer_s_per_1K` for median rates and `fit_total_s` and `infer_total_s` for cumulative seconds. Label any partial coverage out of 142 splits.
+
+### BeyondArena Quickstart
+
+For a smaller experiment, select the [40 Quickstart splits](#beyondarena-quickstart-results) explicitly. Use the [BeyondArena setup](#beyondarena) above.
+
+```bash
 python -m benchmarks.tabarena.main --arena beyondarena --subset quickstart \
     --model Kumo-Small --list-datasets
 python -m benchmarks.tabarena.main --arena beyondarena --subset quickstart \
@@ -169,37 +270,6 @@ python -m benchmarks.tabarena.main --arena beyondarena --subset quickstart \
     --cache-root "$CACHE_ROOT" --output results/quickstart-native
 python -m benchmarks.tabarena.evaluate results/quickstart-native --cache-root "$CACHE_ROOT"
 ```
-
-Check for an upstream adapter with `python -m benchmarks.tabarena.main --arena beyondarena --list-official-adapters Kumo-Small`. If available, install its dependencies and run the following commands on the same hardware with the same checkpoint. Otherwise, report the native run alone.
-
-```bash
-python -m benchmarks.tabarena.main --arena beyondarena --subset quickstart \
-    --model Kumo-Small --backend official --all-datasets \
-    --cache-root "$CACHE_ROOT" --output results/quickstart-upstream
-python -m benchmarks.tabarena.evaluate results/quickstart-upstream --cache-root "$CACHE_ROOT"
-python -m benchmarks.tabarena.compare results/quickstart-native results/quickstart-upstream \
-    --output results/quickstart-paired.csv
-```
-
-Fill in the [Quickstart results table](../../.github/PULL_REQUEST_TEMPLATE/beyondarena-quickstart.md) from the local method row in each `leaderboard.csv`. Use `100 × improvability` for the percentage, `elo` for Elo and `median_time_train_s_per_1K` and `median_time_infer_s_per_1K` for timing. Record the baseline snapshot and method pool. A new run can have a different pool from the [published plots](#beyondarena-quickstart-results). Label results covering fewer than 40 splits.
-
-### Other BeyondArena subsets
-
-Use the same installation and cache settings to explore the broader Lite subset, including temporal splits.
-
-```bash
-python -m benchmarks.tabarena.main --arena beyondarena --subset lite --list-datasets
-python -m benchmarks.tabarena.main --arena beyondarena --subset lite --filter temporal --list-datasets
-
-python -m benchmarks.tabarena.main --arena beyondarena --subset lite \
-    --model Kumo-Small --backend native --all-datasets \
-    --cache-root "$CACHE_ROOT" --output results/beyond-kumo
-python -m benchmarks.tabarena.evaluate results/beyond-kumo --cache-root "$CACHE_ROOT"
-```
-
-Use `--list-datasets` to preview the scope. `--all-datasets` runs every supported task in it. With no selection, the runner uses any of the [four example tasks](suites.py) that match the scope. Pass short or hashed names to `--datasets` or narrow the scope with `--filter temporal`.
-
-The first run downloads Data Foundry tasks as needed. Text tasks use the official precomputed cache. `scores.csv` includes repeat, fold, split and actual validation fold count. The evaluator checks completeness and writes `leaderboard.csv` against baselines on the same splits. Report the subset alongside the scores.
 
 ## Compare and score
 
@@ -218,9 +288,9 @@ python -m benchmarks.tabarena.evaluate --model Kumo-Small --results results \
     --pages "$PAGES_SQLITE" --leaderboard "$LEADERBOARD_CSV"
 ```
 
-[compare.py](compare.py) checks that the arena, TabArena subset, protocol, splits, metrics and row counts match. It writes errors, differences and timings by split. Report any `--exclude-dataset` exclusions.
+[compare.py](compare.py) checks that the arena, TabArena subset, protocol, splits, metrics and row counts match. It writes errors, differences, raw seconds and normalized rates by split. Report any `--exclude-dataset` exclusions.
 
-[evaluate.py](evaluate.py) uses the pinned snapshot only for Lite and requires all 51 `r0f0` pairs. It writes `lite-summary.json` with the snapshot, method count, Elo and timings. See the [PR results template](../../.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md).
+[evaluate.py](evaluate.py) uses the pinned snapshot only for Lite and requires all 51 `r0f0` pairs. It writes `lite-summary.json` with the snapshot, method count, Elo, median rates and cumulative seconds for each implementation. See the [PR results template](../../.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md).
 
 ## Execution options
 

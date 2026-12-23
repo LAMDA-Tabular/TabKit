@@ -74,7 +74,7 @@ python -m pip install -e '.[kumo,lattice]'
 | [Run the tests](../CONTRIBUTING.md#local-checks) | `python -m pip install -e '.[test]'` |
 | [Use SMOTE in a balanced context](extensions/imbalanced-classification.md#optional-smote) | `python -m pip install -e '.[smote]'` |
 | [Pretrain with Kumo or TabICLv2 priors](develop-a-model.md) | `python -m pip install -e '.[pretrain]'` |
-| Run a benchmark | Follow the setup for [TabArena](../benchmarks/tabarena/README.md#run-a-benchmark), [BeyondArena](../benchmarks/tabarena/README.md#beyondarena-quickstart) or [TALENT](../benchmarks/talent/README.md#run-the-examples). |
+| Run a benchmark | Follow the setup for [TabArena](../benchmarks/tabarena/README.md#run-a-benchmark), [BeyondArena](../benchmarks/tabarena/README.md#beyondarena) or [TALENT](../benchmarks/talent/README.md#run-the-examples). |
 
 ## Verify the installation
 

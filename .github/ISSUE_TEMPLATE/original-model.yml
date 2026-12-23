@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         You can propose an idea before training or [submit a completed model directly as a PR](https://github.com/LAMDA-Tabular/TabKit/blob/main/CONTRIBUTING.md#add-a-model).
-        Each variant needs released weights and measured TabKit results on TabArena-Lite and BeyondArena Quickstart before merge.
+        Each variant needs released weights and measured TabKit results on TabArena-Lite before merge. BeyondArena Lite results are optional.
         Check the [catalog](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/models.md) and
         [development guide](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/develop-a-model.md).
         To port an existing implementation, use [Model integration](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=model-adaptation.yml).
@@ -35,7 +35,7 @@ body:
     id: verification
     attributes:
       label: How will you validate the model?
-      description: Outline a small training test, checkpoint reload and prediction checks, baselines and applicable tasks on TabArena-Lite and BeyondArena Quickstart. Flag any limits on coverage.
+      description: Outline a small training test, checkpoint reload and prediction checks, baselines and applicable tasks on TabArena-Lite. Flag any limits on coverage.
     validations:
       required: true
   - type: textarea

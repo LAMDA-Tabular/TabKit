@@ -316,6 +316,11 @@ z
      <use xlink:href="#m27b48a0868" x="665.887811" y="251.692757" style="fill: #c7c6c0; stroke: #000000; stroke-opacity: 0; stroke-width: 0.95"/>
     </g>
    </g>
+   <g id="line2d_40">
+    <g clip-path="url(#p2ddb443db6)">
+     <use xlink:href="#m27b48a0868" x="710.957835" y="290.695326" style="fill: #c7c6c0; stroke: #000000; stroke-opacity: 0; stroke-width: 0.95"/>
+    </g>
+   </g>
    <g id="patch_7">
     <path d="M 117.747666 331.747666
 Q 100.19838 349.296952 82.649094 366.846238
@@ -485,11 +490,22 @@ z
     </g>
     <text style="font-weight: 500; font-size: 9.8px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #62635f" x="674.887811" y="245.681757" transform="rotate(-0 674.887811 245.681757)">TabPFN-3.5</text>
    </g>
-  </g>
-  <g id="text_30">
-   <text style="font-weight: 800; font-size: 20px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #14161a" x="59" y="32.1" transform="rotate(-0 59 32.1)">Pareto Front, inference time</text>
+   <g id="text_30">
+    <g id="patch_22">
+     <path d="M 610.082835 286.281326
+L 702.643835 286.281326
+L 702.643835 275.109326
+L 610.082835 275.109326
+z
+" style="fill: #ffffff"/>
+    </g>
+    <text style="font-weight: 500; font-size: 9.8px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: end; fill: #62635f" x="701.957835" y="283.684326" transform="rotate(-0 701.957835 283.684326)">EXAONE-Tabular-1.5</text>
+   </g>
   </g>
   <g id="text_31">
+   <text style="font-weight: 800; font-size: 20px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #14161a" x="59" y="32.1" transform="rotate(-0 59 32.1)">Pareto Front, inference time</text>
+  </g>
+  <g id="text_32">
    <text style="font-weight: 600; font-size: 11.7px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #62635f" x="59" y="52.5685" transform="rotate(-0 59 52.5685)">TabArena-Lite   ·   Upstream implementations on RTX PRO 6000   ·   51 datasets</text>
   </g>
  </g>

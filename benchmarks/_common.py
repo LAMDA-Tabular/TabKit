@@ -1,6 +1,7 @@
 """Shared on-disk records. Each benchmark owns its metrics, splits and timing boundaries."""
 
 import json
+import math
 import platform
 from importlib.metadata import PackageNotFoundError, version
 
@@ -49,6 +50,11 @@ def timing(fit_seconds, predict_seconds, train_rows, test_rows):
         "fit_s_1k": fit_seconds * 1000 / train_rows,
         "infer_s_1k": predict_seconds * 1000 / test_rows,
     }
+
+
+def timing_totals(fit_seconds, infer_seconds):
+    """Sum measured seconds over completed splits, before any row normalization."""
+    return {"fit_total_s": math.fsum(fit_seconds), "infer_total_s": math.fsum(infer_seconds)}
 
 
 def write_json(path, data):

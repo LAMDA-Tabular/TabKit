@@ -35,7 +35,7 @@
 
 - **Dec 22, 2026** — Added [EXAONE-Tabular-1.5](docs/model-cards/exaone-tabular-1.5.md) for classification and regression.
 - **Dec 17, 2026** — The new [Trainer](docs/trainer.md) supports [pretraining from scratch](docs/develop-a-model.md) and [fine-tuning pretrained models](docs/finetuning.md).
-- **Dec 16, 2026** — Compare quality and runtime for 14 variants on [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results) and [BeyondArena Quickstart](benchmarks/tabarena/README.md#beyondarena-quickstart-results).
+- **Dec 23, 2026** — Compare 15 variants on [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results), including Elo, median time per 1,000 rows and cumulative fit and inference times.
 - **Dec 15, 2026** — New [extensions](docs/extensions/README.md) cover model interpretation, unsupervised learning, many-class classification and TabEBM.
 - **Dec 12, 2026** — Added native PyTorch implementations of [30 models and 36 variants](docs/models.md), including TabPFN, TabICL, Kumo, and Lattice.
 
@@ -215,7 +215,7 @@ Here `fit` prepares the labeled rows as context and keeps the weights fixed. Use
 
 ## 📊 Benchmarks
 
-We compared TabKit with the upstream implementations on 51 [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results) datasets using the same RTX PRO 6000. All 14 variants scored **within one Elo point** of their upstream counterparts. TabKit had lower median inference time per 1,000 rows for **11 of 14** variants.
+We compared 15 models on the same RTX PRO 6000 across 51 [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results) datasets. The median absolute Elo difference between TabKit and the upstream implementations was **0.75**. TabKit reduced median inference time per 1,000 rows for **11 of 15** models and cumulative inference time for **13 of 15**.
 
 Under the [shared timing protocol](benchmarks/README.md#compare-models-under-one-protocol), fit includes eight validation folds and a full refit. Inference includes any CPU-to-GPU cache transfers needed to answer the test queries.
 
@@ -226,31 +226,29 @@ Under the [shared timing protocol](benchmarks/README.md#compare-models-under-one
 
 Both panels use the same scales. Farther left means faster inference. Lower points are closer to the best results on each dataset.
 
-Each pair shows **upstream → TabKit**. Times are median seconds per 1,000 rows, with the faster time in bold. **Inference speedup** = upstream inference time ÷ TabKit inference time.
+Each pair shows **upstream → TabKit**. Bold marks the lower time. Inference speedup divides the upstream median Infer s/1k by the TabKit median.
 
-| Model      |             Elo ↑ |              Fit (s/1k) ↓ |              Infer (s/1k) ↓ | Inference speedup ↑ |
-| ---------- | -----------------: | -------------------------: | ---------------------------: | -------------------: |
-| Kumo-Large | 2059.55 → 2059.55 | 2.4681 → **2.0300** | 0.25402 → **0.17055** |               1.49× |
-| Seldon     | 1943.34 → 1943.34 | 1.5511 → **1.0375** | 0.11464 → **0.07685** |               1.49× |
-| TabPFN-3.5 | 1867.61 → 1868.50 | **1.0222** → 1.1553 | 0.27638 → **0.13992** |               1.98× |
-| Lattice    | 1834.25 → 1834.25 | 0.8915 → **0.8247** | 0.07741 → **0.05745** |               1.35× |
+| Model | Elo ↑ | Fit s/1k ↓ | Infer s/1k ↓ | Inference speedup ↑ |
+| --- | ---: | ---: | ---: | ---: |
+| Kumo-Large | 2059.55 → 2059.55 | 2.4681 → **1.8751** | 0.25402 → **0.14991** | 1.69× |
+| Seldon | 1943.34 → 1942.32 | 1.5511 → **1.0064** | 0.11464 → **0.06393** | 1.79× |
+| TabPFN-3.5 | 1867.61 → 1866.76 | **1.0222** → 1.1183 | 0.27638 → **0.08017** | 3.45× |
+| Lattice | 1834.25 → 1834.25 | 0.8915 → **0.7736** | 0.07741 → **0.06557** | 1.18× |
 
-[See all 14 variants and the timing protocol](benchmarks/tabarena/README.md#tabarena-lite-results)
+**Cumulative time** sums the measured seconds across all 51 splits. Larger datasets can have a stronger effect on these totals than on the median rates above.
 
-</details>
+| Model | Fit total (s) ↓ | Infer total (s) ↓ |
+| --- | ---: | ---: |
+| Kumo-Large | 2855.00 → **2495.44** | 160.74 → **139.01** |
+| Seldon | 1406.25 → **1262.69** | 160.14 → **64.74** |
+| TabPFN-3.5 | 1305.08 → **1216.03** | 230.94 → **65.87** |
+| Lattice | 674.56 → **605.00** | 36.14 → **27.50** |
 
-<details>
-<summary><strong>BeyondArena Quickstart results · Inference Pareto fronts</strong></summary>
-
-[![BeyondArena Quickstart inference time and Improvability for published methods and TabKit variants. Lower values are better on both axes.](benchmarks/tabarena/results/beyondarena-quickstart/inference.svg)](benchmarks/tabarena/README.md#beyondarena-quickstart-results)
-
-Quickstart covers 36 random and four grouped splits. Improvability measures the average percentage by which each model's error could fall if it matched the best method on each split. The published methods and TabKit runs used different environments.
-
-[Run Quickstart](benchmarks/tabarena/README.md#beyondarena-quickstart) · [See the method pool, fit times and end-to-end results](benchmarks/tabarena/README.md#beyondarena-quickstart-results)
+[See all 15 variants, cumulative times and the timing protocol](benchmarks/tabarena/README.md#tabarena-lite-results)
 
 </details>
 
-[Run TabArena-Lite](benchmarks/tabarena/README.md#run-a-benchmark) · [Run TabArena Full](benchmarks/tabarena/README.md#tabarena-full) · [Run BeyondArena Quickstart](benchmarks/tabarena/README.md#beyondarena-quickstart) · [Explore TALENT](benchmarks/talent/README.md)
+[Run TabArena-Lite](benchmarks/tabarena/README.md#run-a-benchmark) · [Run TabArena Full](benchmarks/tabarena/README.md#tabarena-full) · [Run BeyondArena Lite](benchmarks/tabarena/README.md#beyondarena-lite) · [Explore TALENT](benchmarks/talent/README.md)
 
 <a id="applications"></a>
 
@@ -284,7 +282,7 @@ You can help by reproducing a bug, improving a guide, sharing a runnable example
 - **Training and inference.** Contribute a [data prior](docs/trainer.md#register-a-generator), a [processing step](docs/processing.md) or a [runtime optimization](docs/runtime.md).
 - **Benchmarks.** [Add a benchmark](CONTRIBUTING.md#add-a-benchmark) or reproduce [published results](benchmarks/README.md).
 
-Every [new model or variant in the catalog](CONTRIBUTING.md#add-a-model) requires **released weights and reproducible TabKit results** on TabArena-Lite and BeyondArena Quickstart.
+Every [new model or variant in the catalog](CONTRIBUTING.md#add-a-model) requires **released weights and reproducible TabArena-Lite results** from TabKit. BeyondArena Lite results are optional.
 
 ## Licenses
 

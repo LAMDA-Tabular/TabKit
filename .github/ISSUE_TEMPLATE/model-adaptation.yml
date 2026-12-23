@@ -8,7 +8,7 @@ body:
       value: |
         Check the [catalog](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/models.md) and related issues first.
         If your integration is ready, you can [submit a PR directly](https://github.com/LAMDA-Tabular/TabKit/blob/main/CONTRIBUTING.md#add-a-model).
-        Each variant needs released weights and measured TabKit results on TabArena-Lite and BeyondArena Quickstart before merge.
+        Each variant needs released weights and measured TabKit results on TabArena-Lite before merge. BeyondArena Lite results are optional.
         Developing a new architecture in TabKit? Use [Original model](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=original-model.yml).
   - type: input
     id: model

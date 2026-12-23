@@ -25,7 +25,7 @@ def compare(native_dir, reference_dir, *, exclude_datasets=()):
     if arena == "beyondarena" or native.get("subset") == "full":
         keys.append("split")
     keys.extend(["metric", "n_train", "n_test"])
-    metrics = ["metric_error", "fit_s_1k", "infer_s_1k"]
+    metrics = ["metric_error", "time_train_s", "time_infer_s", "fit_s_1k", "infer_s_1k"]
     if protocol != "no-cv":
         metrics.append("metric_error_val")
     tables = []

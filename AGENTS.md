@@ -52,15 +52,15 @@ Trace a prediction from `tk.AutoModel.from_name` through the estimator's `fit` a
 1. Follow the [integration guide](docs/native-model-adaptation.md). Reuse a family for a new size or checkpoint. Give distinct generations separate directories. See [Kumo](src/tabkit/models/kumo/) for multiple sizes and [the registration example](examples/add_model.py) for an external model.
 2. Define the `TabModel` backbone and task heads in `modeling_<family>.py`. Implement the forward in PyTorch independently of upstream SDKs. Put dimensions in `configuration_<family>.py`, family processing in `processing_<family>.py` and checkpoint metadata in `inference.py`. Inherit the shared `NativeTabEstimator` lifecycle in `estimator.py`.
 3. Register names, tasks and defaults. Keep model dependencies in [optional extras](pyproject.toml). Check packaged resources and lazy imports. Preserve [upstream notices](CONTRIBUTING.md#licensing-and-attribution) and document checkpoint terms separately. Update the [catalog](docs/models.md) and [README model list](README.md#supported-models).
-4. Verify each supported task and size with released weights. Advertise only tested capabilities. Include a [model card](docs/model-cards/TEMPLATE.md) and [TabArena-Lite and BeyondArena Quickstart evaluations](docs/native-model-adaptation.md#evaluate-a-model) in the model PR.
+4. Verify each supported task and size with released weights. Advertise only tested capabilities. Include a [model card](docs/model-cards/TEMPLATE.md) and [TabArena-Lite results](docs/native-model-adaptation.md#evaluate-a-model) in the model PR. BeyondArena Lite results are optional.
 
 ## Tests and benchmarks
 
 - Reproduce a bug and cover it with a focused test of public behavior. Reuse [tiny models](tests/tiny_models.py) and [shared inference checks](tests/inference_checks.py).
 - For a performance claim, measure the same representative workload before and after, including prediction quality. Use CUDA events or synchronize at measurement boundaries when timing asynchronous GPU work.
 - Compare TabKit (`native`) and the upstream adapter (`official`) where available. Match splits, hardware, checkpoints, warmup, compilation cache state and CPU budgets. Keep test data out of warmup.
-- On [TabArena-Lite](.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md), fit includes eight validation folds and full refit. Lite Elo requires all 51 `r0f0` splits. On [BeyondArena Quickstart](.github/PULL_REQUEST_TEMPLATE/beyondarena-quickstart.md), use task-specific validation and refit across 40 splits and include Improvability (%).
-- Report Elo, Fit s/1k, Infer s/1k and coverage separately for each suite. For subsets, report split errors and timings. Identify missing adapters, failures and skipped checks. For movable caches, include CPU-to-GPU transfers in test prediction. A staged group can serve multiple chunks within one request. See the [timing protocol](benchmarks/tabarena/README.md#run-a-benchmark).
+- On [TabArena-Lite](.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md), fit includes eight validation folds and full refit. TabArena-Lite Elo requires all 51 `r0f0` splits. If reporting [BeyondArena Lite](.github/PULL_REQUEST_TEMPLATE/beyondarena-lite.md), use task-specific validation and refit and include Improvability (%).
+- For each suite reported, include coverage, Elo when applicable, median s/1k and cumulative seconds for fit and inference. For subsets, report split errors and timings. Identify missing adapters, failures and skipped checks. For movable caches, include CPU-to-GPU transfers in test prediction. A staged group can serve multiple chunks within one request. See the [timing protocol](benchmarks/tabarena/README.md#run-a-benchmark).
 
 ## Contributions and review
 

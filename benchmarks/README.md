@@ -5,7 +5,7 @@ Benchmark the same [estimators](../docs/inference.md) you use for prediction. Ch
 | Suite | Data and evaluation | Get started |
 |---|---|---|
 | TabArena v0.1 | 51 datasets. Lite uses the first split of each dataset. Full covers all 816 outer splits. | [Run Lite](tabarena/README.md#run-a-benchmark) · [Run Full](tabarena/README.md#tabarena-full) · [Lite results](tabarena/README.md#tabarena-lite-results) |
-| BeyondArena | Random, temporal and grouped splits with task-specific validation. Quickstart covers 40 random or grouped splits. | [Run Quickstart](tabarena/README.md#beyondarena-quickstart) · [Results](tabarena/README.md#beyondarena-quickstart-results) · [Other subsets](tabarena/README.md#beyondarena) |
+| BeyondArena | Lite covers 142 random, temporal and grouped splits. Quickstart covers 40 random or grouped splits. | [Run Lite](tabarena/README.md#beyondarena-lite) · [Run Quickstart](tabarena/README.md#beyondarena-quickstart) · [Quickstart results](tabarena/README.md#beyondarena-quickstart-results) |
 | TALENT | Fixed training, validation and test sets. Rank binary classification, multiclass classification and regression separately. | [Run the examples](talent/README.md#run-the-examples) · [Compare models](talent/README.md#compare-models) |
 
 For learning curves during training, the [pretraining evaluation](../docs/develop-a-model.md#compare-against-random-forest) compares current weights to Random Forest using five-fold cross-validation on subsampled OpenML tasks. It reports ROC AUC or regression metrics. Use the suite commands above for leaderboard results.
@@ -23,7 +23,7 @@ For each outer split of TabArena Lite or Full, TabKit measures two stages.
 
 Models can store [different context](tabarena/README.md#default-refit-caches). Kumo-Small stores layer inputs and recomputes keys and values during prediction. Kumo-Medium stores keys and values directly. Both pay for transfers during inference.
 
-To compare implementations, read the **Upstream** and **TabKit** columns for the same variant in the [RTX PRO 6000 results](tabarena/README.md#tabarena-lite-results). The published leaderboard is a separate reference.
+To compare implementations, read each **upstream → TabKit** pair for the same variant in the [RTX PRO 6000 results](tabarena/README.md#tabarena-lite-results). The published leaderboard is a separate reference.
 
 ## Inference options
 
@@ -36,6 +36,8 @@ TabKit benchmarks default to `auto` for supported fused operators. On TabArena a
 Keep each run in a separate directory. Inspect `run.json` for the environment and protocol. TabArena writes model parameters to `experiments.yaml`. TALENT records them in `run.json` under `resolved_profile`.
 
 Each row of `scores.csv` describes one split. Compare times and ranks within the same protocol.
+
+TabArena and BeyondArena write cumulative seconds to `run_status.json`. The fields `fit_total_s` and `infer_total_s` sum the two raw time columns over completed splits. Check `completed` and `total` before comparing runs. The same totals appear in the evaluated method's `leaderboard.csv` row and in paired `lite-summary.json` results.
 
 | Fields | Meaning |
 |---|---|

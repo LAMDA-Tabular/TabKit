@@ -12,7 +12,7 @@ import torch
 from autogluon.core.utils.exceptions import TimeLimitExceeded
 from tabarena.contexts import BeyondArenaContext, TabArenaContext
 
-from benchmarks._common import write_json, write_scores
+from benchmarks._common import timing_totals, write_json, write_scores
 from benchmarks._inference import add_inference_options, batch_size, json_object
 from benchmarks.tabarena.models import benchmark_model, official_adapter_report
 from benchmarks.tabarena.records import (
@@ -172,16 +172,16 @@ def run_jobs(ctx, jobs, splits, run, yamls, args):
         with (out / "skipped_splits.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(failure) + "\n")
         print(f"Skipping {dataset} r{job.task.repeat}f{job.task.fold} after {failure['reason']}", flush=True)
-    if args.resume or args.defer_datasets or args.continue_on_error:
-        remaining = sorted(splits.keys() - completed)
-        pending = {name for name, _, _ in remaining}
-        write_json(out / "run_status.json", dict(
-            backend=args.backend, completed=len(rows), total=len(jobs),
-            pending_splits=[dict(dataset=d, repeat=r, fold=f) for d, r, f in remaining],
-            deferred=sorted(set(args.defer_datasets) & pending), failed=failures, pending=sorted(pending),
-        ))
-        if failures:
-            raise SystemExit(f"{len(failures)} failed splits. See {out / 'skipped_splits.jsonl'}")
+    remaining = sorted(splits.keys() - completed)
+    pending = {name for name, _, _ in remaining}
+    totals = timing_totals((r["time_train_s"] for r in rows), (r["time_infer_s"] for r in rows))
+    write_json(out / "run_status.json", dict(
+        backend=args.backend, completed=len(rows), total=len(jobs), **totals,
+        pending_splits=[dict(dataset=d, repeat=r, fold=f) for d, r, f in remaining],
+        deferred=sorted(set(args.defer_datasets) & pending), failed=failures, pending=sorted(pending),
+    ))
+    if failures:
+        raise SystemExit(f"{len(failures)} failed splits. See {out / 'skipped_splits.jsonl'}")
 
 
 def main(argv=None):

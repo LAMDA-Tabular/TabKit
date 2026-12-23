@@ -73,20 +73,20 @@ Original contributions to TabKit use the [Apache License 2.0](LICENSE). When ada
 
 ## Add a model
 
-You can propose an idea before training or submit a completed model directly as a PR. **The same merge requirements apply to every new model and variant**, including original architectures and adaptations. Reviewers must be able to load the released weights and reproduce the TabKit results on TabArena-Lite and BeyondArena Quickstart.
+You can propose an idea before training or submit a completed model directly as a PR. For every new architecture, adaptation or variant, reviewers must be able to load the released weights and reproduce the **TabArena-Lite results**. BeyondArena Lite results are optional.
 
 1. **Implement and test.** For an [original architecture](docs/develop-a-model.md), include a reproducible training recipe and [check training and reload](docs/develop-a-model.md#check-an-original-model). For an [adaptation](docs/native-model-adaptation.md), identify the upstream revision, reuse shared components and compare predictions with the original implementation where available.
 2. **Link the weights.** For each supported task and size, give the checkpoint URL or Hub ID, exact revision and filename, license and access steps. Link to the publisher's release for an adaptation. For gated weights, explain how reviewers can obtain access. Keep the files outside the repository.
 3. **Verify the release.** Run the [model checks](docs/native-model-adaptation.md#verify-a-model) with those weights. Include a runnable loading and prediction example with expected output. Tiny random checkpoints are useful for unit tests only.
-4. **Report measured results.** Run TabKit with the same checkpoint revision on every applicable split of both suites. Link the completed tables, commands and split-level results in the PR. Report median fit and inference seconds per 1,000 rows separately.
+4. **Report measured results.** Run TabKit with the released checkpoint on every applicable TabArena-Lite split. Link the completed results table, commands and split-level results in the PR. For fit and inference separately, report median seconds per 1,000 rows and cumulative seconds across completed splits.
 5. **Update the catalog.** Copy the [model card template](docs/model-cards/TEMPLATE.md) to `docs/model-cards/<family>.md` or extend the family card. Match each variant to its weights and results. Link the card from the [catalog](docs/models.md) and update the [README model list](README.md#supported-models).
 
 | Suite | Protocol and coverage | PR results |
 |---|---|---|
-| [TabArena-Lite](benchmarks/tabarena/README.md#run-a-benchmark) | 51 `r0f0` splits, eight validation folds and full refit. Report Elo only for 51/51. | [Lite table](.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md) |
-| [BeyondArena Quickstart](benchmarks/tabarena/README.md#beyondarena-quickstart) | 40 splits, task-specific validation and refit. Report Improvability (%), Elo and the baseline pool. | [Quickstart table](.github/PULL_REQUEST_TEMPLATE/beyondarena-quickstart.md) |
+| [TabArena-Lite](benchmarks/tabarena/README.md#run-a-benchmark) | 51 `r0f0` splits, eight validation folds and full refit. Report Elo only for 51/51. | **Required** · [Results table](.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md) |
+| [BeyondArena Lite](benchmarks/tabarena/README.md#beyondarena-lite) | 142 `r0f0` splits with task-specific validation and refit. Report Improvability (%), Elo and the baseline pool. | Optional · [Results table](.github/PULL_REQUEST_TEMPLATE/beyondarena-lite.md) |
 
-TabKit (`native`) results are required for both suites. Where an upstream adapter (`official`) exists, [pair the runs](docs/native-model-adaptation.md#evaluate-a-model) on matching hardware, checkpoints and splits. If the adapter is unavailable, mark only the upstream row N/A. Label partial runs, list failed or excluded splits and share split errors and timings. Keep each suite's scores separate.
+For each suite you report, [pair TabKit (`native`) with the upstream adapter (`official`)](docs/native-model-adaptation.md#evaluate-a-model) on matching hardware, checkpoints and splits when available. If the adapter is unavailable, mark only the upstream row N/A. Label partial runs, list failed or excluded splits and share split errors and timings. Keep each suite's scores separate.
 
 ## Add a benchmark
 
