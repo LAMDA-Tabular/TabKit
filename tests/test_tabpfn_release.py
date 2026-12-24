@@ -581,16 +581,17 @@ def test_tabpfn35_calibrates_post_ssmax_support_and_replays_its_scale(monkeypatc
     torch.testing.assert_close(fallback, reference[:, n:])
 
 
-@pytest.mark.parametrize("test_heads", [1, None])
-@pytest.mark.parametrize("fmt", ["fp8_per_head", "fp8_per_member", "int8_per_member"])
+# Cover head slicing for every codec and the unsliced path with head-specific scales.
+@pytest.mark.parametrize("test_heads,fmt", [
+    (1, "fp8_per_head"), (1, "fp8_per_member"), (1, "int8_per_member"), (None, "fp8_per_head"),
+])
 @pytest.mark.parametrize("version", ["tabpfn_v3", "tabpfn_v3_5"])
 @torch.inference_mode()
 def test_tabpfn_build_and_replay_use_the_same_rounded_kv(test_heads, fmt, version):
     from importlib import import_module
     from tabkit.modeling_outputs import capture_readout
-    from tabkit.models._tabpfn_shared.cache import FP8_KV_DTYPE, KVCacheEntry
     from tabkit.models._tabpfn_shared.cache import (
-        cache_precision_options,
+        FP8_KV_DTYPE, KVCacheEntry, cache_precision_options,
         context_cache_format,
     )
     from tabkit.models._tabpfn_shared.runtime import PerformanceOptions
@@ -722,9 +723,8 @@ def test_tabpfn_fp8_joint_and_packed_replay_on_cuda(version):
 
 
 def test_tabpfn_attention_bounds_batch_times_heads(monkeypatch):
-    from tabkit.models._tabpfn_shared.attention import (
-        scaled_dot_product_attention,
-    )
+    from tabkit.models._tabpfn_shared.attention import scaled_dot_product_attention
+    from tabkit.models._tabpfn_shared.cache import KVCacheEntry
     from tabkit.nn import attention
 
     groups = []
@@ -740,37 +740,21 @@ def test_tabpfn_attention_bounds_batch_times_heads(monkeypatch):
     )
     q = torch.zeros(8192, 1, 8, 2)
     k = v = q[:, :, :1]
-    result = scaled_dot_product_attention(
-        q, k, v, dispatch=("inspect_batch", "test.icl.rows", 1)
-    )
-    assert result.shape == q.shape and sum(groups) == len(q) and len(groups) == 2
-
-    from tabkit.models._tabpfn_shared.cache import KVCacheEntry
-
-    groups.clear()
-    result = scaled_dot_product_attention(
-        q,
-        None,
-        None,
-        quantized_kv=KVCacheEntry(k, v).quantize(),
-        dispatch=("inspect_batch", "test.icl.rows", 1),
-    )
-    assert result.shape == q.shape and sum(groups) == len(q) and len(groups) == 2
+    for cache in (None, KVCacheEntry(k, v).quantize()):
+        groups.clear()
+        keys, values = (k, v) if cache is None else (None, None)
+        result = scaled_dot_product_attention(
+            q, keys, values, quantized_kv=cache, dispatch=("inspect_batch", "test.icl.rows", 1),
+        )
+        assert result.shape == q.shape and sum(groups) == len(q) and len(groups) == 2
 
 
-@pytest.mark.parametrize(
-    "dtype",
-    [
-        "native",
-        "int8",
-        "fp8",
-        "fp8_per_head",
-        "int8_per_member",
-        "fp8_per_member",
-        "adaptive",
-    ],
-)
-def test_tabpfn_kv_precision_survives_member_staging_and_pickle(table, tiny_architecture, dtype):
+@pytest.mark.parametrize("dtype,expected", [
+    ("native", torch.float32), ("int8", torch.int8), ("adaptive", torch.int8),
+    ("int8_per_member", torch.int8), ("fp8", torch.float8_e4m3fn),
+    ("fp8_per_head", torch.float8_e4m3fn), ("fp8_per_member", torch.float8_e4m3fn),
+])
+def test_tabpfn_kv_precision_survives_member_staging_and_pickle(table, tiny_architecture, dtype, expected):
     import pickle
     from tabkit.models._tabpfn_shared.processing import _unpack
 
@@ -790,18 +774,7 @@ def test_tabpfn_kv_precision_survives_member_staging_and_pickle(table, tiny_arch
         first = next(state.member_caches.resident_batches())
         entry = _unpack(first["network"], state.cache_type).kv[0]
         assert entry.key.shape[0] == 2
-        assert (
-            entry.key.dtype
-            == {
-                "native": torch.float32,
-                "int8": torch.int8,
-                "adaptive": torch.int8,
-                "fp8": torch.float8_e4m3fn,
-                "fp8_per_head": torch.float8_e4m3fn,
-                "int8_per_member": torch.int8,
-                "fp8_per_member": torch.float8_e4m3fn,
-            }[dtype]
-        )
+        assert entry.key.dtype == entry.value.dtype == expected
         if dtype != "native":
             assert entry.key_scale.shape == entry.value_scale.shape == (2, 1, 1, 1)
         with pickle.loads(pickle.dumps(ctx)) as restored:
@@ -813,6 +786,8 @@ def test_tabpfn_kv_precision_survives_member_staging_and_pickle(table, tiny_arch
 @pytest.mark.parametrize("name", ["TabPFN-3", "TabPFN-3.5-Fast"])
 @torch.inference_mode()
 def test_column_and_row_backoff_preserve_inducing_context(name, monkeypatch):
+    from tabkit.models._tabpfn_shared import row_encoder
+
     torch.manual_seed(42)
     head = tk.AutoModelForTabClassification.from_name(
         name, interface="native", architecture=small_tabpfn3_architecture(nlayers=2),
@@ -821,10 +796,21 @@ def test_column_and_row_backoff_preserve_inducing_context(name, monkeypatch):
     x = torch.randn(19, 2, 7)
     y = torch.randint(0, 3, (13, 2)).float()
 
-    def build():
-        return net(x, y, head.task_type, return_kv_cache=True)
+    expected, _ = net(x, y, head.task_type, return_kv_cache=True)
 
-    expected, _ = build()
+    def check_replay():
+        actual, cache = net(x, y, head.task_type, return_kv_cache=True)
+        replay = net(x[13:], y, head.task_type, kv_cache=cache, x_is_test_only=True)
+        for scores in (actual, replay):
+            torch.testing.assert_close(scores, expected, rtol=1e-4, atol=1e-5)
+
+    # A budget applies to this call. Only OOM retries change the stored limits.
+    limits = net.inference_chunk_cells, net.inference_col_chunk_size
+    with monkeypatch.context() as budget:
+        budget.setattr(row_encoder, "transformer_chunk_cells", lambda *args, **kw: 2 * 7 * 4)
+        check_replay()
+    assert (net.inference_chunk_cells, net.inference_col_chunk_size) == limits
+
     net.inference_chunk_cells = 2 * 7 * 6
     net.inference_col_chunk_size = 4
 
@@ -843,9 +829,6 @@ def test_column_and_row_backoff_preserve_inducing_context(name, monkeypatch):
 
     for method in ("_process_col_chunk", "_process_row_chunk"):
         monkeypatch.setattr(net, method, fail_second(getattr(net, method)))
-    actual, cache = build()
+    check_replay()
     assert net.inference_col_chunk_size == 2
     assert net.inference_chunk_cells == 2 * 7 * 3
-    replay = net(x[13:], y, head.task_type, kv_cache=cache, x_is_test_only=True)
-    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-5)
-    torch.testing.assert_close(replay, expected, rtol=1e-4, atol=1e-5)

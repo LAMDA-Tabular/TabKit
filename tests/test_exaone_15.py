@@ -175,26 +175,33 @@ def test_shared_projections_end_at_group_and_request_boundaries(monkeypatch, com
                 assert context.cache_bytes == before
 
 
-def test_tiled_inference_matches_differentiable_forward(monkeypatch):
+def test_tiled_forward_and_offloaded_replay_match_differentiable_forward(monkeypatch):
+    import tabkit.fit_offload as staging
     from tabkit.models.exaone_tabular_1_5 import layers, modeling_exaone_tabular_1_5 as modeling
 
     torch.manual_seed(44)
     name = "EXAONE-Tabular-1.5"
-    net = tk.AutoModelForTabClassification.from_name(
+    head = tk.AutoModelForTabClassification.from_name(
         name, interface="native", fused_backend="auto", rmsnorm_backend="auto", **small_config(name),
-    ).eval().network
+    ).eval()
     x = torch.randn(2, 17, 7, requires_grad=True)
     original = x.detach().clone()
     flags = torch.rand(2, 7) > 0.5
     y = torch.randint(3, (2, 11))
-    expected = net(x, y, flags)
-    # Exercise partial tiles on all three axes, including the last row readout.
+    expected = head(x, y, flags)
+    # Exercise partial tiles, including one crossing the support/query boundary.
     monkeypatch.setattr(layers, "CELL_TILE_SIZE", 64)
     monkeypatch.setattr(modeling, "COLUMN_TILE_SIZE", 101)
     monkeypatch.setattr(modeling, "ROW_TILE_SIZE", 60)
+    monkeypatch.setattr(staging, "fit_chunk_bytes", lambda _: 4096)
     with torch.no_grad():
-        actual = net(x, y, flags)
+        actual = head(x, y, flags)
+        with staging.fit_offload("cpu", x.device) as info:
+            state = head.encode_support(x[:, :11], y, flags)
+        replay = head.decode_query(x[:, 11:], state)
+    assert info["largest_fit_buffer_bytes"] > 4096
     torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-5)
+    torch.testing.assert_close(replay, expected, atol=2e-5, rtol=2e-5)
     torch.testing.assert_close(x, original)
     expected[..., 0].sum().backward()
     assert torch.isfinite(x.grad).all() and x.grad.abs().sum() > 0

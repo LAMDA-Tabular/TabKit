@@ -536,3 +536,24 @@ def test_fusion_backends_are_per_head_and_survive_reload(weights, tmp_path, monk
     assert automatic.config.layernorm_backend == restored.config.layernorm_backend == "auto"
     assert default.config.swiglu_backend == eager.config.swiglu_backend == "torch"
     assert automatic.config.swiglu_backend == restored.config.swiglu_backend == "auto"
+
+
+@pytest.mark.parametrize("use_ranks", [False, True])
+def test_fourier_tiles_preserve_global_frequencies_and_ranks(monkeypatch, use_ranks):
+    from tabkit.models.inpriora.layers import embedding
+
+    torch.manual_seed(54)
+    layer = embedding.ValueEmbedding(embed_dim=16).eval()
+    values = torch.randn(2, 11, 6)
+    values[:, ::2, 1] = torch.nan
+    values[:, :, 3] = torch.nan
+    ranks = values.sigmoid() if use_ranks else None
+    frequencies = layer.context_frequencies(values[:, :7])
+    reference = layer.encode(values.requires_grad_(), frequencies, ranks)
+    reference.sum().backward()
+    assert values.grad.isfinite().all()
+
+    monkeypatch.setattr(embedding, "fourier_chunk_rows", lambda *args, **kwargs: 3)
+    with torch.no_grad():
+        actual = layer.encode(values, frequencies, ranks)
+    torch.testing.assert_close(actual, reference)

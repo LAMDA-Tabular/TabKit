@@ -104,7 +104,7 @@ model.fit(X, y)
 print(model.inference_info()["largest_fit_buffer_bytes"])
 ```
 
-Kumo, Seldon, TabFM, TabICL, TabICLv2 and Lattice support this option during cached fits. To enable it for a single table, use `model.fit(X, y, offload="cpu")`. Uncached validation folds keep their usual execution. The default `offload=None` leaves each family's workspace policy unchanged. `cache_mode` and `cache_device` still control what prediction reuses and where it lives.
+Kumo, Seldon, TabFM, TabICL, TabICLv2, Lattice and EXAONE-Tabular-1.5 support this option during cached fits. To enable it for a single table, use `model.fit(X, y, offload="cpu")`. Uncached validation folds keep their usual execution. The default `offload=None` leaves each family's workspace policy unchanged. `cache_mode` and `cache_device` still control what prediction reuses and where it lives.
 
 The reported size covers the largest single host workspace. Allow extra RAM for the input, staging buffers and any CPU cache. Transfers can slow fitting, and changes in batch shape can affect mixed-precision rounding. Leave the default in place when GPU memory is sufficient.
 
@@ -158,6 +158,12 @@ With both batch sizes set to `"auto"`, the planner can balance groups to avoid a
 TabICL, TabICLv2, Xiaomi-TabLDM, TabAbax, OrionMSP and Lattice share [stage settings and scheduling](../src/tabkit/stage_batching.py) for column, row and ICL work. Each stage targets the CUDA operation budget (`SDM_CHUNK_MEMORY_FRACTION`, default 5% of the process allowance) or 1,024 MiB on other devices. Set `context_options={"memory_budget_mb": 2048}` to override the target. Temporary activations count toward this estimate. Stage outputs, model weights and fitted caches need additional memory.
 
 Use `context_options["inference_config"]` to override `COL_CONFIG`, `ROW_CONFIG` or `ICL_CONFIG` separately. For example, `{"ROW_CONFIG": {"memory_budget_mb": 512}}` changes only the row encoder. A positive `max_batch_cells` sets an additional limit for independent sequences. Lattice defaults to 2 million cells each for column and row work and splits its interleaved blocks along the independent axis.
+
+During eager CUDA inference, Kumo, Seldon, Inpriora, TabSil-1.5, TabPFN-3.5 and the SDM variant of TabFM share a row budget for Fourier projections. Each chunk reuses the same support statistics, including imputation means or learned frequencies.
+
+LightPFN, LightPFN-2, TabSil-1.5 and TabPFN-3 / 3.5 also size encoder tiles against this budget. The model's tile limits still apply. LightPFN-2 can grow its buffered tiles when the full table and the working tile fit together. TabPFN retains its smaller tile size after an out-of-memory retry. Budgeting preserves the selected training rows, member order and fitted cache format.
+
+EXAONE-Tabular-1.5 uses one FP32 workspace for large support tables. Column attention processes complete columns and row attention processes complete rows. If the workspace and an attention tile exceed available GPU memory, the encoder stages tiles from host RAM when space permits. This placement is independent of the fitted cache.
 
 Column outputs stay on the execution device by default. Set `context_options={"offload_mode": "cpu"}` or specify `"disk"` with `disk_offload_dir`. For fit-only placement on families listed by `tk.list_models(requires="fit_offload")`, use `fit(..., offload="cpu")`. These options affect intermediate activations. Use `cache_device` to place the fitted context used by future predictions.
 

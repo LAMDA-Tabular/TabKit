@@ -13,6 +13,7 @@ from torch.nn import functional as F
 from ...modeling_outputs import record_attention_heads
 from ...nn._backends import has_forward_hooks
 from ...nn.attention import batched_sdpa
+from ...nn.fourier import fourier_pairs
 from ...nn.kv_cache import KVCacheEntry, prepare_context_kv
 from ...nn.layernorm import LayerNorm
 from ...nn.residual import add_rms_norm_layer
@@ -260,11 +261,12 @@ class FourierCellEncoder(nn.Module):
         k = torch.arange(1, N_HARMONICS + 1, device=u.device, dtype=u.dtype)
         harmonics = math.pi * u[..., None] * k
         meta = torch.cat(
-            [z[..., None], indicator[..., None], harmonics.sin(), harmonics.cos()],
+            [z[..., None], indicator[..., None], fourier_pairs(harmonics)],
             dim=-1,
         ).reshape(b, r, c, -1)
         phase = z[..., None] * self.frequencies.to(z.dtype)
-        fourier = torch.cat([phase.sin(), phase.cos()], dim=-1).reshape(b, r, c, -1)
+        fourier = fourier_pairs(phase).reshape(b, r, c, -1)
+        del phase
         return self.norm(self.fourier(fourier) + self.metadata(meta))
 
 

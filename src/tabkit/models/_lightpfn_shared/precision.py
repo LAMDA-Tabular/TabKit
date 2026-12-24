@@ -18,6 +18,7 @@ import torch
 
 from ...frozen_weights import shared_checkpoint_storage
 from ..lightpfn.device import kind
+from .batching import cell_chunk_size
 from .layers import fuse_enabled
 
 # fp16 views of the projections, per source network: classifiers sharing one folded network (AutoGluon
@@ -322,6 +323,10 @@ def resolve_device_was_auto(device):
 
 class RegressionPrecisionMixin:
     """Keep full-precision regression weights available for non-finite retries."""
+
+    def _chunk_cells(self):
+        device = getattr(self, "fit_device_", None) or self.device
+        return cell_chunk_size(self.chunk_cells, device, self.model)
 
     def _tensor_device(self):
         dev = getattr(self, "fit_device_", self.device)

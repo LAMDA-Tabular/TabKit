@@ -103,19 +103,16 @@ class TabPFNV3p5Config:
     train-row count to rank every table exactly."""
 
     cell_embed_row_chunk_size: int | None = 2048
-    """Row-chunk size for the Fourier cell embedder. When set, the embedder splits
-    the row axis into chunks of this size, bounding the peak memory of the Fourier
-    expansion's `(..., G, 2F)` features to one chunk. Matters most on tall tables,
-    where the per-column inducing-hidden pass embeds all train rows at once. None
-    disables chunking. Ignored under torch.compile, which plans its own
-    recomputation."""
+    """Maximum rows per Fourier projection. CUDA inference may use fewer rows
+    to fit the operation budget. None disables this inner split. The compiled
+    path leaves the projection to the compiler."""
 
     # ---- Memory-efficient inference ----
     inference_chunk_cells: int = 2048 * 768
-    """Cells per Stage 0-2 chunk during inference, summed over the batch.
+    """Maximum cells per Stage 0-2 inference chunk, summed over the batch.
 
-    Rows per chunk are this divided by the batch size times the column count, so
-    narrower inputs and smaller batches get more rows per chunk.
+    CUDA inference can lower this ceiling to fit the operation budget. Rows
+    per chunk depend on the batch size and input column count.
     """
 
     max_batched_estimator_rows: int = 32_768

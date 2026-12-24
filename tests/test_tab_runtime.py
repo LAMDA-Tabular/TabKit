@@ -522,6 +522,7 @@ def test_released_weights(name, prefix, task, suffix, tmp_path):
         ("Causilo", "feature_embedding.projection"),
         ("TabAbax", "col_embedder.in_linear.projection"),
         ("Inpriora", "column_stage.value_embedding.rank_linear"),
+        ("Inpriora", "column_stage.value_embedding.output"),
         ("Inpriora", "fusion_gate"),
         ("Seldon-Mini", "icl_predictor.tf_icl.blocks.0.attn.out_proj"),
         ("TabPFN-3.5", "x_embed.metadata_linear"),

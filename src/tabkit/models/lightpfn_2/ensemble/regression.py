@@ -48,11 +48,9 @@ from ..member_groups import CachedMembers, prediction_members
 from .classification import (
     BIG_TABLE_CELLS,
     CPU_BATCH_CELLS,
-    CPU_CHUNK_CELLS_PER_THREAD,
     FP16_MIN_CELLS,
     GPU_BATCH_CELLS,
     GPU_BATCH_ROWS,
-    GPU_CHUNK_CELLS,
     _apply_array_origins,
     _as_torch_array,
     _auto_gpu_max_context,
@@ -266,13 +264,6 @@ class V15Regressor(RegressionPrecisionMixin):
             isinstance(device, str) and kind(device.strip().lower()) in ("cpu", "cuda", "mps")) else device
         self.max_context, self.seed, self.query_rows = max_context, seed, query_rows
         self.chunk_cells, self.batch_cells = chunk_cells, batch_cells
-
-    def _chunk_cells(self):
-        """Same frontend budget as LightPFNClassifier; None disables chunking."""
-        if self.chunk_cells != "auto":
-            return self.chunk_cells
-        dev = getattr(self, "fit_device_", None) or self.device
-        return CPU_CHUNK_CELLS_PER_THREAD * torch.get_num_threads() if kind(str(dev).strip().lower()) == "cpu" else GPU_CHUNK_CELLS
 
     def _group(self, n, m, n_members=None):
         """Members encoded together as one batch, scaling dynamically with spare VRAM on CUDA/ROCm."""

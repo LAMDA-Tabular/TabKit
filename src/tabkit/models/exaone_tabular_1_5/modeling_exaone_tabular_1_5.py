@@ -1,10 +1,21 @@
 """EXAONE Tabular 1.5 interleaves column and row attention before row-wise ICL."""
 
+from math import prod
+
 import torch
 from torch import nn
 from torch.nn import functional as F
 
+from ..._cgroup_memory import host_memory_budget
 from ..._projection import next_projection_group
+from ...batching import (
+    batch_capacity,
+    chunk_memory_limit,
+    cuda_available_bytes,
+    transformer_chunk_cells,
+    transformer_workspace_per_token,
+)
+from ...fit_offload import FitBuffer, fit_offload, offloading_fit
 from ...member_cache import stage_layers
 from ...modeling_outputs import FeatureSite, record_query_features, replaying_support
 from ...modeling_utils import CachedSupportMixin, TabModel, categorical_mask_for
@@ -49,6 +60,60 @@ def _token_grid(tokens, cells, previous):
     return previous
 
 
+def _encoder_workspace(shape, device):
+    """Keep a single FP32 grid and reserve space for one attention tile."""
+    size = prod(shape) * torch.float32.itemsize
+    if offloading_fit():
+        host = FitBuffer(shape, device, torch.float32)
+    elif device.type != "cuda":
+        return torch.empty(shape, device=device, dtype=torch.float32), max(ROW_TILE_SIZE, COLUMN_TILE_SIZE)
+    else:
+        available = cuda_available_bytes(device)
+        budget = min(chunk_memory_limit(device), available // 2)
+        if size + budget <= available:
+            try:
+                grid = torch.empty(shape, device=device, dtype=torch.float32)
+            except torch.cuda.OutOfMemoryError:
+                pass  # A contiguous allocation can fail even when allocator totals fit.
+            else:
+                tokens = budget // transformer_workspace_per_token(shape[-1], 4)
+                return grid, tokens
+        # Avoid moving a device OOM into the host allocator on multi-member fits.
+        if size > 2 * host_memory_budget():
+            raise torch.cuda.OutOfMemoryError("EXAONE encoder workspace exceeds available GPU and host budgets")
+        with fit_offload("cpu", device):
+            host = FitBuffer(shape, device, torch.float32)
+    return host.data, host.budget // (shape[-1] * torch.float32.itemsize)
+
+
+def _tile_step(items, batch, length, budget):
+    # The flattened member/sequence axis must fit the attention launch grid.
+    return batch_capacity(items, batch * length, min(budget, 65535 * length), balanced=True)
+
+
+def _update_columns(column, cells, header, support, budget, store):
+    """Update a feature slice at a time, preserving complete column sequences."""
+    batch, rows, features, _ = cells.shape
+    headers = header.size(2)
+    length = max(rows + headers, len(column.summary_vectors))
+    step = _tile_step(features, batch, length, min(COLUMN_TILE_SIZE, budget))
+    for start in range(0, features, step):
+        span = slice(start, start + step)
+        view = cells[:, :, span]
+        chunk = torch.cat((header[:, span], view.to(header.device).transpose(1, 2)), dim=2)
+        values, summary = column(chunk.flatten(0, 1), headers + support, None, inplace=True)
+        values = values.view_as(chunk)
+        header[:, span].copy_(values[:, :, :headers])
+        view.copy_(values[:, :, headers:].transpose(1, 2))
+        if store is not None:
+            # Replay indexes flattened (member, feature) pairs, not tile order.
+            if start == 0:
+                saved = summary.new_empty((batch, features, *summary.shape[1:]))
+                store["columns"].append(saved.flatten(0, 1))
+            saved[:, span].copy_(summary.unflatten(0, (batch, view.size(2))))
+        del chunk, values, summary
+
+
 class EXAONE15Network(nn.Module):
     def __init__(self, config):
         super().__init__()
@@ -68,17 +133,32 @@ class EXAONE15Network(nn.Module):
         self.head = OutputHead(config)
         self.rmsnorm_backend = config.rmsnorm_backend
 
+    def _column_gain(self, header, cache, store):
+        scale = self.column_scale(header.flatten(2)) if cache is None else cache["scale"]
+        if store is not None:
+            store["scale"] = scale
+        return 1 + scale.float().unsqueeze(1)
+
+    def _encode_rows(self, row, chunk, *, final, inplace):
+        target = chunk[:, :len(self.row_tokens)] if final else chunk
+        return row(target, row.prefix(chunk), frequencies=self.row_stored_rotary_frequencies, inplace=inplace)
+
     def encode(self, x, y, flags, support, *, cache=None, store=None):
         """Keep learned column headers only during prefill. Row tokens follow each row."""
         stats = column_statistics(x[:, :support]) if cache is None else cache["stats"]
+        if store is not None:
+            store.update(stats=stats, columns=[])
+        if cache is None and not torch.is_grad_enabled() and not torch.compiler.is_compiling():
+            batch, rows, columns = x.shape
+            limit = transformer_chunk_cells(x.device, self.row_tokens.size(1), ROW_TILE_SIZE)
+            if offloading_fit() or batch * rows * (columns + len(self.row_tokens)) > limit:
+                return self._encode_tiled(x, y, flags, stats, support, store)
         cells = self.cell(x, y, flags, stats, support)
         batch, rows, features, width = cells.shape
         headers = len(self.column_scale.tokens) if cache is None else 0
         tokens = len(self.row_tokens)
         row_tokens = self.row_tokens.expand(batch, rows, -1, width)
         header = self.column_scale.tokens[:headers].expand(batch, features, -1, width)
-        if store is not None:
-            store.update(stats=stats, columns=[])
         # Alternate between column-major and row-major storage. With autograd
         # each layer instead owns its activations until backward has run.
         reuse = not torch.is_grad_enabled()
@@ -106,24 +186,57 @@ class EXAONE15Network(nn.Module):
             header = column_grid[:, :, :headers]
             cells = column_grid[:, :, headers:].transpose(1, 2)
             if final:
-                scale = self.column_scale(header.flatten(2)) if cache is None else cache["scale"]
-                gain = 1 + scale.float().unsqueeze(1)
+                gain = self._column_gain(header, cache, store)
                 cells = cells.mul_(gain) if reuse else cells * gain
                 record_query_features(self, cells)
-                if store is not None:
-                    store["scale"] = scale
             row_grid = _token_grid(row_tokens, cells, row_grid if reuse else None)
             step = max(1, min(65535, ROW_TILE_SIZE // (features + tokens)))
             parts = []
             for chunk in row_grid.flatten(0, 1).split(step):
-                target = chunk[:, :tokens] if final else chunk
-                values = row(target, row.prefix(chunk), frequencies=self.row_stored_rotary_frequencies, inplace=reuse)
+                values = self._encode_rows(row, chunk, final=final, inplace=reuse)
                 if not reuse:
                     parts.append(values)
             if not reuse:
                 row_grid = torch.cat(parts).view(batch, rows, -1, width)
             row_tokens, cells = row_grid[:, :, :tokens], row_grid[:, :, tokens:]
         return rms_norm(row_tokens, self.row_final_norm, EPS, backend=self.rmsnorm_backend).flatten(2)
+
+    def _encode_tiled(self, x, y, flags, stats, support, store):
+        """Alternate whole columns and whole rows in one private, row-major grid."""
+        batch, rows, features = x.shape
+        tokens, width = self.row_tokens.shape
+        grid, budget = _encoder_workspace((batch, rows, tokens + features, width), x.device)
+        row_step = _tile_step(rows, batch, tokens + features, min(ROW_TILE_SIZE, budget))
+        header = self.column_scale.tokens.expand(batch, features, -1, width).clone()
+        grid[:, :, :tokens].copy_(self.row_tokens.to(grid.device))
+        for start in range(0, rows, row_step):
+            span = slice(start, start + row_step)
+            # Rank denominators always use the full support, even on a mixed support/query tile.
+            cells = self.cell(x[:, span], None, flags, stats, support)
+            if start < support:
+                labels = embed_labels(self.cell.label, y[:, span])
+                cells[:, :labels.size(1)].add_(labels.unsqueeze(2))
+            grid[:, span, tokens:].copy_(cells)
+            del cells
+
+        for i, (column, row) in enumerate(zip(self.column, self.row, strict=True)):
+            final = i + 1 == len(self.row)
+            _update_columns(column, grid[:, :, tokens:], header, support, budget, store)
+            if final:
+                gain = self._column_gain(header, None, store)
+                output = x.new_empty((batch, rows, tokens, width), dtype=torch.float32)
+            else:
+                output = grid
+            for start in range(0, rows, row_step):
+                span = slice(start, start + row_step)
+                chunk = grid[:, span].to(x.device).contiguous()
+                if final:
+                    chunk[:, :, tokens:].mul_(gain)
+                    record_query_features(self, chunk[:, :, tokens:])
+                values = self._encode_rows(row, chunk.flatten(0, 1), final=final, inplace=True)
+                output[:, span].copy_(values.unflatten(0, (batch, -1)))
+                del chunk, values
+        return rms_norm(output, self.row_final_norm, EPS, backend=self.rmsnorm_backend).flatten(2)
 
     def replay(self, batches, flags, support, cache):
         """Encode a bounded window, then visit each support layer just once."""

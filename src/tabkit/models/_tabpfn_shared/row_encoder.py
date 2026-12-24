@@ -8,7 +8,7 @@ import torch
 from torch import Tensor, nn
 from torch.utils.checkpoint import checkpoint
 
-from ...batching import run_with_oom_backoff
+from ...batching import run_with_oom_backoff, transformer_chunk_cells
 from .layers import RotaryEmbedding, SoftmaxScalingMLP
 from .runtime import chunked_evaluate_maybe_inplace, is_oom_error
 
@@ -248,7 +248,13 @@ class TabPFNRowEncoder(nn.Module):
             return [torch.cat(parts, dim=1).flatten(0, 1) for parts in layers]
 
         if chunked and hidden is None:
+            # Column summaries need all support rows. Only the group axis can shrink.
             width = self.inference_col_chunk_size or num_columns
+            column_cells = max(1, batch * num_train)
+            cells = transformer_chunk_cells(
+                rows.device, self.emsize, width * column_cells, element_bytes=rows.element_size(),
+            )
+            width = max(1, cells // column_cells)
             hidden, used = run_with_oom_backoff(
                 encode_columns, width, device=rows.device, retry_if=is_oom_error,
             )
@@ -290,7 +296,10 @@ class TabPFNRowEncoder(nn.Module):
         """Count all members and input features against the same cell budget."""
         if self.training or not options.use_chunkwise_inference:
             return None
-        return max(1, self.inference_chunk_cells // (rows.size(1) * rows.size(2)))
+        cells = transformer_chunk_cells(
+            rows.device, self.emsize, self.inference_chunk_cells, element_bytes=rows.element_size(),
+        )
+        return max(1, cells // (rows.size(1) * rows.size(2)))
 
     def _process_col_chunk(
         self,

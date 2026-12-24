@@ -150,6 +150,35 @@ def test_fp8_cache_attends_to_the_stored_precision_during_fit(size, monkeypatch)
     torch.testing.assert_close(record_with_queries, expected)
 
 
+def test_chunked_cells_share_support_mean_and_preserve_readout(monkeypatch):
+    from tabkit.models.kumo.layers import CellEmbedding
+    from tabkit.nn import fourier
+
+    layer = CellEmbedding(32)
+    x = torch.randn(2, 11, 5)
+    x[:, ::2, 1] = torch.nan
+    x[:, :7, 3] = torch.nan
+    categorical = torch.tensor([[False, True, False, False, True]]).expand(2, -1)
+    expected = layer(x.requires_grad_(), categorical, 7, None)
+    (grad,) = torch.autograd.grad(expected.sum(), x)
+    assert grad.isfinite().all() and not grad[:, :7, 3].count_nonzero()
+    expected = expected.detach()
+
+    monkeypatch.setattr(fourier, "fourier_chunk_rows", lambda *args, **kwargs: 3)
+    sizes = []
+    layer.nan_lin.register_forward_pre_hook(lambda _, args: sizes.append(args[0].size(-3)))
+    cache = {}
+    workspace = torch.zeros(2, 11, 7, 32)
+    with torch.inference_mode():
+        cells = layer(x, categorical, 7, cache, out=workspace[..., 2:, :])
+        assert sizes == [3, 3, 3, 2]
+        replay = layer(x[:, 7:], categorical, 0, cache)
+    torch.testing.assert_close(cells, expected)
+    torch.testing.assert_close(replay, expected[:, 7:])
+    assert cells.data_ptr() == workspace[..., 2:, :].data_ptr()
+    assert not workspace[..., :2, :].count_nonzero()
+
+
 def test_row_encoder_reuses_one_workspace_across_layers():
     from tabkit.models.kumo.layers import RowEmbedding
 

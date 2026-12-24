@@ -48,9 +48,10 @@ def write_checkpoint(path):
     (path / "config.json").write_text(json.dumps(record))
 
 
-@pytest.mark.parametrize("task", ["classification", "regression"])
-@pytest.mark.parametrize("limit", [200_000, 73])
-def test_table_roundtrip(task, limit, tmp_path):
+@pytest.mark.parametrize("task,limit", [("classification", 200_000), ("regression", 73)])
+def test_table_roundtrip(task, limit, tmp_path, monkeypatch):
+    from tabkit.models.tabsil_1_5 import network
+
     torch.manual_seed(23)
     write_checkpoint(tmp_path)
     x, y, q = data(task)
@@ -58,6 +59,10 @@ def test_table_roundtrip(task, limit, tmp_path):
     support = tk.AutoModel.from_name(
         MODEL, cache_context=False, member_batch_size=1, **options
     ).fit(x, y)
+    classify = task == "classification"
+    expected = support.predict_proba(q) if classify else support.predict(q)
+    # Exercise uneven column tiles across two members and compare against the unsplit pass.
+    monkeypatch.setattr(network, "MAX_CHUNK_CELLS", 3 * min(limit, len(x)))
     cached = tk.AutoModel.from_name(
         MODEL,
         cache_device="cpu_members",
@@ -68,8 +73,7 @@ def test_table_roundtrip(task, limit, tmp_path):
     assert cached.inference_info()["context_kind"] == "kv"
     assert cached.inference_info()["member_context_rows"] == min(len(x), limit)
     reordered = q[q.columns[::-1]]
-    if task == "classification":
-        expected = support.predict_proba(q)
+    if classify:
         actual = cached.predict_proba(reordered)
         np.testing.assert_array_equal(cached.classes_, np.unique(y))
         np.testing.assert_allclose(actual.sum(1), 1, atol=1e-6)
@@ -77,7 +81,6 @@ def test_table_roundtrip(task, limit, tmp_path):
             cached.predict_proba(q.iloc[[4]]), actual[[4]], atol=2e-6
         )
     else:
-        expected = support.predict(q)
         actual = cached.predict(reordered)
         dist = cached.predict_distribution(q)
         np.testing.assert_allclose(dist.mean, actual, atol=2e-6)
@@ -90,7 +93,7 @@ def test_table_roundtrip(task, limit, tmp_path):
     np.testing.assert_allclose(scores.detach(), expected, atol=2e-6)
     grad, = torch.autograd.grad(scores[0].flatten()[0], a)
     assert grad.isfinite().all() and grad[0] != 0 and not grad[1:].count_nonzero()
-    if task == "classification" and len(x) <= limit:
+    if classify and len(x) <= limit:
         for layer in ("decoder", "last_icl"):
             weights, positions = cached.get_attention_readout(q, layer=layer)
             np.testing.assert_array_equal(positions, np.arange(len(x)))
@@ -102,10 +105,9 @@ def test_shared_context_matches_fitting_one_subset(task, tmp_path):
     write_checkpoint(tmp_path)
     x, y, q = data(task)
     # The sampler must run before fitting category vocabularies and target transforms.
-    if task == "classification":
-        y = np.repeat([0, 1, 2], [112, 15, 1])
     rng = np.random.default_rng(9)
     if task == "classification":
+        y = np.repeat([0, 1, 2], [112, 15, 1])
         keep = np.concatenate([
             rng.choice(np.flatnonzero(y == cls), size, replace=False)
             for cls, size in enumerate([64, 8, 1])

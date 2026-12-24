@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from ....batching import cuda_available_bytes
+from ....batching import batch_capacity, chunk_memory_limit, cuda_available_bytes
 from ....nn.attention import SDPA_MAX_BATCH
+from ..._lightpfn_shared.batching import GPU_CHUNK_CELLS
 from ..._lightpfn_shared.layers import (
     FoldedRMSNorm,
     fuse_enabled,
@@ -103,12 +104,12 @@ def _train_rows_buffered(model: "LightPFN", X, stats, y_slots, d, has_padding, c
     B, n, m_raw = X.shape
     m = -(-m_raw // stride)
     E = model.cfg.col_dim
-    if X.is_cuda and B * n * m >= 1_000_000 and chunk_cells >= (1 << 20):
-        # Scale chunk size with spare VRAM (respecting allocator reserve & process cap) for high GPU
-        # occupancy on large tables without risking OOM; predictions are invariant to chunk size.
-        avail = max(0, cuda_available_bytes(X.device) - buf_bytes)
-        work_cells = max(524_288, min(8 << 20, avail // max(1, 48 * E)))
-        col_work_cells = max(work_cells, min(16 << 20, avail // max(1, 28 * E)))
+    if X.is_cuda and B * n * m >= 1_000_000 and chunk_cells >= GPU_CHUNK_CELLS:
+        # Larger buffered tiles must fit beside the full state and within the operation budget.
+        available = max(0, cuda_available_bytes(X.device) - buf_bytes)
+        budget = min(available, chunk_memory_limit(X.device))
+        work_cells = batch_capacity(8 << 20, 48 * E, budget)
+        col_work_cells = batch_capacity(16 << 20, 28 * E, budget)
     else:
         work_cells = min(chunk_cells, 524_288) if (X.is_cuda and B * n * m > 2_000_000) else chunk_cells
         col_work_cells = work_cells

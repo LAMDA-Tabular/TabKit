@@ -65,18 +65,26 @@ class CellEmbedding(FourierCellEmbedding):
     def support_mean(x, ncontext, cache):
         if cache is not None and "mean" in cache:
             return cache["mean"]
-        mean = x[..., :ncontext, :].nanmean(-2, keepdim=True)
+        support = x[..., :ncontext, :]
+        if torch.is_grad_enabled() and support.requires_grad:
+            # A fully missing column has a zero mean and no input gradient.
+            # Filling it before nanmean avoids a zero denominator in backward.
+            support = support.masked_fill(support.isnan().all(-2, keepdim=True), 0.0)
+        mean = support.nanmean(-2, keepdim=True)
         mean = mean.masked_fill(mean.isnan(), 0.0)
         if cache is not None:
             cache["mean"] = mean
         return mean
 
     def forward(self, x, categorical, ncontext, cache, *, out=None):
-        missing = x.isnan()
+        # Every chunk uses the same support statistics, including query-only chunks.
         mean = self.support_mean(x, ncontext, cache)
+        return self.project(x, categorical, self.group_indices(x), out=out, mean=mean)
+
+    def _project_rows(self, x, group, freq, weight, bias, *, out, scratch, mean):
+        missing = x.isnan()
         x = torch.where(missing, mean, x)
-        group = self.group_indices(x)
-        cells = self.project(x, categorical, group, out=out)
+        cells = super()._project_rows(x, group, freq, weight, bias, out=out, scratch=scratch)
         missing_embedding = self.nan_lin(missing[..., group].to(self.nan_lin.weight.dtype))
         if out is not None:
             return cells.add_(missing_embedding)

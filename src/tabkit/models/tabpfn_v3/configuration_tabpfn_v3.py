@@ -96,12 +96,10 @@ class TabPFNV3Config:
 
     # ---- Memory-efficient inference ----
     inference_chunk_cells: int = 2048 * 768
-    """Cells per Stage 0-2 chunk during inference, summed over the batch.
+    """Maximum cells per Stage 0-2 inference chunk, summed over the batch.
 
-    Rows per chunk are this divided by the batch size times the column count, so
-    narrower inputs and smaller batches get more rows per chunk.
-    2048 (rows) * 768 (max columns of v3.5) is the size we found to be stable
-    before.
+    CUDA inference can lower this ceiling to fit the operation budget. Rows
+    per chunk depend on the batch size and input column count.
     """
 
     max_batched_estimator_rows: int = 32_768

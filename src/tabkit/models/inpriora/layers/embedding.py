@@ -10,6 +10,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from ....nn.embeddings import InputDtypeLinear
+from ....nn.fourier import fourier_chunk_rows, fourier_pairs, project_cell_rows
 from .ops import ieee_matmul
 
 GROUP_SIZE = 3
@@ -21,7 +22,7 @@ def _waveforms(values: Tensor, frequencies: Tensor) -> Tensor:
     cycles = (frequencies / (2.0 * math.pi)).ceil().clamp_min(1.0)
     period = (2.0 * math.pi) * cycles / frequencies
     phase = torch.fmod(values.unsqueeze(-1), period) * frequencies
-    return torch.cat((phase.cos(), phase.sin()), dim=-1)
+    return fourier_pairs(phase, cosine_first=True)
 
 
 def _rank_waveforms(ranks: Tensor) -> Tensor:
@@ -32,7 +33,7 @@ def _rank_waveforms(ranks: Tensor) -> Tensor:
         dtype=ranks.dtype,
     )
     phase = ranks.unsqueeze(-1) * (math.pi * levels)
-    return torch.cat((phase.sin(), phase.cos()), dim=-1)
+    return fourier_pairs(phase)
 
 
 class GroupWindows:
@@ -134,14 +135,19 @@ class FrequencyBank(nn.Module):
             device=context.device,
             dtype=torch.long,
         )
-        for start in range(0, context_size, self.chunk_size):
-            values = context[:, start : start + self.chunk_size].transpose(1, 2)
+        step = fourier_chunk_rows(
+            context.device, min(context_size, self.chunk_size), batch * width,
+            frequencies=self.num_frequencies, width=0, dtype=torch.float32,
+        )
+        for start in range(0, context_size, step):
+            values = context[:, start : start + step].transpose(1, 2)
             valid = ~values.isnan()
             with torch.autocast(context.device.type, enabled=False):
                 safe = values.float().masked_fill(~valid, 0.0)
                 features = _waveforms(safe, self.descriptor_frequencies.float())
-                features = features.masked_fill(~valid.unsqueeze(-1), 0.0)
+                features.masked_fill_(~valid.unsqueeze(-1), 0.0)
             feature_sum.add_(features.sum(dim=-2))
+            del features
             valid_count.add_(valid.sum(dim=-1))
         return feature_sum, valid_count
 
@@ -193,6 +199,7 @@ class ValueEmbedding(nn.Module):
     ) -> None:
         super().__init__()
         self.group_size = group_size
+        self.embed_dim = embed_dim
         self.frequency_bank = FrequencyBank()
         self.num_frequencies = self.frequency_bank.num_frequencies
         self.output = nn.Linear(
@@ -230,12 +237,29 @@ class ValueEmbedding(nn.Module):
             raise ValueError("frequencies must match the input batch and width.")
 
         slots = GroupWindows.mask(values)
-        grouped_values = GroupWindows.split(values)
         grouped_frequencies = GroupWindows.split(
             frequencies.transpose(-1, -2),
             padding=1.0,
         ).movedim(1, -1)
 
+        batch, rows, _ = values.shape
+        rank_frequencies = RANK_FREQUENCIES if self.rank_linear is not None else 0
+        step = fourier_chunk_rows(
+            values.device, rows, batch * slots.size(1),
+            frequencies=GROUP_SIZE * (self.num_frequencies + rank_frequencies),
+            width=self.embed_dim, dtype=torch.float32,
+        )
+
+        def project(span):
+            # Frequencies and ranks describe the entire support, independent of the tile.
+            return self._encode_rows(
+                values[:, span], slots, grouped_frequencies, None if ranks is None else ranks[:, span],
+            )
+
+        return project_cell_rows(project, rows, step)
+
+    def _encode_rows(self, values, slots, grouped_frequencies, ranks):
+        grouped_values = GroupWindows.split(values)
         missing = grouped_values.isnan() & slots.unsqueeze(1)
         valid = ~grouped_values.isnan() & slots.unsqueeze(1)
 
@@ -245,7 +269,7 @@ class ValueEmbedding(nn.Module):
                 safe,
                 grouped_frequencies.float().unsqueeze(1),
             )
-            encoded = encoded.masked_fill(
+            encoded.masked_fill_(
                 ~slots.unsqueeze(1).unsqueeze(-1),
                 0.0,
             )
@@ -274,6 +298,7 @@ class ValueEmbedding(nn.Module):
                 ).to(values.dtype)
 
         observed = self.output(encoded.to(values.dtype).flatten(start_dim=-2))
+        del encoded
         indicators = missing.to(observed.dtype) @ self.missing.to(observed.dtype)
         if rank_projection is None:
             return observed + indicators

@@ -14,6 +14,7 @@ from typing_extensions import override
 
 from ...compilation import compile_region
 from ...nn.embeddings import InputDtypeLinear
+from ...nn.fourier import fourier_chunk_rows, fourier_pairs, project_cell_rows
 from ...nn.layernorm import LayerNorm
 from ...nn.rmsnorm import RMSNorm, large_norm_batch, rms_norm
 from .._tabpfn_shared.layers import (
@@ -90,7 +91,7 @@ class FourierFeatureGroupEmbedder(nn.Module):
         dt = x_G.dtype
         compute = _at_least_fp32(dt)
         proj = x_G.unsqueeze(-1).to(compute) * self.frequencies.to(compute)
-        feats_G = torch.cat([proj.sin(), proj.cos()], dim=-1).to(dt)  # (..., G, 2F)
+        feats_G = fourier_pairs(proj).to(dt)  # (..., G, 2F)
         return self.in_linear(feats_G.sum(dim=-2))  # (..., E)
 
 
@@ -128,6 +129,8 @@ class FourierPlusMetadataFeatureGroupEmbedder(nn.Module):
         super().__init__()
         kw = {"device": device, "dtype": dtype}
         self.group_size = group_size
+        self.embed_dim = embed_dim
+        self.frequencies_per_cell = group_size * (num_freq + ecdf_num_frequencies)
         self.ecdf_num_frequencies = ecdf_num_frequencies
         self.row_chunk_size = row_chunk_size
         self.fourier = FourierFeatureGroupEmbedder(
@@ -148,26 +151,16 @@ class FourierPlusMetadataFeatureGroupEmbedder(nn.Module):
     @override
     def forward(self, x_grouped_G: torch.Tensor) -> torch.Tensor:
         """Embed a grouped cell tensor `(B, R, C, G)` into `(B, R, C, E)`."""
-        # The Fourier expansions transiently materialize (..., G, 2F) and
-        # (..., G, 2K) features per cell across the whole row axis (dim=1) at
-        # once. Chunking the rows bounds that peak to `row_chunk_size` rows;
-        # rows are independent here, so chunk-and-concat is exact. This matters
-        # at scale: the per-column inducing-hidden pass embeds all train rows at
-        # once (only columns are chunked there), so a tall table would otherwise
-        # blow up the transient along the row axis.
-        # Skipped under torch.compile: inductor plans its own recomputation, and
-        # a Python row loop over a dynamic row count would force graph breaks.
-        if (
-            self.row_chunk_size is None
-            or torch.compiler.is_compiling()
-            or x_grouped_G.shape[1] <= self.row_chunk_size
-        ):
+        if self.row_chunk_size is None or torch.compiler.is_compiling():
             return self._embed(x_grouped_G)
-        parts = [
-            self._embed(x_grouped_G[:, start : start + self.row_chunk_size])
-            for start in range(0, x_grouped_G.shape[1], self.row_chunk_size)
-        ]
-        return torch.cat(parts, dim=1)
+        batch, rows, columns, _ = x_grouped_G.shape
+        # A column tile still contains every support row. Bound its Fourier expansion separately.
+        step = fourier_chunk_rows(
+            x_grouped_G.device, min(rows, self.row_chunk_size), batch * columns,
+            frequencies=self.frequencies_per_cell, width=self.embed_dim,
+            dtype=_at_least_fp32(x_grouped_G.dtype),
+        )
+        return project_cell_rows(lambda span: self._embed(x_grouped_G[:, span]), rows, step)
 
     def _embed(self, x_grouped_G: torch.Tensor) -> torch.Tensor:
         dt = x_grouped_G.dtype
@@ -557,4 +550,4 @@ def _ecdf_fourier_features(u: torch.Tensor, num_frequencies: int) -> torch.Tenso
     """
     k = torch.arange(1, num_frequencies + 1, device=u.device, dtype=u.dtype)
     phase = u.unsqueeze(-1) * (math.pi * k)
-    return torch.cat([phase.sin(), phase.cos()], dim=-1)
+    return fourier_pairs(phase)

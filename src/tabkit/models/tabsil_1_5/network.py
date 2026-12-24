@@ -6,11 +6,15 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from ...batching import transformer_chunk_cells
 from ...modeling_outputs import record_query_layer
+from ...nn.fourier import fourier_chunk_rows, project_cell_rows
 from ...nn.layernorm import LayerNorm
 from ...nn.rmsnorm import RMSNorm
 from .configuration_tabsil_1_5 import N_QUANTILES, NetworkConfig
 from .layers import (
+    N_FOURIER,
+    N_HARMONICS,
     Block,
     CellStats,
     FourierCellEncoder,
@@ -23,6 +27,21 @@ from .layers import (
 )
 
 TASKS = ("classification", "regression")
+MAX_CHUNK_CELLS = 1 << 19
+
+
+def _column_summaries(column, support, limit):
+    """Tile (member, feature) in cache order, keeping all support rows for each column."""
+    batch, rows, features, _ = support.shape
+    width = max(1, limit // max(rows, len(column.inducing)))
+    if batch * features <= width:
+        return column.summary(support.transpose(1, 2).flatten(0, 1))
+    # Slice before transposing to avoid a dense copy of the entire multi-member grid.
+    return torch.cat([
+        column.summary(tile.transpose(1, 2).flatten(0, 1))
+        for members in support.split(max(1, width // features), dim=0)
+        for tile in members.split(width, dim=2)
+    ])
 
 
 class TabSilNetwork(nn.Module):
@@ -119,20 +138,20 @@ class TabSilNetwork(nn.Module):
         if saved is not None:
             saved["stats"] = vars(stats)
             saved["summaries"] = []
-        # Limit Fourier and token workspaces without splitting the support
-        # sequence used by a column summary or the feature axis of a row.
-        step = max(1, 524288 // (b * c))
+        limit = transformer_chunk_cells(x.device, cfg.emsize, MAX_CHUNK_CELLS, element_bytes=x.element_size())
+        step = max(1, limit // (b * (c + cfg.n_cls)))
+        embed_step = fourier_chunk_rows(
+            x.device, min(r, max(1, limit // (b * c))), b * c,
+            frequencies=cfg.features_per_group * (N_FOURIER + N_HARMONICS),
+            width=cfg.emsize, dtype=x.dtype,
+        )
 
-        def cells(part):
+        def cells(span):
             return self.cell_encoder(
-                *(_group(t, self.offsets) for t in stats.features(part, None))
+                *(_group(t, self.offsets) for t in stats.features(x[:, span], None))
             )
 
-        h = (
-            cells(x)
-            if r <= step
-            else torch.cat([cells(part) for part in x.split(step, dim=1)], 1)
-        )
+        h = project_cell_rows(cells, r, embed_step)
         if labels is not None:
             h = h + self._target("cell", task, labels, r, h)[:, :, None]
         cls = self.cls_tokens.to(h.dtype).expand(b, r, -1, -1)
@@ -140,17 +159,7 @@ class TabSilNetwork(nn.Module):
             zip(self.column_blocks, self.row_blocks, strict=True)
         ):
             if cache is None:
-                # Summaries depend only on train rows and stay valid for all test batches.
-                source = (
-                    h[:, :n_train].transpose(1, 2).reshape(b * c, n_train, cfg.emsize)
-                )
-                width = max(1, 524288 // n_train)
-                summary = (
-                    column.summary(source)
-                    if b * c <= width
-                    else torch.cat([column.summary(t) for t in source.split(width)])
-                )
-                del source
+                summary = _column_summaries(column, h[:, :n_train], limit)
                 if saved is not None:
                     saved["summaries"].append(summary)
             else:

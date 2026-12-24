@@ -11,6 +11,7 @@ import torch
 from ...callbacks import member_block
 from ...postprocessing import classification_probabilities
 from ..lightpfn.device import kind
+from .batching import cell_chunk_size
 from .layers import fuse_enabled
 from .precision import resolve_device_was_auto, shared_fp16_view
 
@@ -60,6 +61,9 @@ class LightPFNClassPooling:
 
 class LightPFNClassifierMixin(LightPFNClassPooling):
     """Share execution weights, precision fallback and class pooling across generations."""
+
+    def _chunk_cells(self):
+        return cell_chunk_size(self.chunk_cells, self.fit_device_, self.model_)
 
     def _autocast(self):
         # No autocast context at all on the original fp32/CPU/Vulkan paths.

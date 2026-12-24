@@ -71,10 +71,6 @@ from .views import (
     update_stats_for_view,
 )
 
-# Inference pieces, in cells (rows x features, times the estimators of a batch); measured on an 8-core
-# CPU and an RTX 5090 / RTX PRO 6000.
-CPU_CHUNK_CELLS_PER_THREAD = 1024
-GPU_CHUNK_CELLS = 1 << 20
 CPU_BATCH_CELLS = 0  # one estimator at a time: batching saves nothing once pieces fit the cache
 BIG_TABLE_CELLS = 1 << 26  # CUDA: context tables from here share one uploaded table and their statistics, without copies
 GPU_BATCH_CELLS = 1 << 22
@@ -591,11 +587,6 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
         if value != "auto":
             return value
         return cpu if kind(self.fit_device_) == "cpu" else gpu
-
-    def _chunk_cells(self):
-        """Cells per piece of the cell stages: small pieces stay in the CPU cache (about 3x faster on
-        wide tables), large pieces bound GPU memory. The predictions do not depend on it."""
-        return self._auto(self.chunk_cells, CPU_CHUNK_CELLS_PER_THREAD * torch.get_num_threads(), GPU_CHUNK_CELLS)
 
     def _group(self, n, m, n_members=None):
         """Estimators encoded together as one batch, scaling dynamically with spare VRAM on CUDA/ROCm."""

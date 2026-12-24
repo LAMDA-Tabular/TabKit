@@ -20,9 +20,7 @@ from sklearn.utils.validation import check_is_fitted
 
 from tabkit.models.lightpfn.device import kind, resolve_device
 from tabkit.models.lightpfn.ensemble.classification import (
-    CPU_CHUNK_CELLS_PER_THREAD,
     FP16_MIN_CELLS,
-    GPU_CHUNK_CELLS,
     _encode_frame,
     _fit_categories,
     _is_frame,
@@ -99,13 +97,6 @@ class V15Regressor(RegressionPrecisionMixin):
         self.device = torch.device(device) if isinstance(device, torch.device) or (
             isinstance(device, str) and kind(device.strip().lower()) in ("cpu", "cuda", "mps")) else device
         self.max_context, self.seed, self.query_rows, self.chunk_cells = max_context, seed, query_rows, chunk_cells
-
-    def _chunk_cells(self):
-        """Same frontend budget as LightPFNClassifier; None disables chunking."""
-        if self.chunk_cells != "auto":
-            return self.chunk_cells
-        dev = getattr(self, "fit_device_", None) or self.device
-        return CPU_CHUNK_CELLS_PER_THREAD * torch.get_num_threads() if kind(str(dev).strip().lower()) == "cpu" else GPU_CHUNK_CELLS
 
     def _x(self, X):
         if _is_frame(X):

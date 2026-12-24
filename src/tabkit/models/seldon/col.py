@@ -9,6 +9,7 @@ from __future__ import annotations
 import torch
 from torch import Tensor, nn
 
+from ...nn.fourier import fourier_pairs
 from .architecture import FEATURE_GROUP_SIZE, BlockConfig, SeldonArchitecture
 from .attention import BlockStack, InducedSelfAttentionBlock
 
@@ -142,9 +143,10 @@ class ColEmbedding(nn.Module):
         ).sum(dim=-2)  # (B, H, E)
 
         angle = x.float().unsqueeze(-1) * freq[:, None]  # (B, T, H, G, F)
-        fourier = torch.cat([angle.sin(), angle.cos()], dim=-1).to(weight.dtype)
+        fourier = fourier_pairs(angle.transpose(1, 2)).to(weight.dtype)
+        del angle
         # One projection per column: (B, H, T, G*2F) @ (B, H, G*2F, E).
-        fourier = fourier.transpose(1, 2).flatten(-2)
+        fourier = fourier.flatten(-2)
         weight = weight.transpose(-3, -2).flatten(-2).mT
         out = torch.matmul(fourier, weight).transpose(1, 2)  # (B, T, H, E)
         out = out + bias[:, None].to(out.dtype)

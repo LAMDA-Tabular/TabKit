@@ -78,6 +78,14 @@ def chunk_memory_limit(device):
     )
 
 
+def transformer_chunk_cells(device, width, limit, *, element_bytes=4):
+    """Cap an encoder tile by the CUDA operation budget, before splitting its axes."""
+    if device.type != "cuda" or torch.is_grad_enabled() or torch.compiler.is_compiling():
+        return limit
+    per_cell = transformer_workspace_per_token(width, element_bytes)
+    return batch_capacity(limit, per_cell, chunk_memory_limit(device))
+
+
 BatchSize = int | Literal["auto"]
 
 

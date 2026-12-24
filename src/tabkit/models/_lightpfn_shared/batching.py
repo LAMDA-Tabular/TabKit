@@ -2,9 +2,24 @@
 
 import torch
 
-from ...batching import ServingBatchSizing, request_batch_rows
+from ...batching import ServingBatchSizing, request_batch_rows, transformer_chunk_cells
 from ...modeling_outputs import fitted_tensor_output
+from ..lightpfn.device import kind
 from .regression import TAUS
+
+
+GPU_CHUNK_CELLS = 1 << 20
+
+
+def cell_chunk_size(setting, device, model):
+    """Size the automatic cell tile independently of ensemble and query batching."""
+    if setting != "auto":
+        return setting
+    if kind(device) == "cpu":
+        return 1024 * torch.get_num_threads()
+    if kind(device) == "cuda":
+        return transformer_chunk_cells(torch.device(device), model.cfg.col_dim, GPU_CHUNK_CELLS)
+    return GPU_CHUNK_CELLS
 
 
 def release_members(rows, columns, members):

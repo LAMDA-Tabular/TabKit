@@ -1,16 +1,26 @@
-"""LightPFN-2 member caching, checkpoint reuse and refits."""
+"""LightPFN member caching, checkpoint reuse and refits across both generations."""
 
 import os
+from importlib import import_module
 from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 
 from tiny_models import mixed_table, save_lightpfn_checkpoint, task_factory
 
 
+def small_network(family, task="classification"):
+    module = family.lower().replace("-", "_")
+    network = import_module(f"tabkit.models.{module}.layers.network")
+    config = network.Config(col_dim=16, col_blocks=1, row_blocks=1, icl_blocks=1)
+    if task == "regression":
+        config.head = "quantiles"
+    return network.LightPFN(config)
+
+
 def test_column_replay_matches_joint_pass_with_nonstandard_inducing_count(monkeypatch):
-    import torch
     from tabkit.models.lightpfn_2.configuration_lightpfn_2 import LightPFN2Architecture
     from tabkit.models.lightpfn_2.layers import _triton_ops
     from tabkit.models.lightpfn_2.layers.column import ColumnStage
@@ -30,13 +40,9 @@ def test_column_replay_matches_joint_pass_with_nonstandard_inducing_count(monkey
 
 @pytest.mark.parametrize("family", ["LightPFN", "LightPFN-2"])
 def test_fitted_multiclass_gradients(tmp_path, family):
-    from importlib import import_module
     from inference_checks import check_tensor_query
 
-    module = family.lower().replace("-", "_")
-    network = import_module(f"tabkit.models.{module}.layers.network")
-    config = network.Config(col_dim=16, col_blocks=1, row_blocks=1, icl_blocks=1)
-    model = network.LightPFN(config)
+    model = small_network(family)
     # The zero-initialized projection makes every untrained row token identical.
     model.row.blocks[0].attn.out.reset_parameters()
     save_lightpfn_checkpoint(model, tmp_path)
@@ -44,7 +50,6 @@ def test_fitted_multiclass_gradients(tmp_path, family):
 
 
 def test_missing_cell_has_zero_gradient():
-    import torch
     from tabkit.models._lightpfn_shared.layers import normalize_cells
 
     values = torch.tensor([[[torch.nan], [1.]]], requires_grad=True)
@@ -57,7 +62,6 @@ def test_missing_cell_has_zero_gradient():
 
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_member_cache_roundtrip(task, tmp_path):
-    import torch
     from tabkit.member_cache import record_member_transfers
 
     snapshot = os.getenv("LIGHTPFN2_WEIGHTS")
@@ -93,17 +97,16 @@ def test_member_cache_roundtrip(task, tmp_path):
 
 def test_public_table_budget_splits_released_members(tmp_path):
     from tabkit import AutoModel
-    from tabkit.models.lightpfn_2.layers.network import Config, LightPFN
 
-    network = Config(col_dim=16, col_blocks=1, row_blocks=1, icl_blocks=1)
-    save_lightpfn_checkpoint(LightPFN(network), tmp_path)
+    network = small_network("LightPFN-2")
+    save_lightpfn_checkpoint(network, tmp_path)
     x, y, q = mixed_table("classification")
     options = dict(task="classification", device="cpu", weights=tmp_path / "model.safetensors",
                    num_estimators=3, n_jobs=1)
 
     grouped = AutoModel.from_name("LightPFN-2", **options).fit(x, y)
     # Enough workspace for one encoder view of this table.
-    budget = len(x) * (4 * x.shape[1] * network.col_dim + 12 * network.icl_dim)
+    budget = len(x) * (4 * x.shape[1] * network.cfg.col_dim + 12 * network.cfg.icl_dim)
     split = AutoModel.from_name(
         "LightPFN-2", memory_budget_bytes=budget, cache_device="cpu_members", query_batch_size=2, **options
     ).fit(x, y)
@@ -121,17 +124,11 @@ def test_public_table_budget_splits_released_members(tmp_path):
     ("LightPFN-2", "regression"),
 ])
 def test_lightpfn_fixed_groups_obey_request_limit(tmp_path, monkeypatch, family, task):
-    from importlib import import_module
-
     from tabkit import AutoModel
     from tabkit.member_cache import record_member_transfers
 
-    module = family.lower().replace("-", "_")
-    network = import_module(f"tabkit.models.{module}.layers.network")
-    config = network.Config(col_dim=16, col_blocks=1, row_blocks=1, icl_blocks=1)
-    if task == "regression":
-        config.head = "quantiles"
-    save_lightpfn_checkpoint(network.LightPFN(config), tmp_path)
+    network = small_network(family, task)
+    save_lightpfn_checkpoint(network, tmp_path)
     x, y, q = mixed_table(task)
     if task == "classification":
         y = y == y[0]  # Fixed binary groups, without auxiliary multiclass heads.
@@ -145,13 +142,13 @@ def test_lightpfn_fixed_groups_obey_request_limit(tmp_path, monkeypatch, family,
     expected = np.concatenate([predict(q.iloc[:3]), predict(q.iloc[3:])])
     sizes = []
     name = "predict_logits" if task == "classification" else "predict_quantiles"
-    original = getattr(network.LightPFN, name)
+    original = getattr(type(network), name)
 
     def forward(self, ctx, query, *args, **kwargs):
         sizes.append(query.shape[1])
         return original(self, ctx, query, *args, **kwargs)
 
-    monkeypatch.setattr(network.LightPFN, name, forward)
+    monkeypatch.setattr(type(network), name, forward)
     with record_member_transfers() as stats:
         np.testing.assert_allclose(predict(q), expected, atol=2e-5)
     assert stats.reads == 3
@@ -160,9 +157,8 @@ def test_lightpfn_fixed_groups_obey_request_limit(tmp_path, monkeypatch, family,
 
 def test_readonly_lightpfn_network_is_scoped_to_operator_choices(tmp_path):
     from tabkit.inference.loading import load_inference_head
-    from tabkit.models.lightpfn.layers.network import Config, LightPFN
 
-    save_lightpfn_checkpoint(LightPFN(Config(col_dim=16, col_blocks=1, row_blocks=1, icl_blocks=1)), tmp_path)
+    save_lightpfn_checkpoint(small_network("LightPFN"), tmp_path)
 
     def load(backend):
         head, _ = load_inference_head(
@@ -186,18 +182,12 @@ def test_checkpoint_roundtrip_reuses_only_pristine_execution_weights(tmp_path, f
     import io
     import pickle
 
-    import torch
     from tabkit import AutoModelForTabClassification
     from tabkit.frozen_weights import checkpoint_reductions, frozen_checkpoint_head
     from tabkit.member_cache import dump_with_member_buffers
-    from tabkit.models._lightpfn_shared import precision as precision
-    if family == "LightPFN":
-        from tabkit.models.lightpfn.layers.network import Config, LightPFN
-    else:
-        from tabkit.models.lightpfn_2.layers.network import Config, LightPFN
+    from tabkit.models._lightpfn_shared import precision
 
-    config = Config(col_dim=16, col_blocks=1, row_blocks=1, icl_blocks=1)
-    save_lightpfn_checkpoint(LightPFN(config), tmp_path)
+    save_lightpfn_checkpoint(small_network(family), tmp_path)
     path = tmp_path / "model.safetensors"
 
     def new_head():
@@ -235,7 +225,6 @@ def test_checkpoint_roundtrip_reuses_only_pristine_execution_weights(tmp_path, f
 @pytest.mark.parametrize(("family", "weights_env"), [("LightPFN", "LIGHTPFN_WEIGHTS_DIR"), ("LightPFN-2", "LIGHTPFN2_WEIGHTS")])
 def test_refits_share_only_the_source_network_and_isolate_device_moves(arena_model, tmp_path, family, weights_env):
     import pandas as pd
-    import torch
 
     snapshot = os.getenv(weights_env)
     if not snapshot or os.getenv("TEST_TAB_DEVICE") != "cuda" or not torch.cuda.is_available():
@@ -267,3 +256,19 @@ def test_refits_share_only_the_source_network_and_isolate_device_moves(arena_mod
     first.set_device("cuda")
     np.testing.assert_array_equal(first.predict_proba(query), expected)
     np.testing.assert_array_equal(second.predict_proba(query), other)
+
+
+def test_automatic_cell_budget_respects_device_and_explicit_overrides(monkeypatch):
+    from tabkit import batching
+    from tabkit.models._lightpfn_shared.batching import GPU_CHUNK_CELLS, cell_chunk_size
+
+    model = small_network("LightPFN")
+    device = torch.device("cuda")
+    monkeypatch.setattr(batching, "chunk_memory_limit", lambda _: 1 << 20)
+    with torch.inference_mode():
+        assert cell_chunk_size("auto", device, model) == 2048
+        assert cell_chunk_size("auto", "cpu", model) == 1024 * torch.get_num_threads()
+        assert cell_chunk_size(123, device, model) == 123
+        assert cell_chunk_size(None, device, model) is None
+        monkeypatch.setattr(batching, "chunk_memory_limit", lambda _: 1 << 40)
+        assert cell_chunk_size("auto", device, model) == GPU_CHUNK_CELLS

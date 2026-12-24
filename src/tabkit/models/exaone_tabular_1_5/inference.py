@@ -37,7 +37,7 @@ def serving_batch_sizing(head, shape, classes, device):
 def preset():
     return InferencePreset(
         checkpoint=checkpoint, num_estimators=32, member_batch_size=2, query_batch_size=512,
-        independent_queries=True, tensor_input=True, cache_devices=("device", "cpu", "cpu_members"),
+        independent_queries=True, tensor_input=True, fit_offload=True, cache_devices=("device", "cpu", "cpu_members"),
         serving_batch_sizing=serving_batch_sizing, member_context_option="max_context",
         categorical_columns=categorical_columns, reuse_validation_network=True,
     )

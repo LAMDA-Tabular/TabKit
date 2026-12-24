@@ -21,6 +21,7 @@ from ...modeling_outputs import FeatureSite
 from ...modeling_utils import TabModel, categorical_mask_for
 from ...nn.attention import configure_attention_layer
 from ...nn._backends import configure_operators
+from ...nn.fourier import fourier_chunk_rows
 from .configuration_seldon import SeldonConfig
 from .inference import REVISIONS, checkpoint_spec
 
@@ -193,10 +194,18 @@ class SeldonNetwork(nn.Module):
             icl=self.icl_predictor.encode_context(R, y, project_kv=project_kv),
         )
 
-    def _context_steps(self, X: Tensor) -> tuple[int, int, int]:
-        """Plan cell, column and row tiles against the same workspace snapshot."""
+    def _embedding_step(self, x, budget=None):
         from .architecture import FEATURE_GROUP_SIZE
 
+        batch, rows, columns = x.shape
+        # The phase and its paired features are FP32 even under autocast.
+        return fourier_chunk_rows(
+            x.device, rows, batch * columns, frequencies=FEATURE_GROUP_SIZE * self.config.num_frequencies,
+            width=self.config.embed_dim, dtype=torch.float32, budget=budget,
+        )
+
+    def _context_steps(self, X: Tensor) -> tuple[int, int, int]:
+        """Plan cell, column and row tiles against the same workspace snapshot."""
         B, T, H = X.shape
         E, K = self.config.embed_dim, self.row_interactor.num_cls
         cuda = X.device.type
@@ -205,17 +214,12 @@ class SeldonNetwork(nn.Module):
             if torch.is_autocast_enabled(cuda)
             else X.element_size()
         )
-        cell_size = 4 if self.col_embedder.fp32_cells else size
-        cell = (
-            2 * FEATURE_GROUP_SIZE * self.config.num_frequencies * cell_size
-            + 2 * E * size
-        )
         if X.device.type != "cuda" or torch.is_grad_enabled() or torch.compiler.is_compiling():
             return max(T, 1), max(H, 1), max(T, 1)
         budget = min(chunk_memory_limit(X.device), cuda_available_bytes(X.device))
         block = B * transformer_workspace_per_token(E, size)
         return (
-            batch_capacity(T, B * H * cell, budget, balanced=True),
+            self._embedding_step(X, budget),
             batch_capacity(H, T * block, budget, balanced=True),
             batch_capacity(T, (K + H) * block, budget, balanced=True),
         )
@@ -233,7 +237,9 @@ class SeldonNetwork(nn.Module):
 
     def _query_rows(self, x, context, categorical_mask, chunk_size=None):
         mask = categorical_mask_for(x, categorical_mask)
-        if chunk_size is None or x.size(1) <= chunk_size:
+        limit = self._embedding_step(x)
+        chunk_size = limit if chunk_size is None else min(limit, chunk_size)
+        if x.size(1) <= chunk_size:
             return self._represent(x, context, mask)
         return torch.cat(
             [self._represent(part, context, mask) for part in x.split(chunk_size, dim=1)],
