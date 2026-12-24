@@ -13,6 +13,7 @@ Choose an application below. Each guide includes a runnable example and explains
 | Enforce monotone feature effects | [Monotone prediction](monotone.md) | A cloneable binary probability classifier or point regressor |
 | Construct prediction sets or intervals | [Conformal prediction](conformal-prediction.md) | A fitted model and separate calibration rows |
 | Adjust a binary decision threshold | [Binary classification](binary-decision-threshold.md) | A fitted classifier and a fixed cutoff or validation labels |
+| Tune per-class decisions for macro F1 | [Multiclass classification](multiclass-decision-threshold.md) | A fitted probability classifier and validation rows or out-of-fold predictions |
 | Predict more classes than a model supports | [Many-class classification](many-class.md) | A cloneable classifier with `predict_proba` |
 | Predict multiple labels or numerical targets | [Multi-output classification and regression](multioutput.md) | A classifier or TabKit regressor and a two-dimensional target table |
 | Predict one column given others | [Conditional prediction](conditional-prediction.md) | A reference table and the names of the observed columns |

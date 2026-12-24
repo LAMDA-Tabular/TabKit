@@ -14,6 +14,8 @@ def _index(*values):
     for value in values:
         if isinstance(value, OOFResult):
             if value.index is not None:
+                if not isinstance(value.index, pd.Index):
+                    raise ValueError("OOFResult.index must be a pandas Index.")
                 indexes.append(value.index)
             parts = (value.predictions, value.fold_ids)
         else:
@@ -28,11 +30,13 @@ def _index(*values):
     return indexes[0]
 
 
-def _outputs(y, predictions, classes):
+def _outputs(y, predictions, classes, *, normalize=True):
     """Return labels, outputs, class order and integer label IDs for one task."""
     if isinstance(predictions, OOFResult):
         if classes is not None:
             raise ValueError("OOFResult already specifies its classes.")
+        if np.ndim(y) == 0 or np.ma.is_masked(predictions.fold_ids):
+            raise ValueError("Expected a target and an unmasked fold ID per row.")
         folds = np.asarray(predictions.fold_ids)
         if (
             folds.shape != (len(y),)
@@ -69,7 +73,9 @@ def _outputs(y, predictions, classes):
     except KeyError as error:
         raise ValueError("Every target must belong to classes.") from error
     p = class_probabilities(predictions, len(labels), rows=len(actual))
-    return actual, p / p.sum(axis=1, keepdims=True), labels, ids
+    if normalize:
+        p = p / p.sum(axis=1, keepdims=True)
+    return actual, p, labels, ids
 
 
 def _absolute_errors(actual, points):

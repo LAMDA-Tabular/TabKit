@@ -642,3 +642,21 @@ def test_platt_rejects_changed_label_order_after_fit():
     cal.classes_[:] = cal.classes_[::-1]
     with pytest.raises(ValueError, match="class order"):
         cal.transform(p)
+
+
+@pytest.mark.parametrize("source", ["labels", "groups", "positions", "query"])
+def test_oof_rejects_hidden_training_inputs(source):
+    y = np.arange(12) % 3
+    X = pd.DataFrame({"x": y})
+    options = {"cv": 2}
+    if source == "labels":
+        y = np.ma.array(y, mask=y == 1)
+    if source == "groups":
+        options["groups"] = np.ma.array(np.arange(12), mask=y == 1)
+    if source == "positions":
+        train = np.ma.array(np.arange(6), mask=[True] + [False] * 5)
+        options["cv"] = [(train, np.arange(6, 12)), (np.arange(6, 12), np.arange(6))]
+    if source == "query":
+        X = tk.TabTensor.from_pandas(X, support_rows=8)
+    with pytest.raises(ValueError, match="masked|query"):
+        tk.oof_predict(DummyClassifier(), X, y, **options)

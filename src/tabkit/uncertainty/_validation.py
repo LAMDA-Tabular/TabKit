@@ -32,6 +32,8 @@ def interval_bounds(values, rows):
 
 
 def label_vector(values, name, *, allow_empty=False):
+    if np.ma.is_masked(values):
+        raise ValueError(f"{name} must not contain masked labels.")
     labels = np.asarray(values, dtype=object)
     if labels.ndim != 1 or (not labels.size and not allow_empty):
         raise ValueError(f"{name} must be a one-dimensional array of labels.")

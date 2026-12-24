@@ -29,6 +29,8 @@ class TabTask:
 
 def class_probabilities(values, n_classes, *, rows=None):
     """Validate class probabilities at their source precision before pooling."""
+    if np.ma.is_masked(values):
+        raise ValueError("Probabilities must not contain masked values.")
     raw = np.asarray(values)
     if (
         raw.ndim != 2

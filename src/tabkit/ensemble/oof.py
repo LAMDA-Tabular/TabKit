@@ -22,6 +22,7 @@ from sklearn.base import (
 from sklearn.model_selection import GroupKFold, KFold, StratifiedKFold
 from sklearn.utils.validation import check_is_fitted, has_fit_parameter
 
+from ..selection import _check_support
 from ..task import classification_targets
 from ._validation import _check_rows, _estimator_kind, _normalize_weights, _numbers
 from .fitted import FittedClassifierEnsemble, FittedRegressorEnsemble
@@ -50,6 +51,8 @@ def _rows(X, positions):
 
 def _positions(values, X):
     n = len(X)
+    if np.ma.is_masked(values):
+        raise ValueError("Fold positions must not contain masked values.")
     ix = np.asarray(values)
     if ix.dtype.kind == "b" and ix.shape == (n,):
         _check_rows(X, values)
@@ -71,6 +74,9 @@ def _positions(values, X):
 
 
 def _folds(X, y, classification, cv, groups, seed, allow_partial):
+    _check_support(X)
+    if np.ma.is_masked(y) or np.ma.is_masked(groups):
+        raise ValueError("OOF targets and groups must not contain masked values.")
     n = len(X)
     # Positional features may still have indexed targets, groups or split masks.
     reference = next(

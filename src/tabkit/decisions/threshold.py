@@ -9,10 +9,9 @@
 from numbers import Real
 
 import numpy as np
-import pandas as pd
 
 from ..ensemble import FittedClassifierEnsemble
-from ..uncertainty._validation import label_vector
+from ._validation import validation_data
 
 
 def _best_cutoff(scores, positive, metric, beta):
@@ -119,27 +118,14 @@ class BinaryDecisionThreshold:
         if (
             isinstance(beta, bool)
             or not isinstance(beta, Real)
-            or not 0 < beta <= np.finfo(float).max
+            or not 0 < beta <= float(np.finfo(float).max)
+            or float(beta) == 0
         ):
             raise ValueError("beta must be finite and positive.")
         if metric != "fbeta" and beta != 1:
             raise ValueError("Only metric='fbeta' accepts a non-default beta.")
-        if (
-            isinstance(X, pd.DataFrame)
-            and isinstance(y, pd.Series)
-            and not X.index.equals(y.index)
-        ):
-            raise ValueError("Validation label index must match X in order.")
-        labels = label_vector(y, "Validation labels")
-        if len(labels) != len(X) or not set(labels).issubset(self.classes_):
-            raise ValueError(
-                "Validation labels must match the rows and fitted classes."
-            )
-        positive = labels == self.positive_label_
-        if not positive.any() or positive.all():
-            raise ValueError("Validation labels must contain both classes.")
-        scores = self.predict_proba(X)[:, self._index]
+        p, ids = validation_data(self._checked, X, y)
         self.threshold, self.best_score_ = _best_cutoff(
-            scores, positive, metric, float(beta)
+            p[:, self._index], ids == self._index, metric, float(beta)
         )
         return self

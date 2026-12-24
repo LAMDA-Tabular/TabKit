@@ -4,6 +4,7 @@ Use `BinaryDecisionThreshold` when a binary classifier's default cutoff
 misses too many positives or triggers too many false alarms. Set a cutoff
 directly or choose one on a held-out validation set. The rule changes only
 the predicted labels. It preserves class probabilities and their ranking.
+For three or more classes, use [multiclass decision thresholds](multiclass-decision-threshold.md).
 
 ## Choose a cutoff on validation data
 
@@ -61,7 +62,10 @@ used labels to fit ensemble weights or calibrate probabilities.
   `metric="f1"` or `metric="fbeta", beta=1`. For F-beta, positive values
   below 1 favor precision and values above 1 favor recall.
 - Include both fitted classes in the validation labels. Pass one label per
-  row in query order. A pandas Series must match the DataFrame index.
+  row in validation order. Indexed labels must match the input and probability
+  indices when available. Exclude test rows before tuning. The rule rejects
+  a joint `TabTensor` with a query suffix and masked labels or probabilities.
+  It cannot detect training or test rows in an ordinary array.
 - Tuning calls `predict_proba` once and evaluates each distinct observed
   positive probability after sorting. Equal probabilities stay together.
   The highest observed cutoff wins a tie. Time is O(n log n) with O(n)

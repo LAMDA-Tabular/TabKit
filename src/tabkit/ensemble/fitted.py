@@ -93,6 +93,8 @@ class FittedClassifierEnsemble:
         for model, _, _ in self._members:
             if getattr(model, "classes_", None) is None:
                 raise NotFittedError("Each fitted classifier must expose classes_.")
+            if np.ma.is_masked(model.classes_):
+                raise ValueError("Fitted class labels must not be masked.")
             labels = np.asarray(model.classes_).copy()
             if labels.ndim != 1 or not labels.size or pd.isna(labels).any():
                 raise ValueError(
@@ -113,19 +115,23 @@ class FittedClassifierEnsemble:
                 (labels, [positions[label] for label in self.classes_])
             )
 
-    def _probabilities(self, X, selection=slice(None)):
+    def _probabilities(self, X, selection=slice(None), *, row_reference=None):
         _check_fits(self._members)
         if not np.array_equal(self.classes_, self._alignment[0][0]):
             raise ValueError("Ensemble class order changed. Rebuild the ensemble.")
         for (model, weight, _), (labels, order) in zip(
             self._members[selection], self._alignment[selection], strict=True
         ):
-            if not np.array_equal(labels, model.classes_):
+            if np.ma.is_masked(model.classes_) or not np.array_equal(
+                labels, model.classes_
+            ):
                 raise ValueError(
                     "A member's class order changed. Rebuild the ensemble."
                 )
             values = model.predict_proba(X)
             _check_rows(X, values)
+            if row_reference is not None:
+                _check_rows(row_reference, values)
             if isinstance(values, pd.DataFrame):
                 order = _probability_order(values.columns, self.classes_)
             prob = class_probabilities(values, len(self.classes_), rows=len(X))

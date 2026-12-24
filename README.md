@@ -264,6 +264,7 @@ TabKit's [extensions](docs/extensions/README.md) use the same estimator interfac
 | [Prediction tools](docs/extensions/prediction-tools.md)        | Review labels, measure uncertainty and distill a teacher into a smaller student. |
 | [Context tools](docs/extensions/context-tools.md)              | Sample support rows, explain their influence and compare predictions with paired intervals. |
 | [Imbalanced classification](docs/extensions/imbalanced-classification.md) | Balance a fixed context budget, optionally fill class shortfalls with SMOTE and restore training class priors. |
+| Decision thresholds | Tune [binary](docs/extensions/binary-decision-threshold.md) or [multiclass](docs/extensions/multiclass-decision-threshold.md) decisions while preserving the original probabilities. |
 | [Monotone prediction](docs/extensions/monotone.md) | Constrain binary probabilities or regression predictions to increase or decrease with selected features. |
 | [Ensembling](docs/extensions/fitted-ensemble.md)                | Combine fitted models from different families and [learn their weights](docs/extensions/ensemble-weights.md) on validation data.             |
 | [Adaptive inference](docs/extensions/adaptive-ensemble.md)      | Run additional models only on rows where the first models disagree most.                                                                    |
