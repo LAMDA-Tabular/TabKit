@@ -614,8 +614,8 @@ L 813.762835 318.528116
 L 813.762835 346.173455
 L 825.018993 346.173455
 L 825.018993 372.191986
-L 831.027224 372.191986
-L 831.027224 383.612977
+L 827.134128 372.191986
+L 827.134128 383.612977
 L 1057 383.612977
 L 1057 383.612977
 " clip-path="url(#p9abffc8409)" style="fill: none; stroke-dasharray: 5,3.5; stroke-dashoffset: 0; stroke: #14161a; stroke-opacity: 0.75; stroke-width: 1.15"/>
@@ -730,8 +730,21 @@ z
     </g>
    </g>
    <g id="line2d_79">
+    <defs>
+     <path id="m0bc3b7e416" d="M 0 5.057599
+C 1.341291 5.057599 2.627827 4.524698 3.576262 3.576262
+C 4.524698 2.627827 5.057599 1.341291 5.057599 0
+C 5.057599 -1.341291 4.524698 -2.627827 3.576262 -3.576262
+C 2.627827 -4.524698 1.341291 -5.057599 0 -5.057599
+C -1.341291 -5.057599 -2.627827 -4.524698 -3.576262 -3.576262
+C -4.524698 -2.627827 -5.057599 -1.341291 -5.057599 0
+C -5.057599 1.341291 -4.524698 2.627827 -3.576262 3.576262
+C -2.627827 4.524698 -1.341291 5.057599 0 5.057599
+z
+" style="stroke: #6a4a90; stroke-width: 0.95"/>
+    </defs>
     <g clip-path="url(#p9abffc8409)">
-     <use xlink:href="#m3676bf7360" x="825.018993" y="372.191986" style="fill: #b07cf0; stroke: #6a4a90; stroke-width: 0.95"/>
+     <use xlink:href="#m0bc3b7e416" x="825.018993" y="372.191986" style="fill: #b07cf0; stroke: #6a4a90; stroke-width: 0.95"/>
     </g>
    </g>
    <g id="line2d_80">
@@ -741,7 +754,7 @@ z
    </g>
    <g id="line2d_81">
     <g clip-path="url(#p9abffc8409)">
-     <use xlink:href="#m3676bf7360" x="831.027224" y="383.612977" style="fill: #b07cf0; stroke: #6a4a90; stroke-width: 0.95"/>
+     <use xlink:href="#m0bc3b7e416" x="827.134128" y="383.612977" style="fill: #b07cf0; stroke: #6a4a90; stroke-width: 0.95"/>
     </g>
    </g>
    <g id="line2d_82">
@@ -904,14 +917,14 @@ z
    </g>
    <g id="text_58">
     <g id="patch_36">
-     <path d="M 838.575224 399.714977
-L 896.20699 399.714977
-L 896.20699 387.510977
-L 838.575224 387.510977
+     <path d="M 834.682128 399.714977
+L 892.313894 399.714977
+L 892.313894 387.510977
+L 834.682128 387.510977
 z
 " style="fill: #ffffff"/>
     </g>
-    <text style="font-weight: 700; font-size: 11.3px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #7035ad" x="839.027224" y="397.059477" transform="rotate(-0 839.027224 397.059477)">Causilo-1.5</text>
+    <text style="font-weight: 700; font-size: 11.3px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #7035ad" x="835.134128" y="397.059477" transform="rotate(-0 835.134128 397.059477)">Causilo-1.5</text>
    </g>
    <g id="text_59">
     <g id="patch_37">

@@ -252,7 +252,7 @@ def lite_offsets(view, source):
         }
     return {
         **offsets,
-        "Inpriora": (0, 13),
+        "Inpriora": (-8, -7),
         "Kumo-Medium": (-8, -10),
         "Kumo-Small": (0, -14),
         "Lattice": (7, 9),

@@ -10,14 +10,14 @@ TabArena v0.1 covers 51 datasets. Lite evaluates the first split of each dataset
 
 | Variant | Elo ↑ | Fit s/1k ↓ | Fit total (s) ↓ | Infer s/1k ↓ | Infer total (s) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Causilo-1.5 | 2129.57 → 2129.57 | **0.8982** → 1.3517 | **1102.50** → 1428.12 | 0.24448 → **0.14454** | 207.16 → **72.63** |
+| Causilo-1.5 | 2129.57 → 2129.57 | **0.8982** → 1.3393 | **1102.50** → 1419.98 | 0.24448 → **0.13589** | 207.16 → **72.14** |
 | Kumo-Large | 2059.55 → 2059.55 | 2.4681 → **1.8751** | 2855.00 → **2495.44** | 0.25402 → **0.14991** | 160.74 → **139.01** |
 | Seldon | 1943.34 → 1942.32 | 1.5511 → **1.0064** | 1406.25 → **1262.69** | 0.11464 → **0.06393** | 160.14 → **64.74** |
 | Kumo-Medium | 1916.52 → 1915.52 | 1.3818 → **0.8936** | 1030.33 → **888.41** | 0.12978 → **0.06729** | 59.05 → **47.44** |
 | TabPFN-3.5 | 1867.61 → 1866.76 | **1.0222** → 1.1183 | 1305.08 → **1216.03** | 0.27638 → **0.08017** | 230.94 → **65.87** |
 | Lattice | 1834.25 → 1834.25 | 0.8915 → **0.7508** | 674.56 → **566.55** | 0.07741 → **0.06013** | 36.14 → **26.31** |
 | Seldon-Mini | 1824.46 → 1822.57 | 0.4950 → **0.3397** | 300.84 → **235.74** | 0.03594 → **0.02499** | 13.23 → **10.68** |
-| Inpriora | 1815.98 → 1816.73 | **0.9823** → 0.9964 | 966.42 → **789.97** | **0.05694** → 0.08012 | **37.53** → 45.38 |
+| Inpriora | 1815.98 → 1816.73 | 0.9823 → **0.8748** | 966.42 → **772.12** | **0.05694** → 0.07599 | **37.53** → 45.49 |
 | Kumo-Small | 1801.60 → 1801.95 | 0.8278 → **0.5531** | 540.18 → **395.58** | 0.08783 → **0.03891** | 32.21 → **21.65** |
 | TabPFN-3.5-Fast | 1795.69 → 1797.17 | 0.4923 → **0.4768** | 432.56 → **360.45** | 0.09254 → **0.03465** | 66.12 → **16.73** |
 | Lattice-tiny | 1687.88 → 1687.61 | 0.4477 → **0.4124** | 251.04 → **231.15** | 0.03209 → **0.02598** | 10.86 → **8.72** |
@@ -25,7 +25,7 @@ TabArena v0.1 covers 51 datasets. Lite evaluates the first split of each dataset
 | TabICLv2 | 1562.36 → 1563.23 | 0.8454 → **0.6765** | 857.49 → **506.13** | 0.12642 → **0.05042** | 89.08 → **24.79** |
 | LightPFN | 1411.38 → 1411.55 | **0.2244** → 0.2559 | 104.14 → **102.96** | **0.01714** → 0.02107 | 6.75 → **6.41** |
 | EXAONE-Tabular-1.5 | 2002.86 → 1998.08 | 4.5693 → **4.1516** | **5326.14** → 5951.38 | **0.34999** → 0.40433 | 727.88 → **671.58** |
-| **All 15 models** | — | — | 17311.59 → **16598.00** | — | 1846.38 → **1231.24** |
+| **All 15 models** | — | — | 17311.59 → **16572.01** | — | 1846.38 → **1230.86** |
 
 Compared with the upstream implementations, TabKit reduced median Infer s/1k for **11 of 15** models and cumulative inference time for **13 of 15**. The median absolute Elo difference was **0.75**.
 
@@ -69,7 +69,7 @@ The [TabArena time view](https://huggingface.co/spaces/TabArena/leaderboard?__th
 |---|---:|---:|---:|
 | Inference | [7 of 14](results/tabarena-lite/published-inference.svg) | [7 of 15](results/tabarena-lite/upstream-inference.svg) | [4 of 15](results/tabarena-lite/tabkit-inference.svg) |
 | End-to-end | [6 of 14](results/tabarena-lite/published-end-to-end.svg) | [6 of 15](results/tabarena-lite/upstream-end-to-end.svg) | [5 of 15](results/tabarena-lite/tabkit-end-to-end.svg) |
-| Fit | [6 of 14](results/tabarena-lite/published-fit.svg) | [6 of 15](results/tabarena-lite/upstream-fit.svg) | [5 of 15](results/tabarena-lite/tabkit-fit.svg) |
+| Fit | [6 of 14](results/tabarena-lite/published-fit.svg) | [6 of 15](results/tabarena-lite/upstream-fit.svg) | [6 of 15](results/tabarena-lite/tabkit-fit.svg) |
 
 ![TabArena-Lite inference on RTX PRO 6000. Upstream implementations on the left and TabKit on the right share the same axes.](results/tabarena-lite/inference-comparison.svg)
 
@@ -95,7 +95,7 @@ python -m benchmarks.tabarena.results.plot_pareto
 | TabPFN-3.5 | 1565.4 | 10.31 | 8.5931 | 93.13 | 0.18587 | 1.342 |
 | EXAONE-Tabular-1.5 | 1565.1 | 9.84 | 9.3427 | 170.08 | 0.36284 | 4.213 |
 | Kumo-Small | 1560.8 | 10.56 | 4.8891 | 53.98 | 0.12732 | 0.835 |
-| Causilo-1.5 | 1555.7 | 8.64 | 8.3532 | 91.50 | 0.31166 | 2.122 |
+| Causilo-1.5 | 1555.7 | 8.64 | 8.1712 | 88.27 | 0.31088 | 2.058 |
 | Inpriora | 1544.5 | 9.51 | 10.9352 | 120.50 | 0.24699 | 2.123 |
 | Seldon | 1538.4 | 9.50 | 8.3884 | 87.07 | 0.13819 | 1.007 |
 | TabPFN-3.5-Fast | 1533.2 | 11.11 | 5.0999 | 57.16 | 0.11851 | 0.862 |
@@ -105,7 +105,7 @@ python -m benchmarks.tabarena.results.plot_pareto
 | TabICLv2 | 1458.7 | 12.27 | 5.2279 | 63.24 | 0.12190 | 1.857 |
 | Lattice-tiny | 1445.8 | 13.23 | 5.2846 | 64.51 | 0.17142 | 1.472 |
 | LightPFN | 1402.3 | 15.29 | 3.8016 | 43.40 | 0.09202 | 0.928 |
-| **All 15 models** | — | — | — | **1207.65** | — | **23.361** |
+| **All 15 models** | — | — | — | **1204.41** | — | **23.297** |
 
 <details>
 <summary><strong>Published BeyondArena reference · 11 models</strong></summary>
