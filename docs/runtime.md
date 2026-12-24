@@ -285,7 +285,7 @@ model = tk.AutoModel.from_name(
 with tk.record_inference() as trace:
     model.fit(X_train, y_train)
     proba = model.predict_proba(X_val)
-print(trace.operator_backends)
+print(trace.triton_ops)
 ```
 
 Inspect `rmsnorm_backends`, `layernorm_backends`, `rotary_backends`, `swiglu_backends` and `fused_backends` under `tk.model_info(name)["native"]`. Empty tuples mean the option is unavailable.
@@ -299,7 +299,7 @@ Inspect `rmsnorm_backends`, `layernorm_backends`, `rotary_backends`, `swiglu_bac
 - Both Lattice sizes, Causilo-1.5, EXAONE-Tabular-1.5 and LightPFN-2 use `fused_backend="torch"` or `"auto"` for family-specific operations. EXAONE can fuse cell features and their projection (`cell_embedding`).
 - Causilo-1.5 and LightPFN-2 also use the shared residual addition and RMSNorm implementation. Causilo uses it for large, dense column updates and can normalize keys in a packed K/V projection (`packed_k_norm`) under CUDA FP16 autocast. LightPFN-2 uses it in the ICL blocks and may stay entirely on PyTorch for small tables.
 
-Traces cover calls through the shared dispatcher. One operator can use different backends across layers. An empty set means no observed call. Family-specific composite kernels can bypass this dispatcher. Pin the backend for numerical comparisons.
+`trace.triton_ops` lists each observed Triton operation once, including specialized paths such as `lattice.attn_res`, `causilo.cls_readout` and `lightpfn_2.cell_embedding`. The list excludes warmup, kernel self-checks and kernels generated internally by PyTorch. To inspect prediction alone, put only `predict` or `predict_proba` inside the scope. Use `trace.operator_backends` to see which operations used both PyTorch and Triton.
 
 ## Compilation and warmup
 

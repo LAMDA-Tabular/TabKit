@@ -206,6 +206,8 @@ For Full, `scores.csv` includes `repeat`, `fold` and TabArena's flattened `split
 
 Track [scores and progress](../README.md#read-the-results) in `scores.csv` and `run_status.json`. Each completed split counts once across resumes. TabKit records batches and `torch_num_threads` in `batch_sizes.jsonl`. With `--continue-on-error`, see `skipped_splits.jsonl` for failed splits.
 
+For both suites, each native `scores.csv` row lists the distinct [Triton operations](../../docs/runtime.md#operator-backends) observed during validation, refit and test prediction in `triton_ops`. Warmup and kernel self-checks are excluded.
+
 ## BeyondArena
 
 Select `--arena beyondarena` to use [BeyondArena's tasks, preprocessing and validation](https://github.com/autogluon/tabarena/tree/main/examples/beyondarena).

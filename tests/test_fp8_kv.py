@@ -612,6 +612,7 @@ def test_fp8_query_policy_and_compiled_replay():
         assert not torch.equal(fixed, adaptive)
         attention.attend_heads(auto, q, k[:, :, :30], v[:, :, :30], **opts)
     # Three full contexts use FP8. Only the shorter call falls back.
+    assert "attention.fp8" in trace.triton_ops
     assert trace.metrics()["fp8_coverage"] == pytest.approx(3 * 67 / (3 * 67 + 30))
     assert trace.attention.query_scales == {
         ("test.icl", "support"),

@@ -10,6 +10,8 @@ import torch
 import triton
 import triton.language as tl
 
+from .....nn._backends import observe
+
 
 @triton.jit
 def _forward(
@@ -101,6 +103,7 @@ def cls_readout(
         triton.next_power_of_2(d),
         num_warps=4,
     )
+    observe("causilo.cls_readout", "triton")
     return out
 
 

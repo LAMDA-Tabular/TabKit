@@ -7,6 +7,7 @@ import triton
 import triton.language as tl
 
 from ....batching import cuda_available_bytes
+from ....nn._backends import observe
 from ....nn.rmsnorm import HAS_FUSED_RMS_NORM
 
 
@@ -346,7 +347,9 @@ def _fused_attn_res_stack(self, src, attention):
         mlp_output = block._ff_block(block.norm2(hidden_states))
         prefix_sum = prefix_sum + block.post_ff_norm(mlp_output)
     stage(filled, prefix_sum)
-    return mix(self.output_attn_res, filled + 1)
+    output = mix(self.output_attn_res, filled + 1)
+    observe("lattice.attn_res", "triton")
+    return output
 
 
 def fast_encoder_forward(self, src, train_size=None, return_last_attn=False):

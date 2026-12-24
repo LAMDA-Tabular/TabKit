@@ -105,7 +105,18 @@ def record_operator_backends():
         _observed.reset(token)
 
 
+@contextmanager
+def suspend_operator_recording():
+    """Keep warmup and kernel self-checks out of the caller's operator summary."""
+    token = _observed.set(None)
+    try:
+        yield
+    finally:
+        _observed.reset(token)
+
+
 def observe(operator, backend):
+    """Report a dispatched operation. Use family.name for specialized kernels."""
     if not torch.compiler.is_compiling() and (observed := _observed.get()) is not None:
         if operator not in observed:
             observed[operator] = set()

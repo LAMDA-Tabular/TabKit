@@ -101,8 +101,10 @@ def test_uncached_fastpath_preserves_column_attention():
         joint = block(x, train_size=5)
         support = block(x)
 
-    if not fastpath.install(model, use_amp=True, allow_kv_cache=False):
-        pytest.skip("Lattice kernel self-checks declined this device")
+    with record_inference() as checks:
+        if not fastpath.install(model, use_amp=True, allow_kv_cache=False):
+            pytest.skip("Lattice kernel self-checks declined this device")
+    assert not checks.triton_ops
     assert block.forward != original and block.share_kv_projection
     with torch.autocast("cuda", dtype=torch.float16):
         torch.testing.assert_close(block(x, train_size=5), joint)

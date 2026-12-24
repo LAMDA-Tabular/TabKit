@@ -200,6 +200,26 @@ def test_flash_attention_preserves_table_boundaries_and_precision(dtype):
     torch.testing.assert_close(out, q.to(packed_dtype).to(dtype))
 
 
+def test_triton_summary_excludes_warmup_and_combines_specialized_kernels():
+    from tabkit.diagnostics import inference_phase
+    from tabkit.nn._backends import observe
+
+    with record_inference() as trace:
+        with inference_phase("warmup"):
+            observe("swiglu", "triton")
+        for phase in ("refit", "predict"):
+            with inference_phase(phase):
+                observe("rmsnorm", "triton")
+                observe("lattice.attn_res", "triton")
+        observe("rmsnorm", "torch")
+
+    assert trace.triton_ops == ("lattice.attn_res", "rmsnorm")
+    metrics = trace.metrics()
+    assert metrics["triton_ops"] == "lattice.attn_res,rmsnorm"
+    assert metrics["rmsnorm_backends_used"] == "torch,triton"
+    assert "lattice.attn_res_backends_used" not in metrics
+
+
 def test_fused_operators_keep_eager_autograd_and_report_fallback():
     x = torch.randn(5, 11, requires_grad=True)
     w = torch.randn(11, requires_grad=True)
@@ -213,6 +233,7 @@ def test_fused_operators_keep_eager_autograd_and_report_fallback():
         torch.autograd.grad(expected.sum(), (x, w)),
     )
     metrics = trace.metrics()
+    assert not trace.triton_ops and metrics["triton_ops"] == ""
     assert metrics["layernorm_backends_used"] == metrics["swiglu_backends_used"] == "torch"
     with pytest.raises(RuntimeError, match="Triton LayerNorm"):
         layer_norm(x, (11,), w, backend="triton")

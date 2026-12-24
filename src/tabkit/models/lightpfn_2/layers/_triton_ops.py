@@ -14,7 +14,7 @@ import weakref
 import torch
 import torch.nn.functional as F
 
-from ....nn._backends import fused_kernels_enabled
+from ....nn._backends import fused_kernels_enabled, observe
 from ....nn.attention import batched_sdpa
 from ....nn.rmsnorm import folded_rms_norm
 from ..._lightpfn_shared.layers import fuse_enabled
@@ -1146,6 +1146,7 @@ def mlp_res_rmsnorm(nx: torch.Tensor, x: torch.Tensor, fc1, fc2, eps: float | No
             E=E, H=H, DO_NORM=do_norm, BLOCK_N=block_m,
             num_warps=num_warps, num_stages=num_stages,
         )
+        observe("lightpfn_2.mlp", "triton")
         return (x_out, nx_out) if do_norm else x_out
     except Exception as exc:
         if _is_oom(exc):
@@ -1194,6 +1195,7 @@ def out_res_rmsnorm(o: torch.Tensor, x: torch.Tensor, out_lin, eps: float | None
             o.reshape(M, E), x.reshape(M, E), wo_t, x_out.reshape(M, E), nx_out.reshape(M, E),
             M, eps_val, E=E, BLOCK_M=block_m, num_warps=4, num_stages=_cap_stages(x.device, 2),
         )
+        observe("lightpfn_2.output_projection", "triton")
         return x_out, nx_out
     except Exception as exc:
         if _is_oom(exc):
@@ -1224,6 +1226,7 @@ def kvproj_split(nx: torch.Tensor, kv_lin, k_buf: torch.Tensor, v_buf: torch.Ten
             nx, wk_t, wv_t, k_buf, v_buf, N, nx.stride(0), nx.stride(1),
             H=H, D=D, E=E, BLOCK_N=block_n, num_warps=4, num_stages=_cap_stages(nx.device, 2),
         )
+        observe("lightpfn_2.kv_projection", "triton")
         return k_buf, v_buf
     except Exception as exc:
         if _is_oom(exc):
@@ -1298,6 +1301,7 @@ def col_attn_out_res_rmsnorm(
             vh_t.stride(0), vh_t.stride(1), vh_t.stride(2),
             H=H, D=D, E=E, LK=LK, BLOCK_N=block_n, num_warps=num_warps, num_stages=num_stages,
         )
+        observe("lightpfn_2.column_attention", "triton")
         return x_out, nx_out
     except Exception as exc:
         if _is_oom(exc):
@@ -1381,6 +1385,7 @@ def bcast_out_res_rmsnorm_k4(
             H=H, D=D, E=E, APPLY_ROPE=apply_rope, BLOCK_N=block_n,
             num_warps=4, num_stages=_cap_stages(x.device, 2),
         )
+        observe("lightpfn_2.broadcast_attention", "triton")
         return x_out, nx_out
     except Exception as exc:
         if _is_oom(exc):
@@ -1446,6 +1451,7 @@ def gather_attn_q4(
             1.0 / math.sqrt(D),
             HAS_SELF=has_self, D=D, BLOCK_N=block_n, num_warps=num_warps,
         )
+        observe("lightpfn_2.gather_attention", "triton")
         return out
     except Exception as exc:
         if _is_oom(exc):
@@ -1494,6 +1500,7 @@ def rope_perm_kv(kvq: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
             k_out.stride(0), k_out.stride(1), k_out.stride(2),
             D=D, BLOCK_N=block_n, M_TILE=m_tile, num_warps=4,
         )
+        observe("lightpfn_2.rotary_kv", "triton")
         return k_out, v_out
     except Exception as exc:
         if _is_oom(exc):
@@ -1652,6 +1659,7 @@ def fused_cell_embed_mne(
             HAS_PERM=has_perm, HAS_VIEW=has_view, HAS_LBL=has_lbl, DO_RMS=do_rms,
             E=E, BLOCK_N=block_n, num_warps=4, num_stages=_cap_stages(X_slice.device, 2),
         )
+        observe("lightpfn_2.cell_embedding", "triton")
         return (out_buf, nx_buf) if do_rms else out_buf
     except Exception as exc:
         if _is_oom(exc):
@@ -1799,6 +1807,7 @@ def fused_cell_embed_zrn(
             HAS_CAT=has_cat, HAS_LBL=has_lbl, DO_RMS=do_rms, HAS_PERM=has_perm, HAS_VIEW=has_view,
             E=E, BLOCK_N=block_n, num_warps=4, num_stages=_cap_stages(z.device, 2),
         )
+        observe("lightpfn_2.cell_embedding", "triton")
         return (out_buf, nx_buf) if do_rms else out_buf
     except Exception as exc:
         if _is_oom(exc):
@@ -1857,6 +1866,7 @@ def split_softmax_scaling(
             L, q_src.stride(0), q_src.stride(1), q_col_off,
             H=H, D=D, HID=HID, BLOCK_L=block_l, num_warps=4, num_stages=_cap_stages(q_src.device, 2),
         )
+        observe("lightpfn_2.query_scaling", "triton")
         return out
     except Exception as exc:
         if _is_oom(exc):
@@ -1906,6 +1916,7 @@ def lse_merge_inplace(o_acc: torch.Tensor, lse_acc: torch.Tensor, out_c: torch.T
             out_c.reshape(N_rows, D), lse_c.reshape(N_rows),
             N_rows, D=D, BLOCK_R=block_r, num_warps=4,
         )
+        observe("lightpfn_2.lse_merge", "triton")
     except Exception as exc:
         if _is_oom(exc):
             raise
@@ -1956,6 +1967,7 @@ def hedgehog_attend(q_raw: torch.Tensor, attn_mod, kv_state: torch.Tensor, k_mea
             H=H, D=D, HALF_F=half_f, BLOCK_L=block_l,
             num_warps=4, num_stages=_cap_stages(q_raw.device, 2),
         )
+        observe("lightpfn_2.hedgehog_attention", "triton")
         return out
     except Exception as exc:
         if _is_oom(exc):
@@ -2007,6 +2019,7 @@ def hedgehog_build_state_kv(kv_raw: torch.Tensor, attn_mod, k_col_off: int = 0, 
             H=H, D=D, HALF_F=half_f, CHUNK_L=chunk_l, BLOCK_L=64,
             num_warps=4, num_stages=_cap_stages(kv_raw.device, 2),
         )
+        observe("lightpfn_2.hedgehog_state", "triton")
         inv_n = 1.0 / L
         if n_chunks == 1:
             return pkvs[:, :, 0].mul_(inv_n), pkm[:, :, 0].mul_(inv_n)

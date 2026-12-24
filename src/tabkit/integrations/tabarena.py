@@ -28,7 +28,7 @@ from tabkit.integrations._tabarena_save import (
     loads_pinned_members,
     save_fitted_model,
 )
-from tabkit.nn._backends import operator_defaults
+from tabkit.nn._backends import operator_defaults, suspend_operator_recording
 
 _pin_tensors_on_load = ContextVar("tabarena_pin_tensors_on_load", default=False)
 
@@ -62,6 +62,7 @@ class NativeTabArenaModel(AbstractTorchModel):
     }
 
     @classmethod
+    @suspend_operator_recording()
     def warmup(
         cls, *, problem_type=None, num_gpus=None, hyperparameters=None, **kwargs
     ):

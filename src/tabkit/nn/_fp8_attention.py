@@ -4,6 +4,7 @@ from functools import lru_cache
 
 import torch
 
+from ._backends import observe
 from .kv_cache import FP8PerHeadTensor, fp8_head_scale
 
 
@@ -122,7 +123,7 @@ def _fp8_attention(
     width, length = q.size(-1), key.shape[-2]
     sm12_d64 = width == 64 and torch.cuda.get_device_capability(q.device)[0] == 12
     wide = width == 256 or (width in (96, 128) and length >= 32768)
-    return _fp8_kernel(q.device)(
+    output = _fp8_kernel(q.device)(
         packed_q.data.contiguous(),
         key,
         value,
@@ -139,6 +140,8 @@ def _fp8_attention(
         scale_weights_in_exp=sm12_d64,
         fuse_score_scale=sm12_d64,
     )
+    observe("attention.fp8", "triton")
+    return output
 
 
 _fp8_attention_op = torch.library.custom_op(

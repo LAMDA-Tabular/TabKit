@@ -8,6 +8,8 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from .....nn._backends import observe
+
 
 @triton.jit
 def _apply(
@@ -45,4 +47,5 @@ def apply_query_gain(query: torch.Tensor, length: torch.Tensor, content: torch.T
             *query.stride()[:3], batch_stride, length.stride(1), math.log(limit), 256,
             enable_fp_fusion=False,
         )
+    observe("causilo.query_gain", "triton")
     return output

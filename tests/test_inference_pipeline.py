@@ -759,7 +759,9 @@ def test_compilation_is_scoped_to_query_and_strict_after_warmup(table):
         backend="eager", fail_on_recompile=True
     )
     assert view.recipe.execution["compile_config"]["backend"] == "eager"
-    view.warmup(q)
+    with tk.record_inference() as warmup:
+        view.warmup(q)
+    assert not any(warmup.operator_backends.values())
     assert view.inference_info()["compilation"]["phase"] == "warmup"
     np.testing.assert_array_equal(view.predict_proba(q), baseline)
     report = view.inference_info()["compilation"]

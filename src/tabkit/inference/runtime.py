@@ -20,10 +20,9 @@ from ..batching import (
 from ..callbacks import emit, forward_phase, observing_members
 from ..compilation import compile_execution, compile_request, is_warmup
 from ..context import PreparedContext, offload_after_prediction, predict_with_context, prepare_table_context
-from ..diagnostics import fitted_inference_settings, record_prediction_batch
+from ..diagnostics import fitted_inference_settings, inference_phase, record_prediction_batch
 from ..fit_offload import fit_offload
 from ..modeling_outputs import capture_fitted_rows
-from ..nn._attention_trace import attention_phase
 from ..postprocessing import transform_prediction
 from ..prepared_query import PreparedQuery
 from ..preprocessing.columns import encode_category_codes, fit_categories
@@ -201,7 +200,7 @@ class TabInferenceState:
         frame, y, categorical = inputs.frame, inputs.targets, inputs.categorical
         mode = "raw" if params.get("defer_preprocessing") else "support"
         offload = params.get("offload")
-        with attention_phase(fit_phase), fit_offload(
+        with inference_phase(fit_phase), fit_offload(
             offload, next(head.parameters()).device if offload else None, params.get("memory_budget_bytes")
         ) as workspace:
             context = prepare_table_context(
@@ -384,12 +383,10 @@ class TabInferenceState:
             phase = "warmup"
         compile_config = None if tensor else params.get("compile_config")
         request = request or QueryRequest()
+        trace_phase = "warmup" if phase == "warmup" else "validation" if validation else "predict"
         with (
+            inference_phase(trace_phase, compiled=compile_config is not None),
             self._query_input(frame, phase) as query,
-            attention_phase(
-                "warmup" if phase == "warmup" else "validation" if validation else "predict",
-                compiled=compile_config is not None,
-            ),
             forward_phase(phase, head=self.head, target=self.target),
             inference_mode(self.head, params, self.threads, tensor=tensor) as device,
             compile_execution(compile_config, phase=phase, family=type(self.head).__module__) as report,

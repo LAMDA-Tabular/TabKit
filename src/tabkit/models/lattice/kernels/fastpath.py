@@ -8,6 +8,7 @@ import torch
 import torch.nn.functional as F
 from triton.errors import TritonError
 
+from ....nn._backends import suspend_operator_recording
 from ....nn.layernorm import LayerNorm
 from ....nn.rmsnorm import HAS_FUSED_RMS_NORM
 from ....nn.ssmax import QASSMaxMLP, _logn
@@ -19,6 +20,7 @@ from ._fast_cell import can_fuse_rope, fused_norm, make_rope_norm
 
 
 @lru_cache(maxsize=None)
+@suspend_operator_recording()
 @torch.no_grad()
 def _qk_selftest(device, dtype):
     generator = torch.Generator(device=device).manual_seed(0)
@@ -37,6 +39,7 @@ def _qk_selftest(device, dtype):
 
 
 @lru_cache(maxsize=None)
+@suspend_operator_recording()
 @torch.no_grad()
 def _encoder_selftest(device, width):
     """Check the selected ATen reduction order before installing the encoder."""

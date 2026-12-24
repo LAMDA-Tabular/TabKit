@@ -10,6 +10,8 @@ import torch
 import triton
 import triton.language as tl
 
+from .....nn._backends import observe
+
 
 @triton.jit
 def _fwd(
@@ -96,6 +98,7 @@ def cls_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Te
         triton.next_power_of_2(d),
         triton.next_power_of_2(c),
     )
+    observe("causilo.cls_attention", "triton")
     return out
 
 

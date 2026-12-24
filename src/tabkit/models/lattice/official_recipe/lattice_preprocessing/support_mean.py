@@ -9,6 +9,8 @@ from __future__ import annotations
 import numpy as np
 import torch
 
+from .....nn._backends import observe
+
 try:
     import triton
     import triton.language as tl
@@ -48,6 +50,7 @@ def support_mean(values, *, use_cpu=False):
             128,
             enable_fp_fusion=False,
         )
+        observe("lattice.support_mean", "triton")
         return total / count.clamp_min(1)
     # NumPy uses a different (pairwise) reduction for a single contiguous
     # column. Keep that corner case, and installations without Triton, exact.
