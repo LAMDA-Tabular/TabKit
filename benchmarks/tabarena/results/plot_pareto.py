@@ -74,12 +74,13 @@ class View:
 
 PARAMETERS = View("Parameters", "parameters_m")
 INFERENCE = View("Inference", "infer_s_1k")
+FIT = View("Fit", "fit_s_1k")
 SIZE_INFERENCE = View(PARAMETERS.axis, PARAMETERS.x_metric, INFERENCE.x_metric)
 ENSEMBLE_INFERENCE = View("Ensemble", "parameters_x_members_m", INFERENCE.x_metric)
 VIEWS = (
     INFERENCE,
     View("End-to-end", "total_s_1k"),
-    View("Fit", "fit_s_1k"),
+    FIT,
 )
 
 
@@ -153,7 +154,7 @@ def frontier(points):
     return result
 
 
-def lite_offsets(view, source):
+def lite_offsets(view, source, *, paired=False):
     """Label offsets in points (dx, dy[, horizontal alignment])."""
     if view == ENSEMBLE_INFERENCE:
         return {
@@ -231,13 +232,16 @@ def lite_offsets(view, source):
                 "Seldon": (-8, -10),
                 "TabPFN-3.5-Fast": (7, 4),
             }
-        return {
+        offsets = {
             **offsets,
-            "Inpriora": (7, 7) if view.x_metric == "fit_s_1k" else (-8, -10),
-            "Kumo-Small": (-7, 1) if view.x_metric == "fit_s_1k" else (5, 13),
+            "Inpriora": (7, 7) if view == FIT else (-8, -10),
+            "Kumo-Small": (-7, 1) if view == FIT else (5, 13),
             "Lattice": (-6, -9),
             "TabPFN-3.5": (7, -5),
         }
+        if paired and view == FIT:
+            offsets.update({"Kumo-Medium": (7, 6), "Kumo-Small": (-7, 3), "TabPFN-3.5-Fast": (7, 12)})
+        return offsets
     if inference:
         return {
             **offsets,
@@ -250,7 +254,7 @@ def lite_offsets(view, source):
             "TabPFN-3.5": (7, -5),
             "TabPFN-3.5-Fast": (5, 13, "center"),
         }
-    return {
+    offsets = {
         **offsets,
         "Inpriora": (-8, -7),
         "Kumo-Medium": (-8, -10),
@@ -259,6 +263,9 @@ def lite_offsets(view, source):
         "Lattice-tiny": (7, 6),
         "TabPFN-3.5-Fast": (0, 13),
     }
+    if paired and view == FIT:
+        offsets.update({"Kumo-Small": (0, -16), "Seldon": (-8, -13)})
+    return offsets
 
 
 def quickstart_offsets(view, source):
@@ -344,7 +351,7 @@ def draw_panel(ax, source, rows, view, *, quickstart=False, side=None):
         ylabel = "Improvability (%) — lower is better"
     points = coordinates(rows, view, limits, ylim)
     paired = side is not None
-    offsets = quickstart_offsets(view, source) if quickstart else lite_offsets(view, source)
+    offsets = quickstart_offsets(view, source) if quickstart else lite_offsets(view, source, paired=paired)
     front_size, other_size = (12.6, 9.6) if paired and not quickstart else (11.3, 9.0)
     ax.set_xscale("log")
     ax.set_xlim(limits)
@@ -522,6 +529,7 @@ def main():
             parameters = points.with_name("parameters.csv")
             sizes = parameter_groups(groups, parameters if parameters.exists() else directory / "parameters.csv")
             draw_comparison(groups, INFERENCE, output / "inference-comparison.svg")
+            draw_comparison(groups, FIT, output / "fit-comparison.svg")
             draw_comparison(sizes, PARAMETERS, output / "parameters-comparison.svg")
             draw_comparison(sizes, SIZE_INFERENCE, output / "parameters-inference.svg")
             draw_comparison(sizes, ENSEMBLE_INFERENCE, output / "parameters-ensemble-inference.svg")

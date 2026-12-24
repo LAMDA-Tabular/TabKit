@@ -27,7 +27,7 @@ TabArena v0.1 covers 51 datasets. Lite evaluates the first split of each dataset
 | EXAONE-Tabular-1.5 | 2002.86 → 1998.08 | 4.5693 → **4.1516** | **5326.14** → 5951.38 | **0.34999** → 0.40433 | 727.88 → **671.58** |
 | **All 15 models** | — | — | 17311.59 → **16572.01** | — | 1846.38 → **1230.86** |
 
-Compared with the upstream implementations, TabKit reduced median Infer s/1k for **11 of 15** models and cumulative inference time for **13 of 15**. The median absolute Elo difference was **0.75**.
+The median absolute Elo difference between TabKit and the upstream implementations was **0.75** across the 15 models.
 
 <details>
 <summary><strong>Published TabArena-Lite reference · 14 models</strong></summary>
@@ -67,17 +67,19 @@ The [TabArena time view](https://huggingface.co/spaces/TabArena/leaderboard?__th
 
 | Pareto front | Published by TabArena | Upstream (RTX PRO 6000) | TabKit (RTX PRO 6000) |
 |---|---:|---:|---:|
+| Fit | [6 of 14](results/tabarena-lite/published-fit.svg) | [6 of 15](results/tabarena-lite/upstream-fit.svg) | [6 of 15](results/tabarena-lite/tabkit-fit.svg) |
 | Inference | [7 of 14](results/tabarena-lite/published-inference.svg) | [7 of 15](results/tabarena-lite/upstream-inference.svg) | [4 of 15](results/tabarena-lite/tabkit-inference.svg) |
 | End-to-end | [6 of 14](results/tabarena-lite/published-end-to-end.svg) | [6 of 15](results/tabarena-lite/upstream-end-to-end.svg) | [5 of 15](results/tabarena-lite/tabkit-end-to-end.svg) |
-| Fit | [6 of 14](results/tabarena-lite/published-fit.svg) | [6 of 15](results/tabarena-lite/upstream-fit.svg) | [6 of 15](results/tabarena-lite/tabkit-fit.svg) |
 
-![TabArena-Lite inference on RTX PRO 6000. Upstream implementations on the left and TabKit on the right share the same axes.](results/tabarena-lite/inference-comparison.svg)
+![TabArena-Lite fit time on RTX PRO 6000. Upstream implementations on the left and TabKit on the right share the same axes.](results/tabarena-lite/fit-comparison.svg)
+
+![TabArena-Lite inference time on RTX PRO 6000. Upstream implementations on the left and TabKit on the right share the same axes.](results/tabarena-lite/inference-comparison.svg)
 
 Compare [Improvability](results/tabarena-lite/parameters-comparison.svg) or [inference time](results/tabarena-lite/parameters-inference.svg) against model size. Both figures use [parameter counts](results/tabarena-lite/parameters.csv) from the released weights loaded in TabKit. We count shared weights once per network and average over 38 classification and 13 regression datasets.
 
 The [ensemble comparison](results/tabarena-lite/parameters-ensemble-inference.svg) plots median inference time against parameter count × configured ensemble size. We multiply within each task type before averaging across the same 51 datasets. Both panels use the same member counts. Inpriora used 5–7 of its 8 configured members on four TabKit regression splits.
 
-Run the [plotting script](results/plot_pareto.py) from the repository root to regenerate the four comparisons and nine individual plots from the [plot data](results/tabarena-lite/points.csv).
+Run the [plotting script](results/plot_pareto.py) from the repository root to regenerate the comparisons and individual plots from the [plot data](results/tabarena-lite/points.csv).
 
 ```bash
 python -m pip install matplotlib
