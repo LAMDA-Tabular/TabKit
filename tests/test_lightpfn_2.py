@@ -108,6 +108,7 @@ def test_public_table_budget_splits_released_members(tmp_path):
         "LightPFN-2", memory_budget_bytes=budget, cache_device="cpu_members", query_batch_size=2, **options
     ).fit(x, y)
     # Auxiliary binary subproblems select query rows independently.
+    assert split.recipe.execution["cache_traversal"] == "member_first"
     assert split.inference_info()["cache_traversal"] == "query_first"
     assert grouped.inference_info()["member_batch_size"] == 3
     assert split.inference_info()["member_batch_size"] == 1

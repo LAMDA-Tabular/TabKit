@@ -84,6 +84,12 @@ def test_member_cache_options_reach_tabarena_recipe(arena_model):
         )
     selected = arena_model("TabPFN-3.5-Fast", kv_cache_dtype="int8").manual_configs[0]
     assert selected["kv_cache_dtype"] == "int8"
+    assert selected["cache_traversal"] == "member_first"
+    for name in ("Lattice-tiny", "TabPFN-3.5-Fast"):
+        default = arena_model(name).manual_configs[0]
+        external = arena_model(name, cache_traversal="query_first").manual_configs[0]
+        assert default["cache_traversal"] == "member_first"
+        assert external == default | {"cache_traversal": "query_first"}
     with pytest.raises(ValueError, match="requires cache_mode"):
         arena_model("TabPFN-3.5-Fast", cache_mode="repr", kv_cache_dtype="int8")
     assert arena_model("TabPFN-3", kv_cache_dtype="fp8").manual_configs[0]["kv_cache_dtype"] == "fp8"

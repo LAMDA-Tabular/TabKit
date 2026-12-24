@@ -18,6 +18,7 @@ def stage_config(device, shape, **options):
 
 
 class LatticeContext(QuantileICLContext):
+    supports_query_windows = False  # Common views process one query batch at a time.
     stage_config = staticmethod(stage_config)
     default_postprocessing = PostprocessingConfig(**LatticeConfig.postprocessing_defaults)
 

@@ -27,7 +27,6 @@ from ....callbacks import grouped_members
 from ....inference.threads import estimator_threads
 from ....modeling_outputs import collecting_fitted_rows, collecting_readout
 from ....nn.kv_cache import QuantizedProjection, map_projection
-from ..._lightpfn_shared.batching import bounded_query_rows
 from ..._lightpfn_shared.classification import LightPFNClassifierMixin
 from ..._lightpfn_shared.layers import fuse_enabled
 from ..._lightpfn_shared.precision import (
@@ -2121,7 +2120,7 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
         B_max = max((len(np.atleast_2d(feats)) for feats, _ in self.members_), default=1)
         q_rows = _gpu_query_rows(len(X), X.shape[1], B_max, self.chunk_rows, 2048, net,
                                  self.fit_device_, getattr(self, "_oom_query_rows", None))
-        q_rows = bounded_query_rows(q_rows)
+        q_rows = request_batch_rows(q_rows)
         X_chunks_gpu, X_iqr_chunks_gpu = self._query_chunks(X, on_cuda, need_iqr, chunk_rows=q_rows)
         X_iqr = view.transform_np(X) if (X_chunks_gpu is None and need_iqr) else None
         n_members = 0

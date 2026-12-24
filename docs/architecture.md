@@ -141,7 +141,9 @@ For [encoded tensors](pytorch.md#reuse-encoded-support), the caller holds the st
 
 - `fit_groups` exposes a cache once all groups succeed. Check placement with `resident_groups`.
 - Consume a staged group inside `replay_groups`. With member-first traversal, `iter_group_queries` reuses it across chunks of the same request.
-- For fixed groups with their own inner row loop, use `ManagedCache.map_query_windows` and pass the estimated bytes per row. Supply `device` when retaining scores or inputs on the GPU. Use `forward_query_batches` for member-major tensor inputs, or cap an existing loop with `request_batch_rows()`.
+- For selectable traversal, add `CacheTraversalMixin` to the config. The [profile resolver](../src/tabkit/inference/profiles.py) chooses the default from cache placement. Only put exceptions in `profiles.json`.
+- A fitted adapter with its own row loop sets `supports_query_windows` to whether it can replay fixed groups across batches. Return `False` for query-dependent layouts. `PreparedContext` uses this flag for planning, retries and diagnostics.
+- For whole-window preprocessing, implement `query_window_options(frame)` with `bytes_per_row` and the `device` holding the buffers. Call `ManagedCache.map_query_windows(frame, predict)`. Inside the forward, use `forward_query_batches` for member-major tensors or `request_batch_rows(limit)` to cap an existing loop.
 - For smaller encoder batches, mark destinations with `cache_outputs` and write slices with `store_batch`. Read and write batch sizes can differ.
 
 ## Reuse boundaries

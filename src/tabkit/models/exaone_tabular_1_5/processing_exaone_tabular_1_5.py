@@ -52,8 +52,8 @@ class EXAONE15Context(MemberBatchContext):
         self.member_features = tuple(len(m.order) for group in self.ensembles for m in group.members)
 
     @property
-    def uses_query_windows(self):
-        return self.cache is not None and self.head.config.cache_traversal == "member_first"
+    def supports_query_windows(self):
+        return self.cache is not None
 
     def _compact_cache(self, device, stream_from_cpu):
         # Budget for the resident cache and its copy during pinning or serialization.

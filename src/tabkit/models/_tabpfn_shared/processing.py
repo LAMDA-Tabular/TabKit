@@ -68,6 +68,7 @@ def _copy_columns(values, columns, dest):
 
 
 class TabPFNContext(NumericalEnsembleSupport):
+    supports_query_windows = False  # Common views process one query batch at a time.
     cache_type = TabPFNCache
 
     @property

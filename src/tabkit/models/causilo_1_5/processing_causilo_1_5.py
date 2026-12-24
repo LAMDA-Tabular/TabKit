@@ -60,8 +60,12 @@ class Causilo15Context(CausiloTable):
         return self.head.config.fused_backend
 
     @property
+    def supports_query_windows(self):
+        return bool(self.groups)
+
+    @property
     def uses_query_windows(self):
-        return bool(self.groups) and self.head.config.cache_traversal == "member_first"
+        return self.supports_query_windows and self.head.config.cache_traversal == "member_first"
 
     @property
     def model(self):

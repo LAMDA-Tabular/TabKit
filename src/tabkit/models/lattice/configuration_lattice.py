@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 
-from ...configuration import TabProcessingConfig
+from ...configuration import CacheTraversalMixin, TabProcessingConfig
 from ...nn.attention import FP8ICLConfigMixin
 from ...processing_config import PreprocessingConfig
 
@@ -85,7 +85,7 @@ def lattice_views(classification, overrides=None):
 
 
 @dataclass(frozen=True, kw_only=True)
-class LatticeConfig(FP8ICLConfigMixin, TabProcessingConfig):
+class LatticeConfig(CacheTraversalMixin, FP8ICLConfigMixin, TabProcessingConfig):
     transform_names = ("none", "identity", "power", "robust", "rank", "rank_gaussian")
     member_choices = {"class_shuffle": {k: k for k in ("shift", "random", "none")}}
     member_fields = {

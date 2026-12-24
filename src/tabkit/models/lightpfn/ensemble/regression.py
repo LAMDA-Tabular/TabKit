@@ -29,10 +29,10 @@ from tabkit.models.lightpfn.ensemble.classification import (
     auto_categorical,
 )
 
+from ....batching import request_batch_rows
 from ....callbacks import observe_members
 from ....inference.threads import estimator_threads
 from ....postprocessing import mean_array_members
-from ..._lightpfn_shared.batching import bounded_query_rows
 from ..._lightpfn_shared.layers import fuse_enabled
 from ..._lightpfn_shared.precision import (
     RegressionPrecisionMixin,
@@ -285,7 +285,7 @@ class V15Regressor(RegressionPrecisionMixin):
         yield from self._cached_blocks(self._x(X))
 
     def _cached_blocks(self, Xt):
-        step = bounded_query_rows(self.query_rows)
+        step = request_batch_rows(self.query_rows)
         for i in range(0, Xt.shape[1], step):
             query = Xt[:, i:i + step]
             with self._autocast():

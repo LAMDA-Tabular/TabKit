@@ -84,6 +84,13 @@ class TabConfig:
         )
 
     @classmethod
+    def validate_cache_traversal(cls, value):
+        if not cls.cache_traversals:
+            raise ValueError(f"{cls.__name__} does not support cache_traversal")
+        if value not in cls.cache_traversals:
+            raise ValueError(f"cache_traversal must be one of {cls.cache_traversals}, got {value!r}")
+
+    @classmethod
     def validate_kv_cache_dtype(cls, selection):
         if isinstance(selection, dict):
             unknown = selection.keys() - cls.attention_groups.keys()
@@ -336,8 +343,7 @@ class CacheTraversalMixin:
 
     def __post_init__(self):
         super().__post_init__()
-        if self.cache_traversal not in self.cache_traversals:
-            raise ValueError("cache_traversal must be query_first or member_first")
+        self.validate_cache_traversal(self.cache_traversal)
 
 
 @dataclass(frozen=True, kw_only=True)

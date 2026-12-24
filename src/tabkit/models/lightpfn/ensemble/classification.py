@@ -19,9 +19,9 @@ from sklearn.utils.validation import check_is_fitted, validate_data
 
 from tabkit.models.lightpfn.device import kind, resolve_device
 
+from ....batching import request_batch_rows
 from ....callbacks import grouped_members
 from ....inference.threads import estimator_threads
-from ..._lightpfn_shared.batching import bounded_query_rows
 from ..._lightpfn_shared.classification import LightPFNClassifierMixin
 from ..._lightpfn_shared.layers import fuse_enabled
 from ..._lightpfn_shared.precision import (
@@ -421,7 +421,7 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
         net = self._inference_net()
         P = self._class_accumulator(X)
         n_members = 0
-        step = bounded_query_rows(self.chunk_rows)
+        step = request_batch_rows(self.chunk_rows)
         for feats, ctx in self.members_:
             n_members += len(np.atleast_2d(feats))
             for i in range(0, len(X), step):

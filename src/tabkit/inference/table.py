@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from ..batching import QueryWindow
+from ..batching import query_parts
 from ..callbacks import TensorMembers, collect_members
 from ..modeling_outputs import align_fitted_classes, capture_fitted_rows, capture_readout
 from ..preprocessing.features import tensor_feature_steps
@@ -23,16 +23,6 @@ from .runtime import (
     prepare_profile_inputs,
     profile_threads,
 )
-
-
-def _query_parts(frame, limit):
-    """Slice by position, preserving the original object for a single or empty batch."""
-    if not limit or len(frame) <= limit:
-        yield frame
-        return
-    rows = getattr(frame, "iloc", frame)
-    for part in QueryWindow(0, len(frame), limit):
-        yield rows[part]
 
 
 def table_inference(task, *, num_contexts=1, **options):
@@ -259,7 +249,7 @@ class TabInference:
                     request=request,
                     levels=levels,
                 )
-                for query in _query_parts(frame, None if request.internal_batch_size is not None else limit)
+                for query in query_parts(frame, None if request.internal_batch_size is not None else limit)
             ]
         return concatenate_predictions(parts)
 
@@ -274,7 +264,7 @@ class TabInference:
         indices = self.fitted.context_indices()
         expected = self.fitted.summary.get("effective_members")
         windows = []
-        for query in _query_parts(frame, self.fitted.query_limit()):
+        for query in query_parts(frame, self.fitted.query_limit()):
             with (
                 self.context._embedding_networks() as copies,
                 capture_readout(
@@ -295,7 +285,7 @@ class TabInference:
         # Collect all members of each query slice before moving to the next rows.
         parts = [
             self.fitted.embedding_batch(query, self.params, layer=layer, return_members=return_members)
-            for query in _query_parts(frame, self.fitted.query_limit())
+            for query in query_parts(frame, self.fitted.query_limit())
         ]
         if len(parts) == 1:
             return parts[0]
@@ -305,7 +295,7 @@ class TabInference:
         """Optional observations share the forward and the query's autograd graph."""
         chunks = []
         expected = self.fitted.summary.get("effective_members")
-        for query in _query_parts(frame, self.fitted.query_limit()):
+        for query in query_parts(frame, self.fitted.query_limit()):
             with ExitStack() as stack:
                 if logits or members:
                     request = TensorMembers(logits=logits, members=members)

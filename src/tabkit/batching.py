@@ -111,8 +111,12 @@ def query_batch_limit(rows):
         _request_batch_rows.reset(token)
 
 
-def request_batch_rows():
-    return _request_batch_rows.get()
+def request_batch_rows(limit=None):
+    """Combine a family forward limit with the active request or OOM retry."""
+    requested = _request_batch_rows.get()
+    if requested is None:
+        return limit
+    return requested if limit is None else min(requested, limit)
 
 
 def run_with_oom_backoff(run, size, *, device, retry_if=None, on_retry=None, max_attempts=None):
@@ -261,6 +265,16 @@ class QueryWindow:
         """Absolute slices keep the last partial batch in its original position."""
         for start in range(self.start, self.stop, self.batch_rows):
             yield slice(start, min(start + self.batch_rows, self.stop))
+
+
+def query_parts(frame, limit):
+    """Slice by position, preserving the original object for a single or empty batch."""
+    if not limit or len(frame) <= limit:
+        yield frame
+        return
+    rows = getattr(frame, "iloc", frame)
+    for part in QueryWindow(0, len(frame), limit):
+        yield rows[part]
 
 
 def forward_query_batches(query, forward):

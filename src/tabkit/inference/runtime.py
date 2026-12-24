@@ -436,19 +436,8 @@ class TabInferenceState:
         # after an OOM. Leave the successful single-pass call unchanged.
         internal = request.internal_batch_size
         if internal is None and self.context is not None:
-            internal = self.context.internal_query_limit(len(query), **self._batch_options())
+            internal = self.context.internal_query_limit(len(query))
         return request.predict(forward, query, internal=internal, device=device, record=record)
-
-    def _batch_options(self):
-        config = getattr(self.head, "config", None)
-        return dict(
-            traversal=getattr(config, "cache_traversal", None),
-            member_limit=(
-                config.query_chunk_size
-                if getattr(self.head, "batches_queries_within_member", False)
-                else None
-            ),
-        )
 
     @contextmanager
     def query_batches(self, limit, rows):
@@ -466,7 +455,7 @@ class TabInferenceState:
                     width, limit = self.sizing.joint_query_plan(group, rows, limit)
                     if width == group:
                         width = None
-            batches = self.context.query_batches(limit, rows, **self._batch_options())
+            batches = self.context.query_batches(limit, rows)
         with query_member_limit(width), batches as size, compile_request() as summary:
             # Keep the old outer limit from cutting up a newly single-pass request.
             yield QueryRequest(limit if width is not None else size)

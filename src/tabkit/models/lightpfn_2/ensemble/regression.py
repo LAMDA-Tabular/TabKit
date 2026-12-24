@@ -23,13 +23,12 @@ from sklearn.utils.validation import check_array, check_consistent_length, check
 
 from tabkit.models.lightpfn.device import kind, resolve_device
 
-from ....batching import cuda_available_bytes, query_window_budget, query_windows, request_batch_rows
+from ....batching import QueryWindow, cuda_available_bytes, query_window_budget, query_windows, request_batch_rows
 from ....callbacks import grouped_members, member_block, observing_members
 from ....inference.threads import estimator_threads
 from ....nn.kv_cache import QuantizedProjection
 from ....postprocessing import mean_members
 from ....tab_tensor import TabTensor
-from ..._lightpfn_shared.batching import bounded_query_rows
 from ..._lightpfn_shared.layers import fuse_enabled
 from ..._lightpfn_shared.precision import (
     RegressionPrecisionMixin,
@@ -213,6 +212,11 @@ def _finalize_quantiles_gpu(acc, n_members, clip_zero=False):
     return q
 
 
+def _trapezoid_mean(q):
+    integrate = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
+    return .001 * q[:, 0] + integrate(q, dx=.001, axis=1) + .001 * q[:, -1]
+
+
 def _trapezoid_mean_gpu(q):
     """Exact GPU equivalent of .001*q[:,0] + np.trapezoid(q, dx=.001, axis=1) + .001*q[:,-1]."""
     with torch.autocast(q.device.type, enabled=False):
@@ -294,7 +298,7 @@ class V15Regressor(RegressionPrecisionMixin):
             getattr(self, "fit_device_", None) or self.device,
             getattr(self, "_oom_query_rows", None),
         )
-        return bounded_query_rows(rows)
+        return request_batch_rows(rows)
 
     def _validate_x(self, X):
         origins = getattr(self, "column_origins_", None)
@@ -1193,67 +1197,71 @@ class V15Regressor(RegressionPrecisionMixin):
         if getattr(self, "_uncached_data", None) is not None:
             yield from self._uncached_blocks(X_np)
             return
-        if not getattr(self, "members_", None):
-            raise ValueError("fit the regressor first")
         yield from self._cached_blocks(X_np)
 
-    def _fits_quantile_grid(self, rows):
-        return request_batch_rows() is not None or rows * len(TAUS) * 8 <= query_window_budget(self._tensor_device())
+    def _cached_blocks(self, features, *, point=False):
+        """Replay each fitted group once per window for both means and quantiles."""
+        if not getattr(self, "members_", None):
+            raise ValueError("fit the regressor first")
+        device = self._tensor_device()
+        cuda = kind(self.fit_device_) == "cuda"
+        views = self._group_views_list()
+        slices = self._group_slices_list()
+        group_size = max(s.stop - s.start for s in slices)
+        batch = self._eff_query_rows(len(features), features.shape[1], group_size)
+        requested = request_batch_rows() is not None
+        streamed = requested or (cuda and any(
+            (ctx.y if ctx.dec_k is None else ctx.dec_k).device.type == "cpu" for _, _, ctx in self.members_
+        ))
+        need_shared_iqr = not streamed and any(view.any() for view in views)
+        clip = bool(getattr(self, "_clip_zero_", False))
+        # Clipping applies to pooled quantiles, so only unclipped means can skip the grid.
+        scalar = point and not clip
+        gpu_grid = not scalar and cuda and fuse_enabled("gpured")
+        if gpu_grid and streamed and not requested:
+            gpu_grid = len(features) * len(TAUS) * 8 <= query_window_budget(device)
 
-    def _cached_blocks(self, X_np):
-        tdev = self._tensor_device()
-        on_cuda = kind(self.fit_device_) == "cuda"
-        use_gpu_q = on_cuda and fuse_enabled("gpured")
-        clip_zero = bool(getattr(self, "_clip_zero_", False))
-        view = self._view_obj()
-        gviews_list = self._group_views_list()
-        gslices_list = self._group_slices_list()
-        need_iqr = any(bool(g.any()) for g in gviews_list)
-        B_max = max((len(feats) for feats, _, _ in self.members_), default=1)
-        qr = self._eff_query_rows(len(X_np), X_np.shape[1], B_max)
-        any_offloaded = on_cuda and any(ctx.dec_k.device.type == "cpu" for _, _, ctx in self.members_)
-        if any_offloaded or request_batch_rows() is not None:
-            stream_gpu_q = use_gpu_q and self._fits_quantile_grid(len(X_np))
-            acc_gpu = torch.zeros((len(X_np), len(TAUS)), device=tdev, dtype=torch.float64) if stream_gpu_q else None
-            acc = None if stream_gpu_q else np.zeros((len(X_np), len(TAUS)), dtype=np.float64)
-            memo = {}
-            for (feats, modes, ctx), gviews, idx in zip(prediction_members(self.members_, tdev), gviews_list, gslices_list):
-                ctx_g, memo = self._restore_ctx_gpu(ctx, memo)
-                need_i = bool(gviews.any())
-                for i in range(0, len(X_np), qr):
-                    X_chunk = X_np[i:i + qr]
-                    query = self._query_chunk(X_chunk, need_i)
-                    if stream_gpu_q:
-                        self._predict_group_chunk_gpu(
-                            feats, modes, gviews, ctx_g, X_chunk, *query,
-                            idx=idx, acc=acc_gpu[i:i + qr])
-                    else:
-                        acc[i:i + qr] += self._predict_group_chunk(
-                            feats, modes, gviews, ctx_g, X_chunk, *query, idx=idx)
-                del ctx_g
-            for i in range(0, len(X_np), qr):
-                if stream_gpu_q:
-                    yield _finalize_quantiles_gpu(acc_gpu[i:i + qr], self._members, clip_zero=clip_zero).cpu().numpy()
-                else:
-                    yield self._finalize_quantiles(acc[i:i + qr])
-            return
-        for i in range(0, len(X_np), qr):
-            X_chunk = X_np[i:i + qr]
-            Xq_gpu = _to_gpu(X_chunk, tdev) if on_cuda else None
-            Xq_iqr_gpu = view.transform_gpu(Xq_gpu) if (Xq_gpu is not None and need_iqr) else None
-            X_iqr_chunk = view.transform_np(X_chunk) if (Xq_gpu is None and need_iqr) else None
-            if use_gpu_q:
-                acc_gpu = None
-                for (feats, modes, ctx), gviews, idx in zip(prediction_members(self.members_, tdev), gviews_list, gslices_list):
-                    acc_gpu = self._predict_group_chunk_gpu(
-                        feats, modes, gviews, ctx, X_chunk, Xq_gpu, Xq_iqr_gpu, X_iqr_chunk, idx=idx, acc=acc_gpu)
-                yield _finalize_quantiles_gpu(acc_gpu, self._members, clip_zero=clip_zero).cpu().numpy()
+        # The outer context has already bounded the request window. Resident groups
+        # can instead finish one batch at a time and share its transformed query.
+        for window in query_windows(len(features), batch, bytes_per_row=0, member_first=streamed):
+            rows = features[window.span]
+            chunks = QueryWindow(0, len(rows), batch)
+            if scalar:
+                acc = np.zeros(len(rows), dtype=np.float64)
+            elif gpu_grid:
+                acc = torch.zeros((len(rows), len(TAUS)), device=device, dtype=torch.float64)
             else:
-                acc = np.zeros((len(X_chunk), len(TAUS)), dtype=np.float64)
-                for (feats, modes, ctx), gviews, idx in zip(prediction_members(self.members_, tdev), gviews_list, gslices_list):
-                    acc += self._predict_group_chunk(
-                        feats, modes, gviews, ctx, X_chunk, Xq_gpu, Xq_iqr_gpu, X_iqr_chunk, idx=idx)
-                yield self._finalize_quantiles(acc)
+                acc = np.zeros((len(rows), len(TAUS)), dtype=np.float64)
+
+            shared = None if streamed else self._query_chunk(rows, need_shared_iqr)
+            memo = {}
+            groups = prediction_members(self.members_, device)
+            for (feats, modes, ctx), view, idx in zip(groups, views, slices, strict=True):
+                if streamed:
+                    ctx, memo = self._restore_ctx_gpu(ctx, memo)
+                need_iqr = bool(view.any())
+                for section in chunks:
+                    x = rows[section]
+                    query = shared if shared is not None else self._query_chunk(x, need_iqr)
+                    if scalar:
+                        acc[section] += self._predict_group_chunk_mean(feats, modes, view, ctx, x, *query, idx=idx)
+                    elif gpu_grid:
+                        self._predict_group_chunk_gpu(feats, modes, view, ctx, x, *query, idx=idx, acc=acc[section])
+                    else:
+                        acc[section] += self._predict_group_chunk(feats, modes, view, ctx, x, *query, idx=idx)
+                del ctx
+            if scalar:
+                yield acc / self._members
+            elif point and gpu_grid:
+                yield _trapezoid_mean_gpu(_finalize_quantiles_gpu(acc, self._members, clip_zero=clip))
+            else:
+                for section in chunks:
+                    if gpu_grid:
+                        yield _finalize_quantiles_gpu(acc[section], self._members, clip_zero=clip).cpu().numpy()
+                    else:
+                        quantiles = self._finalize_quantiles(acc[section])
+                        yield _trapezoid_mean(quantiles) if point else quantiles
+            del acc
 
     def _query_chunk(self, X_chunk, need_iqr):
         """(raw GPU, IQR GPU, IQR NumPy) forms of a query block for _gather_view_batch on this device."""
@@ -1264,153 +1272,100 @@ class V15Regressor(RegressionPrecisionMixin):
         return Xq, view.transform_gpu(Xq) if need_iqr else None, None
 
     def _predict_mean_scalar(self, X_np):
-        """Exact scalar mean across cached, one-pass, and multi-group uncached streaming (CUDA; CPU without
-        clip_zero)."""
+        """Reduce scalar means in target units, retaining the grid only for clipping."""
+        if getattr(self, "_uncached_data", None) is None:
+            blocks = list(self._cached_blocks(X_np, point=True))
+            return blocks[0] if len(blocks) == 1 else np.concatenate(blocks)
         tdev = self._tensor_device()
         view = self._view_obj()
         clip_zero = bool(getattr(self, "_clip_zero_", False))
         has_iqr = not view.empty and getattr(self, "_member_views", np.zeros(1, bool)).any()
-        if getattr(self, "_uncached_data", None) is not None:
-            Xc, ys = self._uncached_data
-            n, m = self._n_ctx(Xc), Xc.shape[1]
-            group = self._group(n, m)
-            if self._one_pass(n, len(X_np), m):
-                X_gpu, X_iqr_gpu, raw_stats, iqr_stats, X_iqr_np = self._prepare_shared_encode(Xc, group)
-                Xq_gpu = _to_gpu(X_np, tdev) if X_gpu is not None else None
-                Xq_iqr_gpu = view.transform_gpu(Xq_gpu) if (Xq_gpu is not None and has_iqr) else None
-                Xq_iqr_np = view.transform_np(X_np) if (Xq_gpu is None and has_iqr) else None
-                cat_perms = self._cat_perms(n)
-                acc_q = None
-                acc = None if clip_zero else np.zeros(len(X_np), dtype=np.float64)
-                for idx in self._group_slices(group, n_cells=n * m):
-                    feats, modes, gviews, Xt, yt, kw = self._group_tensors(
-                        Xc, ys, idx, X_gpu, X_iqr_gpu, raw_stats, iqr_stats, X_iqr_np, cat_perms)
-                    kw.pop("regression", None)
-                    Xq, _ = self._gather_view_batch(feats, gviews, X_np, Xq_iqr_np, Xq_gpu, Xq_iqr_gpu,
-                                                    idx=idx, allow_perm_tbl=isinstance(Xt, PermutedTable),
-                                                    view_t=Xt.view if isinstance(Xt, PermutedTable) else None)
-                    if clip_zero:
-                        with self._autocast():
-                            q = self._inference_net().encode_predict_quantiles(Xt, yt, Xq, **kw)
-                        if self.precision_ == "fp16" and not torch.isfinite(q).all():
-                            self._precision_fallback("one-pass group")
-                            with torch.autocast("cuda", enabled=False):
-                                q = self.model.encode_predict_quantiles(Xt, yt, Xq, **kw)
-                        acc_q = _invert_accumulate_gpu(q, modes, self.y_range_, acc_q, members=idx)
-                        del q
-                    else:
-                        with self._autocast():
-                            q_norm, ym, ys_ = self._inference_net().encode_predict_quantiles(
-                                Xt, yt, Xq, normalized=True, sort=False, **kw)
-                        if self.precision_ == "fp16" and not torch.isfinite(q_norm).all():
-                            self._precision_fallback("one-pass group")
-                            with torch.autocast("cuda", enabled=False):
-                                q_norm, ym, ys_ = self.model.encode_predict_quantiles(
-                                    Xt, yt, Xq, normalized=True, sort=False, **kw)
-                        acc += _reduce_member_means_gpu(q_norm, ym, ys_, modes, self.y_range_, members=idx)
-                if clip_zero:
-                    return _trapezoid_mean_gpu(_finalize_quantiles_gpu(acc_q, self._members, clip_zero=True))
-                return acc / self._members
-            if clip_zero and len(X_np) > 16384:
-                integrate = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
-                return np.concatenate([.001 * q[:, 0] + integrate(q, dx=.001, axis=1) + .001 * q[:, -1]
-                                       for q in self._uncached_blocks(X_np)])
-            # Uncached streaming (single or multi-group): encode one group at a time, reduce scalar mean on GPU.
-            on_cuda_s = kind(str(self.fit_device_)) == "cuda"
-            while True:
-                X_gpu = X_iqr_gpu = raw_stats = iqr_stats = X_iqr_np = None
-                try:
-                    X_gpu, X_iqr_gpu, raw_stats, iqr_stats, X_iqr_np = self._prepare_shared_encode(Xc, group)
-                    cat_perms = self._cat_perms(n)
-                    net = self._inference_net()
-                    views = getattr(self, "_member_views", None)
-                    big = X_gpu is not None and self._big_table(net, Xc, group)
-                    acc_q = torch.zeros((len(X_np), len(TAUS)), device=tdev, dtype=torch.float64) if clip_zero else None
-                    acc = None if clip_zero else np.zeros(len(X_np), dtype=np.float64)
-                    qr_s = self._eff_query_rows(len(X_np), m, group)
-                    for idx in self._group_slices(group, n_cells=n * m):
-                        gviews_s = np.zeros(len(self._feats[idx]), dtype=bool) if views is None else views[idx]
-                        if big and gviews_s.any() and X_iqr_gpu is None:
-                            X_iqr_gpu, iqr_stats = self._iqr_table(net, X_gpu, raw_stats)
-                            X_gpu, raw_stats = X_iqr_gpu, None
-                        feats, modes, gviews, ctx = self._encode_group(
-                            Xc, ys, idx, X_gpu, X_iqr_gpu, raw_stats, iqr_stats, X_iqr_np, cat_perms)
-                        try:
-                            need_iqr = bool(gviews.any())
-                            for i in range(0, len(X_np), qr_s):
-                                X_chunk = X_np[i:i + qr_s]
-                                Xq_gpu, Xq_iqr_gpu, X_iqr_q = self._query_chunk(X_chunk, need_iqr)
-                                if clip_zero:
-                                    self._predict_group_chunk_gpu(
-                                        feats, modes, gviews, ctx, X_chunk, Xq_gpu, Xq_iqr_gpu, None,
-                                        idx=idx, acc=acc_q[i:i + qr_s])
-                                else:
-                                    acc[i:i + qr_s] += self._predict_group_chunk_mean(
-                                        feats, modes, gviews, ctx, X_chunk, Xq_gpu, Xq_iqr_gpu, X_iqr_q, idx=idx)
-                        finally:
-                            del ctx
-                    if clip_zero:
-                        return _trapezoid_mean_gpu(_finalize_quantiles_gpu(acc_q, self._members, clip_zero=True))
-                    return acc / self._members
-                except RuntimeError as exc:
-                    if not (on_cuda_s and _is_oom(exc) and group > 1):
-                        raise
-                    del X_gpu, X_iqr_gpu, raw_stats, iqr_stats
-                group = max(1, group // 2)
-                gc.collect()
-                torch.cuda.empty_cache()
-        if not getattr(self, "members_", None):
-            raise ValueError("fit the regressor first")
-        gviews_list = self._group_views_list()
-        gslices_list = self._group_slices_list()
-        need_iqr = any(bool(g.any()) for g in gviews_list)
-        on_cuda = kind(str(self.fit_device_)) == "cuda"
-        B_max = max((len(feats) for feats, _, _ in self.members_), default=1)
-        qr_m = self._eff_query_rows(len(X_np), X_np.shape[1], B_max)
-        any_offloaded = on_cuda and any(ctx.dec_k.device.type == "cpu" for _, _, ctx in self.members_)
-        if any_offloaded or request_batch_rows() is not None:
-            if clip_zero and not self._fits_quantile_grid(len(X_np)):
-                integrate = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
-                return np.concatenate([.001 * q[:, 0] + integrate(q, dx=.001, axis=1) + .001 * q[:, -1]
-                                       for q in self._cached_blocks(X_np)])
-            acc_q = torch.zeros((len(X_np), len(TAUS)), device=tdev, dtype=torch.float64) if clip_zero else None
+        Xc, ys = self._uncached_data
+        n, m = self._n_ctx(Xc), Xc.shape[1]
+        group = self._group(n, m)
+        if self._one_pass(n, len(X_np), m):
+            X_gpu, X_iqr_gpu, raw_stats, iqr_stats, X_iqr_np = self._prepare_shared_encode(Xc, group)
+            Xq_gpu = _to_gpu(X_np, tdev) if X_gpu is not None else None
+            Xq_iqr_gpu = view.transform_gpu(Xq_gpu) if (Xq_gpu is not None and has_iqr) else None
+            Xq_iqr_np = view.transform_np(X_np) if (Xq_gpu is None and has_iqr) else None
+            cat_perms = self._cat_perms(n)
+            acc_q = None
             acc = None if clip_zero else np.zeros(len(X_np), dtype=np.float64)
-            memo = {}
-            for (feats, modes, ctx), gviews, idx in zip(prediction_members(self.members_, tdev), gviews_list, gslices_list):
-                ctx_g, memo = self._restore_ctx_gpu(ctx, memo)
-                need_i = bool(gviews.any())
-                for i in range(0, len(X_np), qr_m):
-                    X_chunk = X_np[i:i + qr_m]
-                    query = self._query_chunk(X_chunk, need_i)
-                    if clip_zero:
-                        self._predict_group_chunk_gpu(
-                            feats, modes, gviews, ctx_g, X_chunk, *query,
-                            idx=idx, acc=acc_q[i:i + qr_m])
-                    else:
-                        acc[i:i + qr_m] += self._predict_group_chunk_mean(
-                            feats, modes, gviews, ctx_g, X_chunk, *query, idx=idx)
-                del ctx_g
+            for idx in self._group_slices(group, n_cells=n * m):
+                feats, modes, gviews, Xt, yt, kw = self._group_tensors(
+                    Xc, ys, idx, X_gpu, X_iqr_gpu, raw_stats, iqr_stats, X_iqr_np, cat_perms)
+                kw.pop("regression", None)
+                Xq, _ = self._gather_view_batch(feats, gviews, X_np, Xq_iqr_np, Xq_gpu, Xq_iqr_gpu,
+                                                idx=idx, allow_perm_tbl=isinstance(Xt, PermutedTable),
+                                                view_t=Xt.view if isinstance(Xt, PermutedTable) else None)
+                if clip_zero:
+                    with self._autocast():
+                        q = self._inference_net().encode_predict_quantiles(Xt, yt, Xq, **kw)
+                    if self.precision_ == "fp16" and not torch.isfinite(q).all():
+                        self._precision_fallback("one-pass group")
+                        with torch.autocast("cuda", enabled=False):
+                            q = self.model.encode_predict_quantiles(Xt, yt, Xq, **kw)
+                    acc_q = _invert_accumulate_gpu(q, modes, self.y_range_, acc_q, members=idx)
+                    del q
+                else:
+                    with self._autocast():
+                        q_norm, ym, ys_ = self._inference_net().encode_predict_quantiles(
+                            Xt, yt, Xq, normalized=True, sort=False, **kw)
+                    if self.precision_ == "fp16" and not torch.isfinite(q_norm).all():
+                        self._precision_fallback("one-pass group")
+                        with torch.autocast("cuda", enabled=False):
+                            q_norm, ym, ys_ = self.model.encode_predict_quantiles(
+                                Xt, yt, Xq, normalized=True, sort=False, **kw)
+                    acc += _reduce_member_means_gpu(q_norm, ym, ys_, modes, self.y_range_, members=idx)
             if clip_zero:
                 return _trapezoid_mean_gpu(_finalize_quantiles_gpu(acc_q, self._members, clip_zero=True))
             return acc / self._members
-        out = np.empty(len(X_np), dtype=np.float64)
-        for i in range(0, len(X_np), qr_m):
-            X_chunk = X_np[i:i + qr_m]
-            Xq_gpu, Xq_iqr_gpu, X_iqr_q = self._query_chunk(X_chunk, need_iqr)
-            if clip_zero:
-                acc_q = None
-                for (feats, modes, ctx), gviews, idx in zip(prediction_members(self.members_, tdev), gviews_list, gslices_list):
-                    acc_q = self._predict_group_chunk_gpu(
-                        feats, modes, gviews, ctx, X_chunk, Xq_gpu, Xq_iqr_gpu, None, idx=idx, acc=acc_q)
-                out[i:i + qr_m] = _trapezoid_mean_gpu(
-                    _finalize_quantiles_gpu(acc_q, self._members, clip_zero=True))
-            else:
-                acc = np.zeros(len(X_chunk), dtype=np.float64)
-                for (feats, modes, ctx), gviews, idx in zip(prediction_members(self.members_, tdev), gviews_list, gslices_list):
-                    acc += self._predict_group_chunk_mean(
-                        feats, modes, gviews, ctx, X_chunk, Xq_gpu, Xq_iqr_gpu, X_iqr_q, idx=idx)
-                out[i:i + qr_m] = acc / self._members
-        return out
+        if clip_zero and len(X_np) > 16384:
+            return np.concatenate([_trapezoid_mean(q) for q in self._uncached_blocks(X_np)])
+        # Uncached streaming (single or multi-group): encode one group at a time, reduce scalar mean on GPU.
+        on_cuda_s = kind(str(self.fit_device_)) == "cuda"
+        while True:
+            X_gpu = X_iqr_gpu = raw_stats = iqr_stats = X_iqr_np = None
+            try:
+                X_gpu, X_iqr_gpu, raw_stats, iqr_stats, X_iqr_np = self._prepare_shared_encode(Xc, group)
+                cat_perms = self._cat_perms(n)
+                net = self._inference_net()
+                views = getattr(self, "_member_views", None)
+                big = X_gpu is not None and self._big_table(net, Xc, group)
+                acc_q = torch.zeros((len(X_np), len(TAUS)), device=tdev, dtype=torch.float64) if clip_zero else None
+                acc = None if clip_zero else np.zeros(len(X_np), dtype=np.float64)
+                qr_s = self._eff_query_rows(len(X_np), m, group)
+                for idx in self._group_slices(group, n_cells=n * m):
+                    gviews_s = np.zeros(len(self._feats[idx]), dtype=bool) if views is None else views[idx]
+                    if big and gviews_s.any() and X_iqr_gpu is None:
+                        X_iqr_gpu, iqr_stats = self._iqr_table(net, X_gpu, raw_stats)
+                        X_gpu, raw_stats = X_iqr_gpu, None
+                    feats, modes, gviews, ctx = self._encode_group(
+                        Xc, ys, idx, X_gpu, X_iqr_gpu, raw_stats, iqr_stats, X_iqr_np, cat_perms)
+                    try:
+                        need_iqr = bool(gviews.any())
+                        for i in range(0, len(X_np), qr_s):
+                            X_chunk = X_np[i:i + qr_s]
+                            Xq_gpu, Xq_iqr_gpu, X_iqr_q = self._query_chunk(X_chunk, need_iqr)
+                            if clip_zero:
+                                self._predict_group_chunk_gpu(
+                                    feats, modes, gviews, ctx, X_chunk, Xq_gpu, Xq_iqr_gpu, None,
+                                    idx=idx, acc=acc_q[i:i + qr_s])
+                            else:
+                                acc[i:i + qr_s] += self._predict_group_chunk_mean(
+                                    feats, modes, gviews, ctx, X_chunk, Xq_gpu, Xq_iqr_gpu, X_iqr_q, idx=idx)
+                    finally:
+                        del ctx
+                if clip_zero:
+                    return _trapezoid_mean_gpu(_finalize_quantiles_gpu(acc_q, self._members, clip_zero=True))
+                return acc / self._members
+            except RuntimeError as exc:
+                if not (on_cuda_s and _is_oom(exc) and group > 1):
+                    raise
+                del X_gpu, X_iqr_gpu, raw_stats, iqr_stats
+            group = max(1, group // 2)
+            gc.collect()
+            torch.cuda.empty_cache()
 
     @torch.no_grad()
     def predict_quantiles(self, X, quantiles=None):
@@ -1445,9 +1400,7 @@ class V15Regressor(RegressionPrecisionMixin):
             where == "cuda" or where == "cpu" and not getattr(self, "_clip_zero_", False)
         ):
             return self._predict_mean_scalar(Xe)
-        integrate = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
-        return np.concatenate([.001 * q[:, 0] + integrate(q, dx=.001, axis=1) + .001 * q[:, -1]
-                               for q in self._quantile_blocks_encoded(Xe)])
+        return np.concatenate([_trapezoid_mean(q) for q in self._quantile_blocks_encoded(Xe)])
 
 
 def _check_input(X):

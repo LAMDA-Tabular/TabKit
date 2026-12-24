@@ -292,6 +292,7 @@ def test_custom_processing_and_both_cache_formats(table, tiny_architecture, task
     for mode in ("kv", "repr"):
         with head.prepare_context(x, y, cache_mode=mode, stream_from_cpu=True) as cached:
             assert cached.kind == mode
+            assert cached.cache_traversal == "query_first"
             actual = values(cached)
             np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
             result = cached.predict_tensor(tk.TabTensor.from_pandas(q))

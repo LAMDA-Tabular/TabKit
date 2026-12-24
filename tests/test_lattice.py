@@ -201,6 +201,7 @@ def test_official_many_classes_refit_uses_uncached_hierarchy():
     y = np.arange(len(x)) % 5
     with head.prepare_context(x, y, recipe="official", stream_from_cpu=True) as ctx:
         assert ctx.kind == "support" and ctx.cache_bytes == 0
+        assert ctx.cache_traversal == "query_first"
         assert ctx.max_transfer_group_size is None
         result = ctx.predict(x.iloc[:3])
         np.testing.assert_array_equal(result.classes, np.arange(5))
@@ -228,6 +229,22 @@ def lattice_checkpoint(tmp_path):
         path,
     )
     return path
+
+
+def test_lattice_traversal_controls_the_query_loop(lattice_checkpoint):
+    x = pd.DataFrame(np.random.default_rng(53).normal(size=(37, 4)))
+    recipe = AutoModelForTabClassification.from_name(
+        "Lattice-tiny", device="cpu", weights=lattice_checkpoint, num_estimators=2,
+        cache_device="cpu_members", query_batch_size=2,
+    ).recipe
+    results = []
+    for order, batches in (("member_first", [2]), ("query_first", [None] * 3)):
+        model = recipe.replace(cache_traversal=order).build().fit(x[:32], np.arange(32) % 2)
+        assert model.inference_info()["cache_traversal"] == order
+        with record_inference() as trace:
+            results.append(model.predict_proba(x[32:]))
+        assert [b["internal_query_batch_size"] for b in trace.batches] == batches
+    np.testing.assert_allclose(*results, atol=1e-6)
 
 
 def test_lattice_views_with_mixed_column_labels(lattice_checkpoint):

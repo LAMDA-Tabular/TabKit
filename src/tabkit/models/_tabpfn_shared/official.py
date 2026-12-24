@@ -93,9 +93,8 @@ class OfficialContext(ManagedCache):
         return max(map(len, self.estimator.cache_groups), default=None)
 
     @property
-    def uses_query_windows(self):
-        cache = self.estimator.member_caches
-        return cache is not None and cache.stream_from_cpu
+    def supports_query_windows(self):
+        return self.estimator._has_cached_members()
 
     def cache_blocks(self):
         cache = self.estimator.member_caches

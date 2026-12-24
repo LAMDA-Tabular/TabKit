@@ -209,8 +209,8 @@ def load_inference_head(
     # shared checkpoint templates. Updating only the head config is too late.
     if query_chunk_size is not None:
         checkpoint_options += (("query_chunk_size", query_chunk_size),)
-    if cache_traversal is not None and not hasattr(family.config, "cache_traversal"):
-        raise ValueError(f"{name} has no selectable cache traversal")
+    if cache_traversal is not None:
+        family.config.validate_cache_traversal(cache_traversal)
     # Bind operators when constructing a reusable, read-only network. Give
     # each backend choice its own template so a later fit cannot mutate it.
     operator_overrides = {key: value for key, value in operators.items() if value != "torch"}

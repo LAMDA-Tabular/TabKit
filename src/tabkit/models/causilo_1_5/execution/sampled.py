@@ -158,7 +158,7 @@ def predict_sampled_context(engine, state, table, *, output_type, levels, layout
         return results
 
     if engine.uses_query_windows:
-        batch_size = min(batch_size, request_batch_rows() or batch_size)
+        batch_size = request_batch_rows(batch_size)
         if rows > batch_size:
             # Retry a smaller window on host allocation failure. The member
             # forward separately handles GPU retries while its cache is staged.

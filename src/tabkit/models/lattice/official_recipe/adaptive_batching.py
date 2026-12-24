@@ -315,8 +315,8 @@ def predict(
         query if cache is None else estimator._test_rows_per_forward(query, X.shape[2])
     )
     phase = "uncached_predict" if cache is None else "cached_predict"
-    if cache is not None and (limit := request_batch_rows()) is not None:
-        rows = min(rows, limit)
+    if cache is not None:
+        rows = request_batch_rows(rows)
     batch, available = choose_batch(estimator, len(X), support, rows, X.shape[2], phase)
     if estimator.batch_size != "auto":
         batch = estimator._resolve_batch_size(len(X), rows)

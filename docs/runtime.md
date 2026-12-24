@@ -146,6 +146,7 @@ An explicit `context_selector` runs first. `context_indices_` reports the origin
 |---|---|---|
 | `member_batch_size` | `native["member_batching"]` | Limit parallel ensemble members |
 | `query_batch_size` | `native["independent_queries"]` | Limit query rows when independent batching is safe |
+| `cache_traversal` | `native["cache_traversals"]` | Choose whether to process member groups or query batches first |
 | `memory_budget_bytes` | `model.inference_info()` | Bound the planner's estimate. Actual peak memory depends on tensors and kernels. |
 
 Check `independent_queries` before splitting a request. EXAONE-Tabular, Nori, OrionMSP, SAP-RPT-OSS, TabH2O, TabSwift and Xiaomi-TabLDM manage their own batches. Xiaomi-TabLDM detects missing columns across a batch and some EXAONE transforms depend on its length. Custom steps must also preserve row independence.
@@ -164,13 +165,29 @@ TabAbax uses the same selected training rows and columns for validation and refi
 
 #### Reusing a member group
 
-With `cache_traversal="member_first"`, a staged group serves several query batches before the next group loads. `query_first` processes all members for each batch. Both preserve query order. Reuse ends with the prediction request.
+For independently batchable models with selectable traversal, TabKit defaults to `query_first` on the inference device and `member_first` with `cpu_members`. TabFM keeps `query_first` in both profiles. Pass `cache_traversal` to override the default.
+
+- `query_first` processes all members for each query batch.
+- `member_first` lets a staged group serve several batches within one request. For example, two groups serving three batches in one window need two group reads instead of six.
+
+Inspect the defaults without loading weights. After fitting, compare the requested order with the one supported by the fitted table.
+
+```python
+name = "Lattice-tiny"
+profile = tk.model_info(name)["native"]["inference_profile"]
+print(profile["cache_traversal"], profile["benchmark_cache_traversal"])
+
+model = tk.AutoModel.from_name(name, task="classification", cache_device="cpu_members")
+print(model.recipe.execution["cache_traversal"])
+model.fit(X_train, y_train)
+print(model.inference_info()["cache_traversal"])
+```
+
+Hierarchical classifiers, LightPFN-2's auxiliary multiclass heads and the common preprocessing paths for Lattice and TabPFN can require `query_first`. The fitted order describes the schedule for a split request. A small query can still fit in one batch.
 
 For supported `repr` layers, TabKit can project support rows to K/V once and reuse them across query batches. These tensors live only for the current group and request. The fitted cache and its transfer format stay unchanged. The temporary cache uses at most a quarter of available CUDA memory or a quarter of the host query budget capped at 512 MiB on CPU. Layers that do not fit recompute their projections. An explicit `memory_budget_bytes`, a table-level OOM retry, gradient tracking or compiled execution disables this temporary cache.
 
 EXAONE-Tabular-1.5 and Causilo-1.5 share [`stage_layers`](../src/tabkit/member_cache.py) for large CPU-resident prediction layers. Two CUDA buffers overlap transfers with computation. EXAONE projects each layer's support once per window. Causilo can stream layer inputs or K/V with their scales, and uses one layer at a time for memory-bounded replay. Layers already on the device need no copy. Layer transfers add bytes to the counters without adding member groups.
-
-TabICL, TabICLv2, TabAbax and both LightPFN generations use member-first traversal for fixed groups with `cpu_members`. For example, five groups serving seven batches in one window need five group transfers instead of 35. A joint regression head can already fit in one group. Hierarchies and LightPFN-2's auxiliary multiclass heads keep their own query schedules. Check `model.inference_info()["cache_traversal"]` after fitting to see the schedule for that layout.
 
 TabPFN-3.5 and TabPFN-3.5-Fast batch adjacent members with matching preprocessed shapes in one forward per group during cache construction and one per group per query batch during prediction. Automatic grouping respects the device budget and the checkpoint limits for a multi-member forward (32,768 rows and 768,000,000 cells by default). Large tables can fall back to one member per group. Set `member_batch_size=1` to run cached members individually.
 

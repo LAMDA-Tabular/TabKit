@@ -250,16 +250,19 @@ class GoogleTabFMSupport(MemberBatchContext):
             yield values, order, torch.as_tensor(self.mask[order], device=values.device)
 
     @property
-    def uses_query_windows(self):
-        return self.cache is not None and self.head.config.cache_traversal == "member_first"
+    def supports_query_windows(self):
+        return self.cache is not None
+
+    def query_window_options(self, frame):
+        width = len(self.classes) if self.classes is not None else 1
+        return dict(
+            device=next(self.head.parameters()).device,
+            bytes_per_row=8 * (len(self.keep) * (1 + len(self.views)) + len(self.members) * width),
+        )
 
     @torch.inference_mode()
     def predict(self, x):
-        width = len(self.classes) if self.classes is not None else 1
-        return self.map_query_windows(
-            x, self._predict_window, device=next(self.head.parameters()).device,
-            bytes_per_row=8 * (len(self.keep) * (1 + len(self.views)) + len(self.members) * width),
-        )
+        return self.map_query_windows(x, self._predict_window)
 
     def _predict_window(self, x):
         if not len(x):

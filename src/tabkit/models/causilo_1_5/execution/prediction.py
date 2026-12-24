@@ -61,9 +61,8 @@ def predict_context(
         model_output = output_type
         member_levels = member_quantile_levels(output_type, levels, dataset.ensemble.target_signs)
     batch_size = runner.query_batch_size(dataset, rows, cached=caches is not None, output_width=output_width)
-    limit = request_batch_rows() if caches is not None else None
-    if limit is not None:
-        batch_size = min(batch_size, limit)
+    if caches is not None:
+        batch_size = request_batch_rows(batch_size)
     train = dataset.training_table() if caches is None else None
 
     class_orders = dataset.ensemble.class_permutations

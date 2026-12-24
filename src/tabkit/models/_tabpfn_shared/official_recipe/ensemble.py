@@ -370,9 +370,7 @@ class ReleaseEnsemble:
 
     def _output_windows(self, frame, output_values_per_row):
         """Yield members in release order, with one score tensor per original query batch."""
-        size = request_batch_rows()
-        if self.cached_query_limit is not None:
-            size = min(size or self.cached_query_limit, self.cached_query_limit)
+        size = request_batch_rows(self.cached_query_limit)
         if size is None or len(frame) <= size or not self._has_cached_members():
             yield 1, ((member, (scores,)) for member, scores in self.outputs(frame))
             return

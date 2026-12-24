@@ -141,6 +141,15 @@ def test_registered_recipe_capabilities(name):
     automatic = dict.fromkeys(operators, "auto")
     benchmark = tk.resolve_inference_profile(name, benchmark=True)
     assert benchmark["cache_device"] == profile["benchmark_cache_device"] == "cpu_members"
+    assert benchmark.get("cache_traversal") == profile.get("benchmark_cache_traversal")
+    if native["cache_traversals"] and preset.independent_queries:
+        assert daily["cache_traversal"] == "query_first"
+        assert benchmark["cache_traversal"] == ("query_first" if name == "TabFM" else "member_first")
+        for order in native["cache_traversals"]:
+            custom = tk.resolve_inference_profile(name, benchmark=True, cache_traversal=order)
+            assert custom == benchmark | {"cache_traversal": order}
+        with pytest.raises(ValueError, match="cache_traversal"):
+            tk.resolve_inference_profile(name, cache_traversal="typo")
     members = profile.get("benchmark_member_options", {})
     expected = tk.resolve_inference_profile(name, cache_device="cpu_members", member_options=members)
     assert benchmark == expected | automatic

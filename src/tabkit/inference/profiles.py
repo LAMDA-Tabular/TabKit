@@ -169,9 +169,14 @@ def _profile_fields(family, *, benchmark):
     return defaults | _RECIPES[family.catalog_name]
 
 
-def _default_traversal(recipe):
-    if recipe.get("cache_traversal") == "member_first" and recipe["cache_device"] != "cpu_members":
-        recipe["cache_traversal"] = "query_first"
+def _resolve_traversal(family, recipe):
+    """Choose the replay order after cache placement and explicit overrides."""
+    choices = family.config.cache_traversals
+    if choices and family.inference.independent_queries:
+        preferred = "member_first" if recipe["cache_device"] == "cpu_members" else "query_first"
+        recipe.setdefault("cache_traversal", preferred if preferred in choices else choices[0])
+    if "cache_traversal" in recipe:
+        family.config.validate_cache_traversal(recipe["cache_traversal"])
 
 
 def profile_info(family):
@@ -179,7 +184,7 @@ def profile_info(family):
     if family.catalog_name not in _RECIPES:
         return None
     recipe = _profile_fields(family, benchmark=False)
-    _default_traversal(recipe)
+    _resolve_traversal(family, recipe)
     keys = (
         "num_estimators",
         "validation_context",
@@ -199,7 +204,10 @@ def profile_info(family):
     )
     info = {key: deepcopy(recipe[key]) for key in keys if key in recipe}
     benchmark = _profile_fields(family, benchmark=True)
+    _resolve_traversal(family, benchmark)
     info["benchmark_cache_device"] = benchmark["cache_device"]
+    if "cache_traversal" in benchmark:
+        info["benchmark_cache_traversal"] = benchmark["cache_traversal"]
     if "member_options" in benchmark:
         info["benchmark_member_options"] = deepcopy(benchmark["member_options"])
     if FUSION_OPTIONS.keys() & recipe.keys():
@@ -371,8 +379,6 @@ def _resolve(name, family, recipe, overrides):
             **context_output_defaults(recipe.get("context_options") or {}),
             **recipe["postprocessing"],
         }
-    if "cache_traversal" not in overrides:
-        _default_traversal(recipe)
     if "member_batch_size" in overrides:
         recipe.pop("refit_member_batch_size", None)
     if "member_batch_size" in overrides and "batch_size" in recipe.get(
@@ -399,6 +405,7 @@ def _resolve(name, family, recipe, overrides):
         raise ValueError("num_estimators must be positive")
     if family:
         _check_context_modes(name, family, recipe)
+        _resolve_traversal(family, recipe)
         if recipe.get("offload") is not None:
             if recipe["offload"] != "cpu":
                 raise ValueError("offload must be None or 'cpu'")
@@ -424,9 +431,8 @@ def _resolve(name, family, recipe, overrides):
             raise ValueError(
                 f"fp8_query_scaling requires attention_backend='fp8' and one of {FP8_QUERY_SCALING}"
             )
-        for k in ("cache_traversal", "kv_cache_dtype"):
-            if k in recipe and not hasattr(family.config, k):
-                raise ValueError(f"{name} does not support {k}")
+        if "kv_cache_dtype" in recipe and not hasattr(family.config, "kv_cache_dtype"):
+            raise ValueError(f"{name} does not support kv_cache_dtype")
         if "fp8_min_context" in recipe and (
             not family.config.fp8_attention_groups or recipe["fp8_min_context"] < 1
         ):

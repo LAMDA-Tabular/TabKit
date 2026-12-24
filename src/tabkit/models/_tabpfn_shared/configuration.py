@@ -1,9 +1,12 @@
 """Keep checkpoint calibration independent of the selected input views."""
 
-from ...configuration import NativeViewConfig
+from dataclasses import dataclass
+
+from ...configuration import CacheTraversalMixin, NativeViewConfig
 
 
-class TabPFNProcessingConfig(NativeViewConfig):
+@dataclass(frozen=True, kw_only=True)
+class TabPFNProcessingConfig(CacheTraversalMixin, NativeViewConfig):
     """Resolve feature and output settings from the same release independently."""
 
     member_fields = {

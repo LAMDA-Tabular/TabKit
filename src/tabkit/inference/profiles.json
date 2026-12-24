@@ -15,8 +15,7 @@
       "random_state": 0,
       "validation_context": "support",
       "column_types": "category",
-      "cuda_autocast_dtype": "bfloat16",
-      "cache_traversal": "member_first"
+      "cuda_autocast_dtype": "bfloat16"
     },
     "TabDPT": {
       "num_estimators": 8,
@@ -58,8 +57,7 @@
     },
     "TabAbax": {
       "num_estimators": 8,
-      "validation_context": "support",
-      "cache_traversal": "member_first"
+      "validation_context": "support"
     },
     "TabH2O": {
       "cache_mode": "auto",
@@ -72,7 +70,6 @@
       "query_batch_size": null
     },
     "LightPFN-2": {
-      "cache_traversal": "member_first",
       "num_estimators": 8,
       "validation_context": "support",
       "context_options": {"recipe": "official", "cache_context": false},
@@ -80,7 +77,6 @@
       "member_batch_size": null
     },
     "LightPFN": {
-      "cache_traversal": "member_first",
       "num_estimators": {
         "classification": 4,
         "regression": 2
@@ -135,6 +131,7 @@
       "query_batch_size": null
     },
     "TabFM": {
+      "cache_traversal": "query_first",
       "cuda_autocast_dtype": "bfloat16",
       "alternate_forward": {"context_options": {"recipe": "common"}, "forward_numerics": "sdm"},
       "cache_mode": "auto",
@@ -161,7 +158,6 @@
     },
     "EXAONE-Tabular-1.5": {
       "num_estimators": 32,
-      "cache_traversal": "member_first",
       "validation_context": "support",
       "warmup_hyperparameters": {"num_estimators": 4, "cache_context": false}
     },
@@ -210,28 +206,23 @@
       "member_batch_size": 1
     },
     "Kumo-Tabular-Small": {
-      "cache_traversal": "member_first",
       "num_estimators": 8,
       "cache_mode": "auto"
     },
     "Kumo-Tabular-Medium": {
-      "cache_traversal": "member_first",
       "num_estimators": 8,
       "cache_mode": "auto"
     },
     "Kumo-Tabular": {
-      "cache_traversal": "member_first",
       "num_estimators": 16,
       "cache_mode": "auto"
     },
     "Inpriora": {
       "cache_mode": "auto",
-      "cache_traversal": "member_first",
       "num_estimators": 8,
       "validation_context": "support"
     },
     "Seldon-Mini": {
-      "cache_traversal": "member_first",
       "refit_member_batch_size": null,
       "num_estimators": 4,
       "cache_mode": "auto",
@@ -240,7 +231,6 @@
       }
     },
     "Seldon": {
-      "cache_traversal": "member_first",
       "refit_member_batch_size": null,
       "num_estimators": {
         "classification": 8,
@@ -332,7 +322,6 @@
       }
     },
     "TabICL": {
-      "cache_traversal": "member_first",
       "forward_numerics": "tabicl",
       "num_estimators": {
         "classification": 32,
@@ -344,7 +333,6 @@
       "cache_mode": "auto"
     },
     "TabICLv2": {
-      "cache_traversal": "member_first",
       "forward_numerics": "tabicl",
       "num_estimators": {
         "classification": 8,
@@ -362,7 +350,6 @@
       "validation_context": "support"
     },
     "Causilo-1.5": {
-      "cache_traversal": "member_first",
       "cache_mode": "auto",
       "num_estimators": {
         "classification": 4,

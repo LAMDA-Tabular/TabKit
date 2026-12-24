@@ -5,7 +5,6 @@ from copy import deepcopy
 import numpy as np
 import torch
 
-from ...batching import request_batch_rows
 from ...context import CacheBlock, ManagedCache
 from ...preprocessing.ensemble import member_feature_counts
 from ...tab_tensor import TabTensor
@@ -194,12 +193,8 @@ class OfficialContext(ManagedCache):
         est.__dict__.pop("device_", None)
 
     @property
-    def uses_query_windows(self):
-        return (
-            self.estimator.preprocessing_ == "lattice"
-            and bool(self.estimator.model_kv_cache_)
-            and self.estimator.kv_cache_device == "cpu"
-        )
+    def supports_query_windows(self):
+        return self.estimator.preprocessing_ == "lattice" and bool(self.estimator.model_kv_cache_)
 
     def _features(self, frame):
         if isinstance(frame, TabTensor):
@@ -210,11 +205,7 @@ class OfficialContext(ManagedCache):
             return frame.host_array()
         return frame.set_axis(range(frame.shape[1]), axis=1)
 
-    def _run_query(self, frame, method, **kwargs):
-        frame = self._features(frame)
-        limit = request_batch_rows()
-        if limit is None or len(frame) <= limit:
-            return method(frame, **kwargs)
+    def query_window_options(self, frame):
         est = self.estimator
         # The release materializes transformed member views and member outputs
         # per window. Its inner loop still runs just one query batch on the network.
@@ -226,10 +217,7 @@ class OfficialContext(ManagedCache):
         # and up to two copies of raw member outputs during concatenation.
         # Sorting and decoding operate on just one original query batch.
         per_row = 8 * (frame.shape[1] + width) + 4 * member_widths + 8 * len(configs) * outputs
-
-        return self.map_query_windows(
-            frame, lambda rows: method(rows, **kwargs), bytes_per_row=per_row, device=est.device_,
-        )
+        return dict(bytes_per_row=per_row, device=est.device_)
 
     def predict(self, x, *, levels=DEFAULT_QUANTILES):
         est = self.estimator
@@ -237,7 +225,7 @@ class OfficialContext(ManagedCache):
         frame = self.schema.align(x, preserve_tensor=True)
         if isinstance(est, _Classifier):
             probabilities = (
-                self._run_query(frame, est.predict_proba)
+                self.map_query_windows(self._features(frame), est.predict_proba)
                 if len(frame)
                 else np.empty((0, len(est.classes_)), dtype=np.float32)
             )
@@ -245,11 +233,13 @@ class OfficialContext(ManagedCache):
         levels = quantile_levels(levels)
         if not len(frame):
             return RegressionPrediction(np.empty(0), np.empty((0, len(levels))), levels)
-        result = self._run_query(frame, est.predict, output_type=["mean", "quantiles"], alphas=list(levels))
+        result = self.map_query_windows(
+            self._features(frame), est.predict, output_type=["mean", "quantiles"], alphas=list(levels)
+        )
         return RegressionPrediction(result["mean"], result["quantiles"], levels)
 
     def predict_point(self, x):
         est = self.estimator
         est.bind_device()
         frame = self.schema.align(x, preserve_tensor=True)
-        return self._run_query(frame, est.predict) if len(frame) else np.empty(0)
+        return self.map_query_windows(self._features(frame), est.predict) if len(frame) else np.empty(0)

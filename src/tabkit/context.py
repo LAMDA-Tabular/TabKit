@@ -9,7 +9,9 @@ import numpy as np
 import torch
 
 from ._projection import next_projection_group, projection_window
-from .batching import QueryWindow, query_batch_limit, query_windows, request_batch_rows, request_member_limit
+from .batching import (
+    QueryWindow, query_batch_limit, query_parts, query_windows, request_batch_rows, request_member_limit,
+)
 from .callbacks import observing_members
 from .member_cache import MemberBatchCache, iter_member_batches, prefetch_first_group, reuse_staging_slots
 from .modeling_outputs import collecting_fitted_rows, collecting_readout
@@ -55,6 +57,12 @@ class ManagedCache:
     device_queries = False
 
     @property
+    def supports_query_windows(self):
+        """True for request-scoped tiling, False for outer slicing, None for head-level batching."""
+        # External adapters may already advertise an active window loop.
+        return getattr(self, "uses_query_windows", None)
+
+    @property
     def max_transfer_group_size(self):
         """Upper bound on the number of members in a staged group.
 
@@ -84,22 +92,27 @@ class ManagedCache:
         with reuse_staging_slots(caches):
             yield windows
 
-    def map_query_windows(self, frame, predict, *, bytes_per_row, device=None):
-        """Bound a family that already splits rows inside its per-group forward."""
+    def query_window_options(self, frame):
+        """Estimate scratch for families that encode and decode a whole window."""
+        raise NotImplementedError
+
+    def map_query_windows(self, frame, predict, *, bytes_per_row=None, device=None, **options):
+        """Apply one family forward per window, estimating scratch only for split requests."""
         size = request_batch_rows()
         if size is None or len(frame) <= size:
-            return predict(frame)
+            return predict(frame, **options)
 
         def evaluate(window):
             rows = frame
             if window.stop - window.start < len(frame):
                 rows = getattr(frame, "iloc", frame)[window.span]
-            yield predict(rows)
+            yield predict(rows, **options)
 
-        return self.predict_windows(
-            len(frame), size, evaluate, bytes_per_row=bytes_per_row,
-            device=device, member_first=True,
+        budget = (
+            self.query_window_options(frame) if bytes_per_row is None
+            else dict(bytes_per_row=bytes_per_row, device=device)
         )
+        return self.predict_windows(len(frame), size, evaluate, member_first=True, **budget)
 
     def predict_windows(
         self, rows, batch_rows, predict, *, bytes_per_row, device=None, max_bytes=None, member_first
@@ -534,19 +547,41 @@ class PreparedContext:
     def _fixed_groups(self):
         return self._has_reusable_groups and not getattr(self._state, "keep_support_for_query_mask", False)
 
+    @property
+    def cache_traversal(self):
+        """Resolve the requested order against the cache built for this table."""
+        config = getattr(self._owner, "config", None)
+        requested = getattr(config, "cache_traversal", None)
+        windows = getattr(self._state, "supports_query_windows", None)
+        if requested is None and windows is None:
+            return None
+        if not self._fixed_groups or windows is False:
+            return "query_first"
+        return requested or "member_first"
+
+    @property
+    def window_traversal(self):
+        """Only window-aware adapters consume a request-scoped row limit."""
+        if getattr(self._state, "supports_query_windows", None) is None:
+            return None
+        return self.cache_traversal
+
+    @property
+    def uses_query_windows(self):
+        return self.window_traversal == "member_first"
+
     def internal_query_limit(self, limit, *, traversal=None, member_limit=None):
         """Use the same query loop for a planned split and an OOM retry."""
-        if not self._has_reusable_groups:
+        if not self._fixed_groups:
             return None
-        # A family can opt out for a fitted hierarchy or a query-dependent plan.
-        window_traversal = self.window_traversal
-        if window_traversal is not None:
-            return limit if window_traversal == "member_first" else None
+        window_order = self.window_traversal
+        if window_order is not None:
+            return limit if window_order == "member_first" else None
+        if member_limit is None and getattr(self._owner, "batches_queries_within_member", False):
+            member_limit = self._owner.config.query_chunk_size
         if member_limit is not None:
             return min(limit, member_limit)
-        if traversal == "member_first":
-            return limit
-        return None
+        return limit if (traversal or self.cache_traversal) == "member_first" else None
 
     @contextmanager
     def query_batches(self, limit, rows, *, traversal=None, member_limit=None):
@@ -564,7 +599,7 @@ class PreparedContext:
             if internal is not None:
                 yield internal
                 return
-            caches = self.staging_caches() if traversal != "query_first" else None
+            caches = self.staging_caches() if (traversal or self.cache_traversal) != "query_first" else None
             with reuse_staging_slots(caches):
                 yield None
 
@@ -703,18 +738,6 @@ class PreparedContext:
             self._check()
         return self._state
 
-    @property
-    def window_traversal(self):
-        """A fitted layout can override the traversal requested by the profile."""
-        enabled = getattr(self._state, "uses_query_windows", None)
-        if enabled is None:
-            return None
-        return "member_first" if enabled else "query_first"
-
-    @property
-    def uses_query_windows(self):
-        return self.window_traversal == "member_first"
-
     @contextmanager
     def _query_window(self, size):
         # If all fitted groups fit the existing transfer slots, even separate
@@ -726,21 +749,34 @@ class PreparedContext:
         with self._lock:
             state = self._ready_state()
             size = options.get("query_batch_size")
-            projections = projection_window() if size and len(x_query) > size else nullcontext()
             scope = nullcontext()
-            if self.uses_query_windows and "query_batch_size" in options:
-                scope = self._query_window(options.pop("query_batch_size"))
+            if size is not None:
+                if type(size) is not int or size < 1:
+                    raise ValueError("query_batch_size must be a positive integer")
+                order = self.window_traversal
+                if order is not None:
+                    options.pop("query_batch_size")
+                    if order == "query_first":
+                        # Direct context calls bypass the estimator's outer query loop.
+                        return concatenate_predictions([
+                            self._predict_part(state, part, point, options) for part in query_parts(x_query, size)
+                        ])
+                    scope = self._query_window(size)
+            projections = projection_window() if size and len(x_query) > size else nullcontext()
             with scope, projections:
-                if (
-                    not options and is_cuda_table(x_query) and len(x_query)
-                    and self._managed and state.device_queries
-                    and (point or self._owner.task == "classification")
-                    and not observing_members() and not collecting_fitted_rows() and not collecting_readout()
-                ):
-                    return self._device_prediction(state, x_query, point)
-                if point:
-                    return predict_point(state, x_query, **options)
-                return state.predict(x_query, **options)
+                return self._predict_part(state, x_query, point, options)
+
+    def _predict_part(self, state, x_query, point, options):
+        if (
+            not options and is_cuda_table(x_query) and len(x_query)
+            and self._managed and state.device_queries
+            and (point or self._owner.task == "classification")
+            and not observing_members() and not collecting_fitted_rows() and not collecting_readout()
+        ):
+            return self._device_prediction(state, x_query, point)
+        if point:
+            return predict_point(state, x_query, **options)
+        return state.predict(x_query, **options)
 
     @staticmethod
     @torch.no_grad()
