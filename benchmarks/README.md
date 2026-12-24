@@ -8,22 +8,22 @@ Benchmark the same [estimators](../docs/inference.md) you use for prediction. Ch
 | BeyondArena | Lite covers 142 random, temporal and grouped splits. Quickstart covers 40 random or grouped splits. | [Run Lite](tabarena/README.md#beyondarena-lite) · [Run Quickstart](tabarena/README.md#beyondarena-quickstart) · [Quickstart results](tabarena/README.md#beyondarena-quickstart-results) |
 | TALENT | Fixed training, validation and test sets. Rank binary classification, multiclass classification and regression separately. | [Run the examples](talent/README.md#run-the-examples) · [Compare models](talent/README.md#compare-models) |
 
-For learning curves during training, the [pretraining evaluation](../docs/develop-a-model.md#compare-against-random-forest) compares current weights to Random Forest using five-fold cross-validation on subsampled OpenML tasks. It reports ROC AUC or regression metrics. Use the suite commands above for leaderboard results.
+To track learning curves, [compare checkpoints with Random Forest](../docs/develop-a-model.md#compare-against-random-forest) using five-fold cross-validation on subsampled OpenML tasks. The evaluation reports ROC AUC or regression metrics.
 
 ## Compare models under one protocol
 
 Keep the splits, hardware, software and warmup policy fixed. Use each model's default prediction recipe and report any changes to the context, preprocessing, ensemble or output aggregation.
 
-For each outer split of TabArena Lite or Full, TabKit measures two stages.
+For each outer split of TabArena-Lite or TabArena Full, TabKit measures two stages.
 
 | Stage | What the timer includes |
 |---|---|
 | Fit | Eight validation folds and a full refit, including construction of reusable context where supported |
 | Inference | Prediction on the test rows, including any transfer of cached context from pinned CPU memory to the GPU |
 
-Models can store [different context](tabarena/README.md#default-refit-caches). Kumo-Small stores layer inputs and recomputes keys and values during prediction. Kumo-Medium stores keys and values directly. Both pay for transfers during inference.
+[Cache contents](tabarena/README.md#default-refit-caches) depend on the model. Kumo-Small stores layer inputs and recomputes keys and values during prediction. Kumo-Medium stores keys and values directly.
 
-To compare implementations, read each **upstream → TabKit** pair for the same variant in the [RTX PRO 6000 results](tabarena/README.md#tabarena-lite-results). The published leaderboard is a separate reference.
+The [RTX PRO 6000 results](tabarena/README.md#tabarena-lite-results) pair **upstream → TabKit** timings for each variant and list the published leaderboard separately.
 
 ## Inference options
 
@@ -33,11 +33,9 @@ TabKit benchmarks default to `auto` for supported fused operators. On TabArena a
 
 ## Read the results
 
-Keep each run in a separate directory. Inspect `run.json` for the environment and protocol. TabArena writes model parameters to `experiments.yaml`. TALENT records them in `run.json` under `resolved_profile`.
+Use a separate directory for each run. `run.json` records the environment and protocol. TabArena and BeyondArena save model parameters in `experiments.yaml`. TALENT saves them under `resolved_profile` in `run.json`.
 
-Each row of `scores.csv` describes one split. Compare times and ranks within the same protocol.
-
-TabArena and BeyondArena write cumulative seconds to `run_status.json`. The fields `fit_total_s` and `infer_total_s` sum the two raw time columns over completed splits. Check `completed` and `total` before comparing runs. The same totals appear in the evaluated method's `leaderboard.csv` row and in paired `lite-summary.json` results.
+Each row of `scores.csv` describes one split.
 
 | Fields | Meaning |
 |---|---|
@@ -45,6 +43,8 @@ TabArena and BeyondArena write cumulative seconds to `run_status.json`. The fiel
 | `fit_s_1k`, `infer_s_1k` | Seconds × 1,000 divided by the training or test row count, respectively |
 
 TabArena and BeyondArena use each dataset's mean row counts. TALENT uses the fixed split's actual counts. See [TabArena scoring](tabarena/README.md#compare-and-score) or [TALENT scores and timing](talent/README.md#scores-and-timing).
+
+For TabArena and BeyondArena, `run_status.json` tracks progress (`completed`, `total`) and cumulative seconds (`fit_total_s`, `infer_total_s`). Both totals appear in the evaluated model's `leaderboard.csv` row and in `lite-summary.json` for paired TabArena-Lite runs.
 
 ## Context cache benchmark
 

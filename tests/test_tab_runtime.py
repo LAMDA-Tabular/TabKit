@@ -128,7 +128,7 @@ def replay_cases():
             yield name, task
 
 
-@pytest.mark.parametrize("name,task", replay_cases())
+@pytest.mark.parametrize("name,task", list(replay_cases()))
 @torch.no_grad()
 def test_encoded_support_replays_independent_queries(name, task):
     if name == "SAP-RPT-OSS":

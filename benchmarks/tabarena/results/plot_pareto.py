@@ -24,8 +24,8 @@ QUICKSTART_SOURCES = {
 }
 LITE_UNPUBLISHED = {"EXAONE-Tabular-1.5"}
 QUICKSTART_TABKIT_ONLY = ("LightPFN", "Lattice-tiny", "Lattice", "Inpriora")
-INK, MUTED, GRID = "#14161a", "#62635f", "#e4e3db"
-PURPLE, EDGE, GRAY = "#b07cf0", "#6a4a90", "#c7c6c0"
+INK, MUTED, GRID = "#14161a", "#555c64", "#e6e8eb"
+PURPLE, EDGE, GRAY = "#b07cf0", "#6a4a90", "#acb1b8"
 
 
 @dataclass(frozen=True)
@@ -101,49 +101,65 @@ def frontier(points):
     return result
 
 
-def lite_offsets(view, source, *, paired):
-    """Label offsets in points for each panel, leaving the measured coordinates fixed."""
+def lite_offsets(view, source):
+    """Label offsets in points (dx, dy[, horizontal alignment])."""
     inference = view == INFERENCE
     offsets = {
-        "Causilo-1.5": (9, -9) if inference and source == "published" else (-9, -9),
-        "EXAONE-Tabular-1.5": (-9, 25) if paired and source == "upstream" else (-9, 10),
-        "Seldon": (-9, -9) if inference and source != "tabkit" else (9, -9),
-        "Seldon-Mini": (-9, -9),
+        "Causilo-1.5": (-8, -10),
+        "EXAONE-Tabular-1.5": (-7, 0),
+        "Seldon": (8, -10),
+        "Seldon-Mini": (-8, -10),
     }
-    if source == "upstream":
-        return {
-            **offsets,
-            "Inpriora": (9, -20) if view.time == "fit_s_1k" else (-9, -12),
-            "Kumo-Medium": (9, 0) if paired else (9, 9),
-            "Kumo-Small": (-9, 9) if inference else (9, 16),
-            "Lattice": (9, -6) if inference else (21, 6),
-        }
     if source == "published":
         return {
             **offsets,
-            "Inpriora": (-9, -9),
-            "Lattice": (9, 9) if inference else (21, 6),
-            "Lattice-tiny": (9, 9) if inference else (9, 14),
-            "TabPFN-3.5": (-9, 9) if inference else (9, 9),
-            "TabPFN-3.5-Fast": (9, 9) if inference else (0, 20),
+            "Causilo-1.5": (8, -10) if inference else (-8, -10),
+            "Inpriora": (-8, -10),
+            "Kumo-Small": (7, 0) if inference else (0, -14),
+            "Lattice": (7, 0) if inference else (6, 10),
+            "Seldon": (-8, -10) if inference else (7, 0),
+            "TabPFN-3.5": (-7, 0) if inference else (7, 0),
+            "TabPFN-3.5-Fast": (7, 0) if inference else (0, 14),
         }
-
+    if source == "upstream":
+        if inference:
+            return {
+                **offsets,
+                "EXAONE-Tabular-1.5": (0, 15),
+                "Inpriora": (-8, -10),
+                "Kumo-Medium": (7, -6),
+                "Kumo-Small": (-6, 6),
+                "Lattice": (6, -6),
+                "Seldon": (-8, -10),
+                "TabPFN-3.5-Fast": (7, 4),
+            }
+        return {
+            **offsets,
+            "Inpriora": (7, 7) if view.time == "fit_s_1k" else (-8, -10),
+            "Kumo-Small": (-7, 1) if view.time == "fit_s_1k" else (5, 13),
+            "Lattice": (-6, -9),
+            "TabPFN-3.5": (7, -5),
+        }
     if inference:
         return {
             **offsets,
-            "Kumo-Medium": (-12, 6),
-            "Kumo-Small": (9, 7),
-            "TabPFN-3.5-Fast": (9, 23),
-            "Lattice-tiny": (9, 24),
-            "Lattice": (-9, -11),
-            "TabPFN-3.5": (9, -8),
+            "Inpriora": (7, 5),
+            "Kumo-Medium": (7, 2),
+            "Kumo-Small": (0, -15),
+            "Lattice": (7, 9),
+            "Lattice-tiny": (7, 5),
+            "Seldon-Mini": (-24, -15, "center"),
+            "TabPFN-3.5": (7, -5),
+            "TabPFN-3.5-Fast": (5, 13, "center"),
         }
     return {
         **offsets,
-        "Inpriora": (9, 18),
-        "Kumo-Medium": (-9, -9),
-        "Lattice-tiny": (9, 14),
-        "TabPFN-3.5-Fast": (8, 20),
+        "Inpriora": (0, 13),
+        "Kumo-Medium": (-8, -10),
+        "Kumo-Small": (0, -14),
+        "Lattice": (7, 9),
+        "Lattice-tiny": (7, 6),
+        "TabPFN-3.5-Fast": (0, 13),
     }
 
 
@@ -151,59 +167,45 @@ def quickstart_offsets(view, source):
     inference = view == INFERENCE
     if source == "published":
         return {
-            "Causilo-1.5": (-9, -11),
-            "EXAONE-Tabular-1.5": (9, 0) if inference else (9, 14),
-            "Kumo-Large": (9, 1),
-            "Kumo-Medium": (-9, 1) if inference else (9, 1),
-            "Kumo-Small": (9, 0) if inference else (9, 21),
-            "LightPFN-2": (9, 11),
-            "Seldon": (-9, -10),
-            "Seldon-Mini": (-9, -10) if inference else (0, -19),
-            "TabPFN-3.5": (-9, 9) if inference else (-9, 14),
-            "TabPFN-3.5-Fast": (9, 10) if inference else (9, 26),
+            "Causilo-1.5": (-8, -10),
+            "EXAONE-Tabular-1.5": (7, 6) if inference else (6, 9),
+            "Kumo-Medium": (7, -5) if inference else (7, -2),
+            "Kumo-Small": (7, 0) if inference else (7, 5),
+            "Seldon": (-8, -10) if inference else (7, -7),
+            "Seldon-Mini": (-8, -10) if inference else (-6, -12, "center"),
+            "TabPFN-3.5": (-7, 8),
+            "TabPFN-3.5-Fast": (7, 4) if inference else (7, 12),
         }
     return {
-        "Causilo-1.5": (9, -11),
-        "Inpriora": (9, 10) if inference else (9, -6),
-        "Kumo-Large": (-9, -11) if inference else (-11, -5),
-        "Kumo-Medium": (-34, 3) if inference else (-9, -5),
-        "Kumo-Small": (4, 11) if inference else (-9, -11),
-        "Lattice": (9, -5),
-        "LightPFN-2": (9, -16),
-        "Seldon": (-9, -11) if inference else (10, -6),
-        "Seldon-Mini": (-9, -11) if inference else (9, 10),
-        "TabPFN-3.5": (22, 14) if inference else (9, 16),
-        "TabPFN-3.5-Fast": (9, 10) if inference else (9, 16),
+        "Causilo-1.5": (8, -10),
+        "EXAONE-Tabular-1.5": (7, 2),
+        "Inpriora": (7, -3),
+        "Kumo-Large": (-8, -10),
+        "Kumo-Medium": (7, 6) if inference else (-8, -10),
+        "Kumo-Small": (8, 10) if inference else (-8, -10),
+        "Lattice-tiny": (7, 0) if inference else (5, 11),
+        "LightPFN-2": (0, 13) if inference else (7, -2),
+        "Seldon": (-8, -10) if inference else (7, -3),
+        "Seldon-Mini": (-18, -14, "center") if inference else (7, 3),
+        "TabPFN-3.5": (7, 4),
+        "TabPFN-3.5-Fast": (6, 7) if inference else (7, 3),
     }
 
 
-def draw_model_label(ax, model, point, offset, *, on_front, marker_size, label_size):
-    dx, dy = offset
-    align = "center" if dx == 0 else "left" if dx > 0 else "right"
-    # Connect displaced labels at the edge nearest their marker.
-    leader = None
-    if max(abs(dx), abs(dy)) >= 16:
-        anchor = {"left": 0, "center": 0.5, "right": 1}[align]
-        leader = {
-            "arrowstyle": "-",
-            "color": "#93958e",
-            "lw": 0.7,
-            "relpos": (anchor, 0.5),
-            "shrinkA": 1.2,
-            "shrinkB": marker_size / 2 + 1,
-        }
+def draw_model_label(ax, model, point, dx, dy, ha=None, *, on_front, label_size):
+    if ha is None:
+        ha = "center" if dx == 0 else "left" if dx > 0 else "right"
     ax.annotate(
         model,
         point,
-        xytext=offset,
+        xytext=(dx, dy),
         textcoords="offset points",
-        arrowprops=leader,
-        ha=align,
+        ha=ha,
         va="center",
-        size=label_size if on_front else label_size - 1.5,
-        color="#7739b8" if on_front else MUTED,
+        size=label_size,
+        color="#7035ad" if on_front else MUTED,
         weight="bold" if on_front else "medium",
-        bbox={"fc": "white", "ec": "none", "pad": 0.65},
+        bbox={"fc": "white", "ec": "none", "pad": 0.5},
         zorder=4,
     )
 
@@ -239,13 +241,8 @@ def draw_panel(ax, source, rows, view, *, quickstart=False, side=None):
     ylim = (7, 17) if quickstart else (0, 18)
     points = coordinates(rows, view, limits, ylim)
     paired = side is not None
-    offsets = (
-        quickstart_offsets(view, source)
-        if quickstart
-        else lite_offsets(view, source, paired=paired)
-    )
-    default_offset = (9, 10) if quickstart else (9, 9)
-    label_size = 12.6 if paired and not quickstart else 11.3
+    offsets = quickstart_offsets(view, source) if quickstart else lite_offsets(view, source)
+    front_size, other_size = (12.6, 9.6) if paired and not quickstart else (11.3, 9.0)
     ax.set_xscale("log")
     ax.set_xlim(limits)
     ax.set_ylim(ylim)
@@ -267,9 +264,9 @@ def draw_panel(ax, source, rows, view, *, quickstart=False, side=None):
         [ylim[1], *y, y[-1]],
         where="post",
         color=INK,
-        lw=1.3,
-        alpha=0.85,
-        dashes=(5.5, 4),
+        lw=1.15,
+        alpha=0.75,
+        dashes=(5, 3.5),
     )
     # Shrink close markers in display space without shifting their measured coordinates.
     positions = {p: ax.transData.transform(p) * 72 / ax.figure.dpi for p in points.values()}
@@ -279,7 +276,7 @@ def draw_panel(ax, source, rows, view, *, quickstart=False, side=None):
             (dist(positions[point], pos) for other, pos in positions.items() if other != point),
             default=float("inf"),
         )
-        marker_size = min(11.2 if on else 8.3, max(4.5, gap - 1.5))
+        marker_size = min(10.8 if on else 7.2, max(4.5, gap - 1.5))
         ax.plot(
             *point,
             "o",
@@ -293,10 +290,9 @@ def draw_panel(ax, source, rows, view, *, quickstart=False, side=None):
             ax,
             model,
             point,
-            offsets.get(model, default_offset),
+            *offsets.get(model, (8, 10) if on else (7, 0)),
             on_front=on,
-            marker_size=marker_size,
-            label_size=label_size,
+            label_size=front_size if on else other_size,
         )
 
     add_optimal_arrow(ax)
@@ -311,12 +307,13 @@ def save_svg(fig, title, output):
 
 
 def draw_lite(source, rows, view, output):
-    fig = Figure(figsize=(840 / 72, 437 / 72))
-    ax = fig.add_axes((59 / 840, 54 / 437, 758 / 840, 314 / 437))
-    fig.text(59 / 840, 411 / 437, view.title, size=20, weight="heavy", va="center")
+    width, height = 840, 475
+    fig = Figure(figsize=(width / 72, height / 72))
+    ax = fig.add_axes((59 / width, 54 / height, 758 / width, (height - 123) / height))
+    fig.text(59 / width, 1 - 26 / height, view.title, size=20, weight="heavy", va="center")
     fig.text(
-        59 / 840,
-        388 / 437,
+        59 / width,
+        1 - 49 / height,
         f"TabArena-Lite   ·   {LITE_SOURCES[source]}   ·   51 datasets",
         size=11.7,
         weight="semibold",
@@ -334,17 +331,17 @@ def draw_comparison(groups, view, output, *, quickstart=False):
         if quickstart
         else f"TabArena-Lite   ·   51 datasets   ·   {GPU}"
     )
-    width, height = 1080, 480
+    width, height = 1080, 516
     bottom = 76 if quickstart else 54
     fig = Figure(figsize=(width / 72, height / 72))
-    fig.text(59 / width, 454 / height, view.title, size=21, weight="heavy", va="center")
+    fig.text(59 / width, 1 - 26 / height, view.title, size=21, weight="heavy", va="center")
     fig.text(
-        59 / width, 431 / height, subtitle, size=12, weight="semibold", color=MUTED, va="center"
+        59 / width, 1 - 49 / height, subtitle, size=12, weight="semibold", color=MUTED, va="center"
     )
     for (side, left), (source, title) in zip(
         (("left", 59), ("right", 587)), sources.items(), strict=True
     ):
-        ax = fig.add_axes((left / width, bottom / height, 470 / width, (378 - bottom) / height))
+        ax = fig.add_axes((left / width, bottom / height, 470 / width, (height - 102 - bottom) / height))
         rows = groups[source]
         if quickstart:
             rows = {name: row for name, row in rows.items() if name != "TabICLv2"}

@@ -153,7 +153,7 @@ Set `attention_backend` and `kv_cache_dtype` independently in `tk.AutoModel.from
 | Per-member quantization | `int8_per_member` or `fp8_per_member`                                                                      |
 | Mixed precision         | `int8_key_fp8_value` (INT8 keys and FP8 values)                                                              |
 
-Support varies by model and layer. FP8 attention requires compatible CUDA hardware and falls back to SDPA for ineligible inputs. [Check model support and inspect which backend ran](docs/runtime.md#attention-compute-and-kv-storage).
+FP8 attention uses compatible CUDA kernels and falls back to SDPA for other inputs. [Check model support and inspect the active backend](docs/runtime.md#attention-compute-and-kv-storage).
 
 </details>
 
@@ -215,36 +215,27 @@ Here `fit` prepares the labeled rows as context and keeps the weights fixed. Use
 
 ## 📊 Benchmarks
 
-We compared 15 models on the same RTX PRO 6000 across 51 [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results) datasets. The median absolute Elo difference between TabKit and the upstream implementations was **0.75**. TabKit reduced median inference time per 1,000 rows for **11 of 15** models and cumulative inference time for **13 of 15**.
+On [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results), TabKit reduced median inference time per 1,000 rows for **11 of 15 models** and cumulative inference time for **13 of 15** compared with their upstream implementations. The median absolute Elo difference was **0.75**.
 
-Under the [shared timing protocol](benchmarks/README.md#compare-models-under-one-protocol), fit includes eight validation folds and a full refit. Inference includes any CPU-to-GPU cache transfers needed to answer the test queries.
+We ran each pair on the same RTX PRO 6000 across 51 datasets. Under the [shared timing protocol](benchmarks/README.md#compare-models-under-one-protocol), fit includes eight validation folds and a full refit. Inference includes CPU-to-GPU cache transfers.
 
 <details>
 <summary><strong>TabArena-Lite results · Inference Pareto fronts, Elo and timings</strong></summary>
 
 [![TabArena-Lite inference Pareto fronts on RTX PRO 6000. Upstream implementations on the left and TabKit on the right. Lower and farther left is better.](benchmarks/tabarena/results/tabarena-lite/inference-comparison.svg)](benchmarks/tabarena/README.md#quality-versus-time)
 
-Both panels use the same scales. Farther left means faster inference. Lower points are closer to the best results on each dataset.
+Both panels use the same scales. Farther left means faster inference. Lower points are closer to the best scores. Purple markers show the Pareto front.
 
-Each pair shows **upstream → TabKit**. Bold marks the lower time. Inference speedup divides the upstream median Infer s/1k by the TabKit median.
+Each pair shows **upstream → TabKit**, with the lower time in bold. Across the 51 datasets, **s/1k** reports the median seconds per 1,000 rows and **total** sums the measured seconds. **Speedup** is the ratio of upstream to TabKit median Infer s/1k.
 
-| Model | Elo ↑ | Fit s/1k ↓ | Infer s/1k ↓ | Inference speedup ↑ |
-| --- | ---: | ---: | ---: | ---: |
-| Kumo-Large | 2059.55 → 2059.55 | 2.4681 → **1.8751** | 0.25402 → **0.14991** | 1.69× |
-| Seldon | 1943.34 → 1942.32 | 1.5511 → **1.0064** | 0.11464 → **0.06393** | 1.79× |
-| TabPFN-3.5 | 1867.61 → 1866.76 | **1.0222** → 1.1183 | 0.27638 → **0.08017** | 3.45× |
-| Lattice | 1834.25 → 1834.25 | 0.8915 → **0.7736** | 0.07741 → **0.06557** | 1.18× |
+| Model | Elo ↑ | Fit s/1k ↓ | Infer s/1k ↓ | Fit total (s) ↓ | Infer total (s) ↓ | Speedup ↑ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Kumo-Large | 2059.55 → 2059.55 | 2.4681 → **1.8751** | 0.25402 → **0.14991** | 2855.00 → **2495.44** | 160.74 → **139.01** | 1.69× |
+| Seldon | 1943.34 → 1942.32 | 1.5511 → **1.0064** | 0.11464 → **0.06393** | 1406.25 → **1262.69** | 160.14 → **64.74** | 1.79× |
+| TabPFN-3.5 | 1867.61 → 1866.76 | **1.0222** → 1.1183 | 0.27638 → **0.08017** | 1305.08 → **1216.03** | 230.94 → **65.87** | 3.45× |
+| Lattice | 1834.25 → 1834.25 | 0.8915 → **0.7508** | 0.07741 → **0.06013** | 674.56 → **566.55** | 36.14 → **26.31** | 1.29× |
 
-**Cumulative time** sums the measured seconds across all 51 splits. Larger datasets can have a stronger effect on these totals than on the median rates above.
-
-| Model | Fit total (s) ↓ | Infer total (s) ↓ |
-| --- | ---: | ---: |
-| Kumo-Large | 2855.00 → **2495.44** | 160.74 → **139.01** |
-| Seldon | 1406.25 → **1262.69** | 160.14 → **64.74** |
-| TabPFN-3.5 | 1305.08 → **1216.03** | 230.94 → **65.87** |
-| Lattice | 674.56 → **605.00** | 36.14 → **27.50** |
-
-[See all 15 variants, cumulative times and the timing protocol](benchmarks/tabarena/README.md#tabarena-lite-results)
+[See all 15 variants and the timing protocol](benchmarks/tabarena/README.md#tabarena-lite-results)
 
 </details>
 
