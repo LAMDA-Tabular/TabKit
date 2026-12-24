@@ -1,4 +1,4 @@
-"""Render time versus Improvability for TabArena-Lite or BeyondArena Quickstart."""
+"""Compare benchmark quality, inference time and model size."""
 
 import argparse
 import csv
@@ -22,6 +22,7 @@ QUICKSTART_SOURCES = {
     "published": "Published by BeyondArena",
     "tabkit": LITE_SOURCES["tabkit"],
 }
+LITE_TASKS = {"classification": 38, "regression": 13}
 LITE_UNPUBLISHED = {"EXAONE-Tabular-1.5"}
 QUICKSTART_TABKIT_ONLY = ("LightPFN", "Lattice-tiny", "Lattice", "Inpriora")
 INK, MUTED, GRID = "#14161a", "#555c64", "#e6e8eb"
@@ -31,28 +32,50 @@ PURPLE, EDGE, GRAY = "#b07cf0", "#6a4a90", "#acb1b8"
 @dataclass(frozen=True)
 class View:
     axis: str
-    time: str
+    x_metric: str
+    y_metric: str = "improvability_pct"
+
+    @property
+    def inference_on_y(self):
+        return self.y_metric == "infer_s_1k"
 
     @property
     def title(self):
+        if self.x_metric == "parameters_x_members_m":
+            return "Inference time vs. parameter count × ensemble size"
+        if self.inference_on_y:
+            return "Inference time vs. parameter count"
+        if self.x_metric == "parameters_m":
+            return "Pareto Front, parameter count"
         return f"Pareto Front, {self.axis.lower()} time"
 
     @property
-    def time_label(self):
+    def xlabel(self):
+        if self.x_metric == "parameters_x_members_m":
+            return "Parameters × ensemble members, mean across datasets — log scale"
+        if self.x_metric == "parameters_m":
+            return "Mean parameters per model (millions) — log scale"
         return f"{self.axis} time per 1K samples (s), median over datasets — log scale"
 
     def scale(self, quickstart):
+        if self.x_metric == "parameters_x_members_m":
+            return (10, 15000), (20, 50, 100, 200, 500, 1000, 2000, 5000, 10000)
+        if self.x_metric == "parameters_m":
+            return (3.2, 810), (5, 10, 20, 30, 50, 100, 200, 300, 500)
         # Keep the axes fixed across sources. Fit and end-to-end share a scale.
         if quickstart:
-            if self.time == "infer_s_1k":
+            if self.x_metric == "infer_s_1k":
                 return (0.055, 1.75), (0.06, 0.1, 0.15, 0.2, 0.3, 0.5, 1, 1.5)
             return (2.1, 30), (2.5, 3, 4, 5, 7, 10, 15, 20, 25)
-        if self.time == "infer_s_1k":
+        if self.x_metric == "infer_s_1k":
             return (0.0115, 0.61), (0.02, 0.05, 0.1, 0.2, 0.5)
         return (0.15, 6.3), (0.2, 0.3, 0.5, 1, 2, 3, 5)
 
 
+PARAMETERS = View("Parameters", "parameters_m")
 INFERENCE = View("Inference", "infer_s_1k")
+SIZE_INFERENCE = View(PARAMETERS.axis, PARAMETERS.x_metric, INFERENCE.x_metric)
+ENSEMBLE_INFERENCE = View("Ensemble", "parameters_x_members_m", INFERENCE.x_metric)
 VIEWS = (
     INFERENCE,
     View("End-to-end", "total_s_1k"),
@@ -80,13 +103,42 @@ def read_points(path, *, quickstart=False):
     return groups
 
 
+def parameter_groups(groups, path):
+    """Compute the product per task before averaging over the 51 Lite datasets."""
+    counts = {}
+    denominator = sum(LITE_TASKS.values()) * 1e6
+    with path.open(encoding="utf-8", newline="") as stream:
+        for row in csv.DictReader(stream):
+            model = row["model"]
+            if model in counts:
+                raise ValueError(f"Duplicate parameter counts for {model} in {path}")
+            parameters = ensemble = 0
+            for task, datasets in LITE_TASKS.items():
+                size, members = int(row[task]), int(row[f"{task}_members"])
+                if size <= 0 or members <= 0:
+                    raise ValueError(f"Invalid {task} parameter or member count for {model}")
+                parameters += datasets * size
+                ensemble += datasets * size * members
+            counts[model] = {
+                PARAMETERS.x_metric: parameters / denominator,
+                ENSEMBLE_INFERENCE.x_metric: ensemble / denominator,
+            }
+    missing = groups["tabkit"].keys() - counts.keys()
+    if missing:
+        raise ValueError(f"Missing parameter counts in {path} for {', '.join(sorted(missing))}")
+    return {
+        source: {model: {**row, **counts[model]} for model, row in groups[source].items()}
+        for source in LITE_PAIR
+    }
+
+
 def coordinates(rows, view, xlim, ylim):
     points = {}
     for model, row in rows.items():
-        time, imp = float(row[view.time]), float(row["improvability_pct"])
-        if not (xlim[0] < time < xlim[1] and ylim[0] <= imp <= ylim[1]):
-            raise ValueError(f"Point outside the shared axes: {model} ({time}, {imp})")
-        points[model] = (time, imp)
+        x, y = float(row[view.x_metric]), float(row[view.y_metric])
+        if not (xlim[0] < x < xlim[1] and ylim[0] <= y <= ylim[1]):
+            raise ValueError(f"Point outside the shared axes: {model} ({x}, {y})")
+        points[model] = (x, y)
     return points
 
 
@@ -94,15 +146,61 @@ def frontier(points):
     """Minimize both coordinates. Coincident models share the same frontier point."""
     best = float("inf")
     result = []
-    for time, imp in sorted(set(points.values())):
-        if imp < best:
-            result.append((time, imp))
-            best = imp
+    for x, y in sorted(set(points.values())):
+        if y < best:
+            result.append((x, y))
+            best = y
     return result
 
 
 def lite_offsets(view, source):
     """Label offsets in points (dx, dy[, horizontal alignment])."""
+    if view == ENSEMBLE_INFERENCE:
+        return {
+            "Causilo-1.5": (-8, -4),
+            "EXAONE-Tabular-1.5": (-8, 0),
+            "Inpriora": (-8, 0),
+            "Kumo-Medium": (8, 4) if source == "upstream" else (-8, 5),
+            "Kumo-Small": (-8, 0),
+            "Lattice": (8, -3) if source == "upstream" else (-8, 3),
+            "Lattice-tiny": (-8, 0),
+            "Seldon-Mini": (0, -14),
+            "TabICLv2": (-8, 0),
+            "TabPFN-3.5": (-8, 5) if source == "upstream" else (8, 0),
+            "TabPFN-3.5-Fast": (8, 5),
+        }
+    if view == SIZE_INFERENCE:
+        return {
+            "EXAONE-Tabular-1.5": (-8, 0),
+            "Inpriora": (-8, 0),
+            "Kumo-Large": (-8, 0),
+            "Kumo-Medium": (8, -3) if source == "upstream" else (8, -6),
+            "Kumo-Small": (-8, 0),
+            "Lattice": (7, -3) if source == "upstream" else (-8, 2),
+            "Lattice-tiny": (0, 13) if source == "upstream" else (-8, 4),
+            "LightPFN-2": (8, 0) if source == "upstream" else (-8, 3),
+            "Seldon-Mini": (8, -3),
+            "TabICLv2": (-8, 0),
+            "TabPFN-3.5": (8, 5) if source == "upstream" else (8, 0),
+        }
+    if view == PARAMETERS:
+        return {
+            "Causilo-1.5": (0, -15),
+            "EXAONE-Tabular-1.5": (7, -3),
+            "Inpriora": (-7, -6),
+            "Kumo-Large": (-8, -7),
+            "Kumo-Medium": (-8, -8),
+            "Kumo-Small": (-7, 5),
+            "Lattice": (6, 9),
+            "Lattice-tiny": (8, 11),
+            "LightPFN": (8, 10),
+            "LightPFN-2": (-7, -2),
+            "Seldon": (-7, -4),
+            "Seldon-Mini": (-8, -10),
+            "TabICLv2": (7, 2),
+            "TabPFN-3.5": (7, 1),
+            "TabPFN-3.5-Fast": (7, 5),
+        }
     inference = view == INFERENCE
     offsets = {
         "Causilo-1.5": (-8, -10),
@@ -135,8 +233,8 @@ def lite_offsets(view, source):
             }
         return {
             **offsets,
-            "Inpriora": (7, 7) if view.time == "fit_s_1k" else (-8, -10),
-            "Kumo-Small": (-7, 1) if view.time == "fit_s_1k" else (5, 13),
+            "Inpriora": (7, 7) if view.x_metric == "fit_s_1k" else (-8, -10),
+            "Kumo-Small": (-7, 1) if view.x_metric == "fit_s_1k" else (5, 13),
             "Lattice": (-6, -9),
             "TabPFN-3.5": (7, -5),
         }
@@ -238,7 +336,12 @@ def add_optimal_arrow(ax):
 
 def draw_panel(ax, source, rows, view, *, quickstart=False, side=None):
     limits, ticks = view.scale(quickstart)
-    ylim = (7, 17) if quickstart else (0, 18)
+    if view.inference_on_y:
+        ylim = (0.013, 0.55)
+        ylabel = "Median inference time (s/1k) — log scale"
+    else:
+        ylim = (7, 17) if quickstart else (0, 18)
+        ylabel = "Improvability (%) — lower is better"
     points = coordinates(rows, view, limits, ylim)
     paired = side is not None
     offsets = quickstart_offsets(view, source) if quickstart else lite_offsets(view, source)
@@ -246,16 +349,34 @@ def draw_panel(ax, source, rows, view, *, quickstart=False, side=None):
     ax.set_xscale("log")
     ax.set_xlim(limits)
     ax.set_ylim(ylim)
-    ax.set_xticks(ticks, [f"{x:g}" for x in ticks])
+    if view == ENSEMBLE_INFERENCE:
+        ax.set_xticks(ticks, [f"{x:g}M" if x < 1000 else f"{x / 1000:g}B" for x in ticks])
+    else:
+        ax.set_xticks(ticks, [f"{x:g}" for x in ticks])
     ax.xaxis.set_minor_locator(NullLocator())
-    ax.set_yticks(range(8, 17, 2) if quickstart else range(0, 19, 3))
+    if view.inference_on_y:
+        ticks = (0.015, 0.02, 0.03, 0.05, 0.08, 0.12, 0.2, 0.3, 0.5)
+        ax.set_yscale("log")
+        ax.set_yticks(ticks, [f"{y:g}" for y in ticks])
+        ax.yaxis.set_minor_locator(NullLocator())
+    else:
+        ax.set_yticks(range(8, 17, 2) if quickstart else range(0, 19, 3))
     if not paired:
-        ax.set_xlabel(view.time_label, labelpad=9)
+        ax.set_xlabel(view.xlabel, labelpad=9)
     if side != "right":
-        ax.set_ylabel("Improvability (%) — lower is better", labelpad=10)
+        ax.set_ylabel(ylabel, labelpad=10)
     ax.tick_params(length=0, pad=6, colors=MUTED, labelsize=10.8)
     ax.grid(color=GRID, lw=0.75)
     ax.set_axisbelow(True)
+
+    if view.inference_on_y:
+        fill, edge = (PURPLE, EDGE) if source == "tabkit" else ("#8497ad", "#445970")
+        for model, point in points.items():
+            ax.plot(*point, "o", ms=7.6, mfc=fill, mec=edge, mew=0.85, zorder=3)
+            draw_model_label(
+                ax, model, point, *offsets.get(model, (8, 0)), on_front=False, label_size=10.5
+            )
+        return None
 
     front = frontier(points)
     x, y = zip(*front)
@@ -331,6 +452,10 @@ def draw_comparison(groups, view, output, *, quickstart=False):
         if quickstart
         else f"TabArena-Lite   ·   51 datasets   ·   {GPU}"
     )
+    if view.inference_on_y:
+        subtitle += "   ·   Median seconds per 1,000 test rows   ·   Lower is faster"
+    if view == PARAMETERS:
+        subtitle = "TabArena-Lite   ·   38 classification and 13 regression datasets   ·   Shared weights counted once"
     width, height = 1080, 516
     bottom = 76 if quickstart else 54
     fig = Figure(figsize=(width / 72, height / 72))
@@ -347,10 +472,11 @@ def draw_comparison(groups, view, output, *, quickstart=False):
             rows = {name: row for name, row in rows.items() if name != "TabICLv2"}
         count = draw_panel(ax, source, rows, view, quickstart=quickstart, side=side)
         ax.set_title(title, loc="left", size=14, weight="bold", pad=10)
-        ax.set_title(
-            f"{count} of {len(rows)} on the front", loc="right", size=11, color=MUTED, pad=10
-        )
-    fig.text(0.5, (bottom - 38) / height, view.time_label, ha="center", size=12, weight="bold")
+        if count is not None:
+            ax.set_title(
+                f"{count} of {len(rows)} on the front", loc="right", size=11, color=MUTED, pad=10
+            )
+    fig.text(0.5, (bottom - 38) / height, view.xlabel, ha="center", size=12, weight="bold")
     if quickstart:
         *missing, last = QUICKSTART_TABKIT_ONLY
         fig.text(
@@ -374,7 +500,8 @@ def main():
     args = parser.parse_args()
     quickstart = args.suite == "beyondarena-quickstart"
     directory = PARETO_DIR / args.suite
-    groups = read_points(args.input or directory / "points.csv", quickstart=quickstart)
+    points = args.input or directory / "points.csv"
+    groups = read_points(points, quickstart=quickstart)
     output = args.output_dir or directory
     output.mkdir(exist_ok=True, parents=True)
     with mpl.rc_context(
@@ -392,7 +519,12 @@ def main():
         }
     ):
         if not quickstart:
+            parameters = points.with_name("parameters.csv")
+            sizes = parameter_groups(groups, parameters if parameters.exists() else directory / "parameters.csv")
             draw_comparison(groups, INFERENCE, output / "inference-comparison.svg")
+            draw_comparison(sizes, PARAMETERS, output / "parameters-comparison.svg")
+            draw_comparison(sizes, SIZE_INFERENCE, output / "parameters-inference.svg")
+            draw_comparison(sizes, ENSEMBLE_INFERENCE, output / "parameters-ensemble-inference.svg")
         for view in VIEWS:
             if quickstart:
                 draw_comparison(groups, view, output / f"{view.axis.lower()}.svg", quickstart=True)
