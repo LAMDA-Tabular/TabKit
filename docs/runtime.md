@@ -159,6 +159,8 @@ TabICL, TabICLv2, Xiaomi-TabLDM, TabAbax, OrionMSP and Lattice share [stage sett
 
 Use `context_options["inference_config"]` to override `COL_CONFIG`, `ROW_CONFIG` or `ICL_CONFIG` separately. For example, `{"ROW_CONFIG": {"memory_budget_mb": 512}}` changes only the row encoder. A positive `max_batch_cells` sets an additional limit for independent sequences. Lattice defaults to 2 million cells each for column and row work and splits its interleaved blocks along the independent axis.
 
+When a stage builds a cache in batches, each layer writes its slice directly into the final tensor. This works for dense KV, packed KV with scales, and per-layer inputs. Lattice also writes column groups this way. Smaller batches can reduce temporary memory during fit while keeping the same fitted cache size.
+
 During eager CUDA inference, Kumo, Seldon, Inpriora, TabSil-1.5, TabPFN-3.5 and the SDM variant of TabFM share a row budget for Fourier projections. Each chunk reuses the same support statistics, including imputation means or learned frequencies.
 
 LightPFN, LightPFN-2, TabSil-1.5 and TabPFN-3 / 3.5 also size encoder tiles against this budget. The model's tile limits still apply. LightPFN-2 can grow its buffered tiles when the full table and the working tile fit together. TabPFN retains its smaller tile size after an out-of-memory retry. Budgeting preserves the selected training rows, member order and fitted cache format.

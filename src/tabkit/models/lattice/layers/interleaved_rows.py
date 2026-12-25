@@ -14,7 +14,6 @@ from torch.utils.checkpoint import checkpoint
 
 from ....batching import batch_capacity, transformer_workspace_per_token
 from ....fit_offload import fit_chunk_bytes, offloading_fit
-from ....nn.kv_cache import KVCacheEntry
 from .inference_config import _default_max_batch_cells
 from .kv_cache import KVCache
 
@@ -98,58 +97,35 @@ class InterleavedRowInteraction(nn.Module):
 
         Every feature group owns its own inducing points, so a group's output
         does not depend on which other groups share the batch: splitting ``G``
-        is exact. The per-chunk K/V entries of the cached path are re-assembled
-        into the single per-block entry the rest of the pipeline expects.
+        is exact. Each chunk reads or writes its slice of the layer cache.
         """
         B, T, G, _ = features.shape
+        if G == 0:
+            return features
         step = _chunk_len(G, T, budget, B)
 
-        if step >= G and features.device == self.cls_tokens.device:
-            src = features.transpose(1, 2)
-            if col_cache is None:
-                out = self.col_blocks[index](src, train_size)
+        device = self.cls_tokens.device
+        block = self.col_blocks[index]
+        for start in range(0, G, step):
+            span = slice(start, start + step)
+            chunk = features[:, :, span]
+            src = chunk.to(device).transpose(1, 2)
+            cache = col_cache
+            if cache is not None and step < G:
+                indices = (slice(None), span)
+                if use_cache:
+                    entry = cache.kv.get(index)
+                    cache = KVCache() if entry is None else KVCache({index: entry[indices]})
+                else:
+                    cache = cache.batch_writer(indices, (B, G), device=device)
+            if cache is None:
+                out = block(src, train_size)
             else:
-                out = self.col_blocks[index].forward_with_cache(
-                    src, col_cache, index, train_size, use_cache, store_cache
-                )
-            return out.transpose(1, 2)
-
-        if col_cache is None:
-            for g0 in range(0, G, step):
-                chunk = features[:, :, g0 : g0 + step]
-                src = chunk.to(self.cls_tokens.device).transpose(1, 2)
-                out = self.col_blocks[index](src, train_size)
-                chunk.copy_(out.transpose(1, 2))
-            return features
-
-        if use_cache:
-            entry = col_cache.kv[index]
-            # Entries keep the full batch shape: (B, G, num_heads, seq, head_dim).
-            col_dim = entry.key.dim() - 4
-            for g0 in range(0, G, step):
-                g1 = min(g0 + step, G)
-                shim = KVCache()
-                shim.kv[index] = KVCacheEntry(
-                    key=entry.key.narrow(col_dim, g0, g1 - g0),
-                    value=entry.value.narrow(col_dim, g0, g1 - g0),
-                )
-                chunk = features[:, :, g0:g1]
-                out = self.col_blocks[index].forward_with_cache(
-                    chunk.to(self.cls_tokens.device).transpose(1, 2), shim, index, train_size, True, False
-                )
-                chunk.copy_(out.transpose(1, 2))
-            return features
-
-        entries = []
-        for g0 in range(0, G, step):
-            tmp = KVCache()
-            chunk = features[:, :, g0 : g0 + step]
-            out = self.col_blocks[index].forward_with_cache(
-                chunk.to(self.cls_tokens.device).transpose(1, 2), tmp, index, train_size, False, True
-            )
+                out = block.forward_with_cache(src, cache, index, train_size, use_cache, store_cache)
+            if step >= G and features.device == device:
+                return out.transpose(1, 2)
             chunk.copy_(out.transpose(1, 2))
-            entries.append(tmp.kv[index])
-        col_cache.kv[index] = KVCacheEntry.concat(entries, dim=entries[0].key.dim() - 4)
+            del src, out
         return features
 
     def _row_round(

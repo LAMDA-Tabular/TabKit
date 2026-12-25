@@ -5,7 +5,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections import UserDict
+from collections.abc import Callable, MutableMapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -529,11 +530,41 @@ class ReplayedQueryScale(KVCacheEntry):
     rows_normalized: bool = False
 
 
+class _BatchLayers(UserDict):
+    """Route layer assignments to one batch slice and keep only views for local reads."""
+
+    def __init__(self, cache, indices, batch_shape, device):
+        super().__init__()
+        self.cache = cache
+        self.indices = indices
+        self.batch_shape = batch_shape
+        self.device = device
+
+    def __setitem__(self, index, entry):
+        # The first non-padded slice determines the layout of this layer.
+        cache = self.cache
+        part = type(cache)(kv={index: entry})
+        if not part.is_populated():
+            return
+        if index not in cache.kv:
+            cache.preallocate(part, self.batch_shape, device=self.device)
+        cache[self.indices] = part
+        full = cache.kv[index]
+        if isinstance(full, KVCacheEntry):
+            self.data[index] = full[self.indices]
+        else:
+            self.data[index] = {name: t[self.indices] for name, t in full.items()}
+
+
 @dataclass
 class KVCache:
     """Base class for key-value caches used across model components."""
 
-    kv: dict[int, KVCacheEntry] = field(default_factory=dict)
+    kv: MutableMapping[int, KVCacheEntry] = field(default_factory=dict)
+
+    def batch_writer(self, indices, batch_shape, *, device) -> KVCache:
+        """Return an empty, typed cache that writes each layer into its final slice."""
+        return type(self)(kv=_BatchLayers(self, indices, tuple(batch_shape), device))
 
     @classmethod
     def concat(cls, caches: list[KVCache], dim: int = 0) -> KVCache:
@@ -665,7 +696,7 @@ class LayerInputCache(KVCache):
                 (*batch_shape, *tensor.shape[len(batch_shape) :]), device=device
             )
 
-        self.kv = tree_map_only(Tensor, allocate, reference.kv)
+        self.kv.update(tree_map_only(Tensor, allocate, reference.kv))
 
 
 register_dataclass(LayerInputCache)

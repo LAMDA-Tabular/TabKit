@@ -1,12 +1,14 @@
 """Budget, precision and cache replay for the shared encoder runner."""
 
+import weakref
+
 import numpy as np
 import pytest
 import torch
 
 from tabkit.activation_offload import MemoryEstimator
 from tabkit.fit_offload import fit_offload
-from tabkit.nn.kv_cache import KVCache, KVCacheEntry, LayerInputCache
+from tabkit.nn.kv_cache import KVCache, KVCacheEntry, LayerInputCache, cache_projections
 from tabkit.stage_batching import EncoderStages, StageRunner
 
 
@@ -18,23 +20,58 @@ def test_stage_replays_uneven_cache_writes_with_a_different_batch_size(cache_typ
 
     def store(rows, context):
         assert not context.is_populated()
-        if isinstance(context, LayerInputCache):
-            context.store(0, rows)
-        else:
-            kv = rows.unsqueeze(-3)
-            context.kv[0] = KVCacheEntry(kv, -kv)
+        # A layer may release its temporary projection before the next layer runs.
+        for index in range(2):
+            part = rows + index
+            ref = weakref.ref(part)
+            if isinstance(context, LayerInputCache):
+                context.store(index, part, normalized=True)
+            else:
+                context.kv[index] = KVCacheEntry(part.unsqueeze(-3), -part.unsqueeze(-3))
+            del part
+            assert ref() is None
         return rows
 
     def replay(rows, context):
         if isinstance(context, LayerInputCache):
+            assert context.replay(0)[1].rows_normalized
+            torch.testing.assert_close(context.replay(1)[0], rows + 1)
             return context.replay(0)[0]
-        torch.testing.assert_close(context.kv[0].value.squeeze(-3), -rows)
+        torch.testing.assert_close(context.kv[1].value.squeeze(-3), -(rows + 1))
         return context.kv[0].key.squeeze(-3)
 
     stage.configure(device="cpu", max_batch_cells=4)
     assert stage(store, inputs, discard_output=True) is None
     stage.configure(device="cpu", max_batch_cells=1)
     torch.testing.assert_close(stage(replay, inputs), rows)
+
+
+def test_packed_layer_first_written_after_padded_columns():
+    stage = StageRunner("tf_col", out_dim=4)
+    stage.configure(device="cpu", max_batch_cells=6)
+    rows = torch.arange(60.0).view(5, 3, 4)
+    cache = KVCache()
+
+    def project(rows):
+        key = rows.unsqueeze(-3)
+        pair = cache_projections((key, -key), "fp8_per_head", row_dim=-2)
+        return KVCacheEntry(*pair, query_scale=key[..., :1, :1])
+
+    def store(rows, context):
+        context.kv[0] = KVCacheEntry(rows.unsqueeze(-3), rows.unsqueeze(-3))
+        if rows[0, 0, 0] > 0:  # The first two columns have no second layer.
+            context.kv[1] = project(rows)
+        return rows
+
+    stage(store, {"rows": rows, "context": cache})
+    assert not cache.kv[1].key.data[:2].view(torch.uint8).any()
+    expected = project(rows[2:])
+    actual = cache[2:].kv[1]
+    for found, reference in ((actual.key, expected.key), (actual.value, expected.value)):
+        assert type(found) is type(reference)
+        torch.testing.assert_close(found.data.view(torch.uint8), reference.data.view(torch.uint8))
+        torch.testing.assert_close(found.scale, reference.scale)
+    torch.testing.assert_close(actual.query_scale, expected.query_scale)
 
 
 def test_stage_controls_precision_inside_outer_autocast():
@@ -88,10 +125,17 @@ def test_stage_propagates_allocation_failure_without_retry(monkeypatch):
         calls.append(kwargs["device"])
         raise torch.OutOfMemoryError("stage allocation")
 
+    cache = KVCache()
+
+    def store(x, context):
+        context.kv[0] = KVCacheEntry(x.unsqueeze(-3), x.unsqueeze(-3))
+        return x
+
     monkeypatch.setattr(torch, "empty", allocate)
     with pytest.raises(torch.OutOfMemoryError, match="stage allocation"):
-        manager(lambda x: x, inputs={"x": values})
+        manager(store, inputs={"x": values, "context": cache})
     assert calls == [values.device]
+    assert not cache.is_populated()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA activation staging")

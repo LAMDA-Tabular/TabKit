@@ -518,29 +518,18 @@ class ActivationManager:
         return n
 
     def cache_outputs(self, inputs):
-        """Identify the caches being filled before any batch allocates storage."""
+        """Keep partially filled layers private until every batch has succeeded."""
         return {
-            name for name, value in inputs.items()
+            name: type(value)() for name, value in inputs.items()
             if isinstance(value, self.cache_type) and not value.is_populated()
         }
-
-    def store_batch(self, inputs, batch, indices, batch_dims, store_cache_keys):
-        """Allocate from the first populated batch and write each result into its slice."""
-        for key in store_cache_keys:
-            part = batch[key]
-            if not part.is_populated():
-                continue
-            dest = inputs[key]
-            if not dest.is_populated():
-                dest.preallocate(part, tuple(batch_dims), device=self.exe_device)
-            dest[indices] = part
 
     def create_multidim_batches(
         self,
         inputs: OrderedDict[str, Any],
         batch_dims: Tuple[int, ...],
         split_sizes: List[int],
-        store_cache_keys: set[str],
+        writes: dict[str, Any],
     ) -> Iterator[Tuple[Dict[str, Any], Tuple[slice, ...]]]:
         """Slice inputs for one pass using the cache roles fixed before its first batch."""
         slices = [
@@ -553,11 +542,9 @@ class ActivationManager:
                 if isinstance(value, torch.Tensor):
                     batch[name] = self._to_exe_device(value[indices])
                 elif isinstance(value, self.cache_type):
-                    # The first write populates the destination. Later writes still
-                    # need a fresh cache, even when the destination now has storage.
                     batch[name] = (
-                        type(value)()
-                        if name in store_cache_keys
+                        writes[name].batch_writer(indices, batch_dims, device=self.exe_device)
+                        if name in writes
                         else value[indices].to(self.exe_device)
                     )
                 else:

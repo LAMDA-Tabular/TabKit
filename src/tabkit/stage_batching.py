@@ -282,9 +282,7 @@ class StageRunner(ActivationManager):
         try:
             for batch, indices in batches:
                 out = self._run_forward(forward_fn, batch)
-                self.store_batch(inputs, batch, indices, dims, writes)
                 if discard_output:
-                    # Cache-only passes must still commit each slice above.
                     del batch, out
                     continue
                 if storage is None:
@@ -310,5 +308,7 @@ class StageRunner(ActivationManager):
 
         if isinstance(storage, DiskTensor):
             storage.flush()
-            return storage.tensor
+            storage = storage.tensor
+        for name, cache in writes.items():
+            inputs[name].kv.update(cache.kv)
         return storage
