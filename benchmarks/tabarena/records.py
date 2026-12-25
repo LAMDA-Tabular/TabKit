@@ -67,7 +67,9 @@ def tabarena_package_version():
 
 def describe_run(args, ctx, scope, model, count, default_limit, time_limits):
     beyond = args.arena == "beyondarena"
-    protocol = ctx.validation_protocol.key() if beyond else ("no-cv" if args.no_cv else "8-fold-bag-refit")
+    protocol = "no-cv"
+    if not args.no_cv:
+        protocol = ctx.validation_protocol.key() if beyond else "8-fold-bag-refit"
     native = args.backend == "native"
     config = model.manual_configs[0] if native else {}
     refit = config.get("ag.refit_hyperparameters", config)
@@ -162,7 +164,6 @@ def mean_split_sizes(ctx):
 
 def score_row(result, identity, task, split, sizes, run):
     """Read the official timers. No prediction or synchronization is repeated here."""
-    protocol = result["validation_protocol"]
     no_cv = run["evaluation_protocol"] == "no-cv"
     beyond = run["benchmark"] == "beyondarena"
     # A one-split CSV must round-trip a float32 metric just like a mixed-dtype full run.
@@ -170,7 +171,6 @@ def score_row(result, identity, task, split, sizes, run):
         identity, metric=result["metric"], metric_error=float(result["metric_error"]),
         problem_type=task.problem_type,
     )
-    method = result["method_metadata"]
     if no_cv:
         outer = result["lite_outer_fit"]
         train_rows = outer["train_rows"]
@@ -178,7 +178,9 @@ def score_row(result, identity, task, split, sizes, run):
         plan = outer["batch_plan"]
         row["num_cpus"] = outer["num_cpus"]
     else:
+        protocol = result["validation_protocol"]
         check_validation(protocol, expected_key=run["evaluation_protocol"] if beyond else None)
+        method = result["method_metadata"]
         artifacts = result["simulation_artifacts"]
         row["metric_error_val"] = float(result["metric_error_val"])
         train_rows, test_rows = len(artifacts["y_val"]), len(artifacts["y_test"])
@@ -188,15 +190,23 @@ def score_row(result, identity, task, split, sizes, run):
     if beyond or run["subset"] == "full":
         row["split"] = result["task_metadata"]["split_idx"]
     if beyond:
-        row.update(
-            dataset_name=task.dataset_name, task_type=task.task_type, n_val=train_rows,
-            validation_regime=protocol.get("regime"),
-            num_bag_folds_fitted=protocol["num_bag_folds_fitted"],
-            num_bag_sets_fitted=protocol["num_bag_sets_fitted"],
-            custom_splits=protocol.get("custom_splits"),
-        )
-        # The first temporal training rows may have no out-of-fold predictions.
-        train_rows = split.num_instances_train
+        row.update(dataset_name=task.dataset_name, task_type=task.task_type)
+        if no_cv:
+            if train_rows != split.num_instances_train:
+                raise ValueError(f"Unexpected train size for {identity}: {train_rows}")
+            row.update(
+                n_val=0, validation_regime="none", num_bag_folds_fitted=0,
+                num_bag_sets_fitted=0, custom_splits=False,
+            )
+        else:
+            row.update(
+                n_val=train_rows, validation_regime=protocol.get("regime"),
+                num_bag_folds_fitted=protocol["num_bag_folds_fitted"],
+                num_bag_sets_fitted=protocol["num_bag_sets_fitted"],
+                custom_splits=protocol.get("custom_splits"),
+            )
+            # The first temporal training rows may have no out-of-fold predictions.
+            train_rows = split.num_instances_train
         # TabArena v0.1 instead describes an average (possibly fractional) test size.
         if test_rows != split.num_instances_test:
             raise ValueError(f"Unexpected test size for {identity}: {test_rows}")

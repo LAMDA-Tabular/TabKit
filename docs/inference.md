@@ -18,6 +18,20 @@ print(model.classes_, model.predict_proba(X_val.head()))
 
 `fit` prepares the labeled rows for in-context learning and keeps the weights fixed. Reuse the fitted model for more queries or [save it](checkpoints.md). To switch models, install the corresponding extra and change the name. To update weights, see [fine-tuning](finetuning.md).
 
+## Single-member and ensemble inference
+
+Kumo-Small combines predictions from eight members by default. They share the same weights but can use different numerical transforms and column orders. To compare the ensemble above with a single member, set `num_estimators=1` before fitting.
+
+```python
+single = tk.AutoModel.from_name("Kumo-Small", task="classification", num_estimators=1)
+single.fit(X_train, y_train)
+print(single.predict_proba(X_val.head()))
+```
+
+To run all eight members one at a time, set [`member_batch_size=1`](runtime.md#batching) and leave `num_estimators` at its default. Check `model.inference_info()["effective_members"]` after fitting to see how many members contributed.
+
+TabKit benchmarks keep each model's default ensemble and use a [shared timing protocol](../benchmarks/README.md#compare-models-under-one-protocol) for fit and prediction.
+
 ## Weights and inputs
 
 - **Features.** Pass a DataFrame, array or [TabTensor](pytorch.md#table-tensors-and-representations). Keep the target separate. DataFrames need unique column names. TabKit aligns named columns to the training order and reads arrays by position. Mark integer-coded categories with `fit(X, y, categorical_columns=["city"])`.

@@ -19,15 +19,12 @@ from tabkit.auto import native_family
 from tabkit.diagnostics import record_batch_sizes as record_batch_sizes
 from tabkit.frozen_weights import checkpoint_reductions
 from tabkit.inference.loading import load_profile_head, network_reuse
-from tabkit.inference.runtime import (
-    TabInferenceState,
-    prepare_profile_inputs,
-    profile_threads,
-)
+from tabkit.inference.runtime import TabInferenceState, profile_threads
 from tabkit.integrations._tabarena_save import (
     loads_pinned_members,
     save_fitted_model,
 )
+from tabkit.modeling_outputs import align_fitted_classes
 from tabkit.nn._backends import operator_defaults, suspend_operator_recording
 
 _pin_tensors_on_load = ContextVar("tabarena_pin_tensors_on_load", default=False)
@@ -166,8 +163,7 @@ class NativeTabArenaModel(AbstractTorchModel):
             inference_preset(name), params, self._cache_device,
             sequential=self._validation_fold, share_weights=self.aux_params.share_pretrained_weights,
         )
-        self._borrows_network = bool(readonly_modules) or reuse
-        return load_profile_head(
+        loaded = load_profile_head(
             name,
             task,
             self._context_shape,
@@ -182,6 +178,8 @@ class NativeTabArenaModel(AbstractTorchModel):
             readonly_modules=readonly_modules,
             reuse=reuse,
         )
+        self._borrows_network = loaded.borrowed
+        return loaded
 
     def _fit(self, X, y, num_cpus=1, num_gpus=0, **kwargs):
         params = self._get_model_params()
@@ -201,20 +199,16 @@ class NativeTabArenaModel(AbstractTorchModel):
         threads = profile_threads(params, num_cpus)
         device = self._resolve_fit_device(num_gpus)
         task = "regression" if self.problem_type == REGRESSION else "classification"
-        inputs = prepare_profile_inputs(
-            name, task, self.preprocess(X, y=y), y, params, self.random_seed
-        )
         self._validation_fold = kwargs.get("X_val") is not None
-        self._context_shape = inputs.frame.shape
-        loaded = self.load_head(params, device)
+
+        def load(shape):
+            # Custom AutoGluon adapters also size their network from the fitted table.
+            self._context_shape = shape
+            return self.load_head(params, device)
+
         self.model = TabInferenceState.fit(
-            loaded,
-            inputs,
-            params,
-            self._cache_device,
-            threads,
-            seed=self.random_seed,
-            borrowed_fold=self._validation_fold and self._borrows_network,
+            name, task, self.preprocess(X, y=y), y, params,
+            load_head=load, cache_device=self._cache_device, threads=threads, seed=self.random_seed,
             fit_phase="warmup" if self._user_params.get("use_warmup_hyperparameters")
             else "validation" if self._validation_fold else "refit",
         )
@@ -238,14 +232,10 @@ class NativeTabArenaModel(AbstractTorchModel):
             self.model.context.prepare_network_for_inference()
 
     def _predict_proba_batch(self, X, max_batch_size, *, normalize=None, **kwargs):
-        with self.model.query_batches(max_batch_size, len(X)) as request:
-            if request.internal_batch_size is None:
-                return super()._predict_proba_batch(
-                    X, max_batch_size, query_request=request, normalize=normalize, **kwargs
-                )
-            proba = self._predict_proba_internal(
-                X, query_request=request, normalize=False, **kwargs
-            )
+        # Let the shared runtime choose between outer slices and member-first windows.
+        proba = self._predict_proba_internal(
+            X, query_limit=max_batch_size, normalize=False, **kwargs
+        )
         if normalize is None:
             normalize = self.normalize_pred_probas
         if normalize:
@@ -255,23 +245,10 @@ class NativeTabArenaModel(AbstractTorchModel):
                 proba[rows] = normalize_pred_probas(proba[rows], self.problem_type)
         return proba
 
-    def _predict_proba(self, X, *, query_request=None, **kwargs):
-        fitted = self.model
-        phase = (
-            "validation"
-            if getattr(self, "_validation_fold", fitted.context is None)
-            else "refit"
-        )
-        if self._user_params.get("use_warmup_hyperparameters"):
-            phase = "warmup"
+    def _predict_proba(self, X, *, query_limit=None, **kwargs):
         point = self.problem_type == REGRESSION
-        prediction = fitted.predict_batch(
-            self.preprocess(X),
-            self._get_model_params(),
-            phase=phase,
-            validation=phase == "validation",
-            point=point,
-            request=query_request,
+        prediction = self.model.predict(
+            X, self._get_model_params(), limit=query_limit, point=point, preprocess=self.preprocess,
         )
         return prediction if point else self.prediction_values(prediction)
 
@@ -279,11 +256,10 @@ class NativeTabArenaModel(AbstractTorchModel):
         """Map the head's task prediction into AutoGluon's global class order or scale."""
         if self.problem_type == REGRESSION:
             return prediction.mean
-        values = np.zeros(
-            (len(prediction.probabilities), self.num_classes), dtype=np.float32
+        values = align_fitted_classes(
+            prediction.probabilities, prediction.classes, self.num_classes
         )
-        values[:, prediction.classes.astype(int)] = prediction.probabilities
-        return self._convert_proba_to_unified_form(values)
+        return self._convert_proba_to_unified_form(values.astype(np.float32, copy=False))
 
     def get_device(self):
         return str(next(self.model.head.parameters()).device)

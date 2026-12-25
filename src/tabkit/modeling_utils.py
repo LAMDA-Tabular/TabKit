@@ -62,16 +62,21 @@ class SupportSetPredictionMixin:
             return context.predict_point(task.x_query)
 
 
+class OptionalCacheMixin(SupportSetPredictionMixin):
+    """Use one context builder for uncached support and cached queries."""
+
+    def prepare_support(self, *args, **options):
+        return self.prepare_context(*args, cache=False, **options)
+
+
 class CachedSupportMixin(SupportSetPredictionMixin):
     """Promote fitted support to a member cache when that table permits reuse."""
 
     supports_member_cache = True
 
     @torch.no_grad()
-    def prepare_context(
-        self, x, y, *, categorical_columns=None, stream_from_cpu=False, **options
-    ):
-        fitted = self.prepare_support(x, y, categorical_columns=categorical_columns, **options)
+    def prepare_context(self, *args, stream_from_cpu=False, **options):
+        fitted = self.prepare_support(*args, **options)
         build = getattr(fitted._state, "build_cache", None)
         if build is not None:
             fitted.kind = build(stream_from_cpu)

@@ -8,6 +8,7 @@ from importlib.resources import files
 from ..auto import native_family
 from ..compilation import CompileConfig
 from ..configuration import rename_options, resolve_view_recipe
+from ..context import CONTEXT_METHODS
 from ..nn._backends import FUSION_OPTIONS, operator_defaults
 from ..nn.attention import FP8_QUERY_SCALING, group_setting, resolve_kv_policy, uses_support_query_scale
 from ..processing_config import context_output_defaults, expand_processing
@@ -55,23 +56,17 @@ _RECIPE_FIELDS = _PROFILE_OPTIONS | {
     "torch_threads",
 }
 
-_CONTEXT_METHODS = {
-    "raw": ("predict",),
-    "support": ("prepare_support", "prepare_exclusive_support"),
-    "cache": ("prepare_context",),
-}
-
 
 def _supports_context(head, mode):
-    return any(callable(getattr(head, method, None)) for method in _CONTEXT_METHODS[mode])
+    return callable(getattr(head, CONTEXT_METHODS[mode], None))
 
 
 def _context_mode(recipe, phase):
     key = f"{phase}_context"
     mode = recipe.get(key)
-    if not isinstance(mode, str) or mode not in _CONTEXT_METHODS:
+    if not isinstance(mode, str) or mode not in CONTEXT_METHODS:
         raise ValueError(
-            f"{key} must be one of {tuple(_CONTEXT_METHODS)}, got {mode!r}"
+            f"{key} must be one of {tuple(CONTEXT_METHODS)}, got {mode!r}"
         )
     return mode
 

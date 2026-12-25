@@ -39,7 +39,7 @@ print("Accuracy:", (model.predict(X_test) == y_test).mean())
 
 Replace `"Kumo-Small"` with `"Lattice-tiny"` and rerun the example to compare the two on the same split. Use `model.predict_proba(X_test)` for probabilities in `model.classes_` order.
 
-See [table inference](inference.md) for categorical columns, local checkpoints and context selection.
+Each model uses its default ensemble. Pass `num_estimators=1` to `from_name` to [run a single member](inference.md#single-member-and-ensemble-inference). See [table inference](inference.md) for categorical columns, local checkpoints and context selection.
 
 ## Predict a number
 

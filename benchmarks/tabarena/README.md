@@ -239,6 +239,19 @@ Use `--list-datasets` to preview the scope. `--all-datasets` runs every supporte
 
 The runner downloads Data Foundry tasks on demand and uses the official cache for text features. `scores.csv` records the repeat, fold, split and validation fold count. `leaderboard.csv` compares methods on matching splits and includes cumulative times for the evaluated model.
 
+### Single fit per outer split
+
+Add `--no-cv` to any BeyondArena subset to skip inner validation and bagging. The official [outer experiment](https://github.com/autogluon/tabarena/blob/main/examples/beyondarena/advanced/run_quickstart_beyondarena_without_bagging.py) keeps the original random, grouped or temporal train/test split. TabKit applies the refit configuration once, including the model's ensemble and cache policy.
+
+```bash
+python -m benchmarks.tabarena.main --arena beyondarena --subset quickstart \
+    --model Kumo-Small --no-cv --all-datasets \
+    --cache-root "$CACHE_ROOT" --output results/quickstart-no-cv
+python -m benchmarks.tabarena.evaluate results/quickstart-no-cv --cache-root "$CACHE_ROOT"
+```
+
+Report these results separately from the official validation protocol. The runner marks the run, scores and leaderboard entry with `no-cv`. Use the same flag on both sides of a paired comparison. Upstream adapters keep their direct-fit defaults, which can differ from their refit settings.
+
 ### BeyondArena Lite
 
 This evaluation is **optional for model PRs**. Follow the [BeyondArena setup](#beyondarena) above, then preview the supported splits with the first command. Add `--filter temporal` to inspect time-based splits only.

@@ -1,5 +1,6 @@
 """Execution shared by named inference profiles and TabArena fold/refit jobs."""
 
+from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 
@@ -15,6 +16,7 @@ from ..batching import (
     ServingBatchSizing,
     query_batch_plan,
     query_member_limit,
+    query_parts,
     request_member_limit,
 )
 from ..callbacks import emit, forward_phase, observing_members
@@ -29,7 +31,7 @@ from ..preprocessing.columns import encode_category_codes, fit_categories
 from ..preprocessing.features import FittedFeatures, fit_features
 from ..preprocessing.targets import FittedTarget, fit_target
 from ..selection import _take_rows, resolve_selector, select_context, select_shared_context
-from ..task import TabSchema
+from ..task import TabSchema, concatenate_predictions
 from ..tab_tensor import TabTensor, record_table_fallback
 from .loading import LoadedHead
 from .presets import resolve_preset
@@ -154,9 +156,8 @@ def prepare_profile_inputs(name, task, frame, y, params, seed, *, stream=None, c
 class TabInferenceState:
     """One fitted table owns its context, query plan and prediction diagnostics.
 
-    The caller controls the outer query loop. The fitted table decides which
-    inner batches share a staged cache and runs each batch through the same
-    decoding and output transform for estimators and TabArena.
+    Both estimators and benchmarks submit complete requests. The fitted table
+    owns the row loop, cache traversal, decoding and output transforms.
     """
 
     head: torch.nn.Module
@@ -174,6 +175,7 @@ class TabInferenceState:
     sizing: ServingBatchSizing | None
     auto_query_rows: bool
     memory_budget_bytes: int | None
+    fit_phase: str = "fit"
     auto_members: bool = False
     staging_buffer_bytes: int | None = None
     last_compilation: dict | None = None
@@ -183,16 +185,27 @@ class TabInferenceState:
     @classmethod
     def fit(
         cls,
-        loaded: LoadedHead | torch.nn.Module,
-        inputs: ProfileInputs,
+        name,
+        task,
+        frame,
+        y,
         params,
+        *,
+        load_head: Callable[[tuple[int, int]], LoadedHead | torch.nn.Module],
         cache_device,
         threads,
-        *,
         seed,
-        borrowed_fold=False,
         fit_phase="fit",
+        selection_seed=None,
+        stream=None,
+        context_index=0,
     ):
+        """Fit one table. Size the head only after support selection and preprocessing."""
+        inputs = prepare_profile_inputs(
+            name, task, frame, y, params, seed if selection_seed is None else selection_seed,
+            stream=stream, context_index=context_index,
+        )
+        loaded = load_head(inputs.frame.shape)
         # A custom benchmark loader can supply a bare head and own the batch limit.
         if isinstance(loaded, torch.nn.Module):
             loaded = LoadedHead(loaded)
@@ -211,9 +224,8 @@ class TabInferenceState:
                 mode="cache" if params["cache_context"] else mode,
                 options=params.get("context_options", {}),
                 cache_device=cache_device,
-                prefer_exclusive_support=True,
                 execution=inference_mode(head, params, threads),
-                borrowed_fold=borrowed_fold,
+                borrowed_fold=loaded.borrowed and fit_phase != "refit",
             )
         support = (frame, y) if context is None else None
         widths = context.member_features if context is not None else None
@@ -248,6 +260,7 @@ class TabInferenceState:
             plan=plan,
             sizing=loaded.sizing,
             auto_query_rows=loaded.auto_query_rows,
+            fit_phase=fit_phase,
             auto_members=params.get("estimator_batch_size") == "auto",
             memory_budget_bytes=params.get("memory_budget_bytes"),
         )
@@ -361,6 +374,28 @@ class TabInferenceState:
             emit("query", query, phase=phase)
             yield query
 
+    def predict(self, frame, params, *, limit, point, levels=None, preprocess=None):
+        """Run one request. Only the outer row loop applies an adapter's input transform."""
+        phase = self.fit_phase
+        if phase == "fit":
+            # Ordinary fits reuse the corresponding cached or uncached execution policy.
+            phase = "refit" if params["cache_context"] else "validation"
+        with self.query_batches(limit, len(frame)) as request:
+            # A member-first context owns the row loop while its group is resident.
+            outer_limit = limit if request.internal_batch_size is None else None
+            parts = [
+                self.predict_batch(
+                    preprocess(part) if preprocess is not None else part,
+                    params,
+                    phase=phase,
+                    point=point,
+                    levels=levels,
+                    request=request,
+                )
+                for part in query_parts(frame, outer_limit)
+            ]
+        return concatenate_predictions(parts)
+
     def predict_batch(
         self,
         frame,
@@ -370,7 +405,6 @@ class TabInferenceState:
         point,
         request=None,
         levels=None,
-        validation=False,
     ):
         """Apply one fitted recipe to ordinary, benchmark and differentiable queries."""
         tensor = phase == "tensor"
@@ -383,7 +417,10 @@ class TabInferenceState:
             phase = "warmup"
         compile_config = None if tensor else params.get("compile_config")
         request = request or QueryRequest()
-        trace_phase = "warmup" if phase == "warmup" else "validation" if validation else "predict"
+        # An uncached estimator call still counts as a prediction in a user trace.
+        trace_phase = "predict"
+        if phase == "warmup" or (phase == "validation" and self.fit_phase == "validation"):
+            trace_phase = phase
         with (
             inference_phase(trace_phase, compiled=compile_config is not None),
             self._query_input(frame, phase) as query,

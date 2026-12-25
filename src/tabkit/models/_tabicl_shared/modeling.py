@@ -6,7 +6,7 @@ import torch
 
 from ...modeling_outputs import FeatureSite
 from ...context import PreparedContext
-from ...modeling_utils import SupportSetPredictionMixin, TabModel
+from ...modeling_utils import OptionalCacheMixin, TabModel
 from ...nn.attention import configure_attention_layer
 from ...nn._backends import configure_operators
 from ...stage_batching import EncoderStages
@@ -70,7 +70,7 @@ class TabICLFamilyBackbone(TabModel):
         return self.network.query_embeddings(x, y, cfg)
 
 
-class TabICLTaskHeadMixin(QuantileSupportMixin, SupportSetPredictionMixin):
+class TabICLTaskHeadMixin(QuantileSupportMixin, OptionalCacheMixin):
     tensor_query_requires = {}
     row_embedding_site = ("network.icl_predictor.decoder", 0)
     feature_embedding_site = FeatureSite("network.col_embedder", prefix_tokens=True)
@@ -116,20 +116,6 @@ class TabICLTaskHeadMixin(QuantileSupportMixin, SupportSetPredictionMixin):
         )
         return PreparedContext(state, kind=state.kind, rows=len(x_context), owner=self)
 
-    def prepare_support(
-        self, x_context, y_context, *, categorical_columns=None, **stage_options
-    ):
-        """Fit the uncached validation fold's recipe once, before any timed queries."""
-        return self.prepare_context(
-            x_context,
-            y_context,
-            categorical_columns=categorical_columns,
-            cache=False,
-            **stage_options,
-        )
-
-    def prepare_exclusive_support(self, x_context, y_context, **options):
-        """Use the network of a fold-owned head with exactly one fitted support."""
-        return self.prepare_support(
-            x_context, y_context, exclusive_network=True, **options
-        )
+    @staticmethod
+    def fitted_support_options(options, *, borrowed):
+        return {**options, "exclusive_network": True}

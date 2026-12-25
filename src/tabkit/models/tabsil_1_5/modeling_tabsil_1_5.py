@@ -9,7 +9,7 @@ from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from ...modeling_outputs import FeatureSite
 from ...context import PreparedContext
-from ...modeling_utils import SupportSetPredictionMixin, TabModel
+from ...modeling_utils import OptionalCacheMixin, TabModel
 from ...nn._backends import configure_operators
 from ...nn.attention import ICLRowAttention
 from .._table_views import with_table_views
@@ -18,7 +18,7 @@ from .network import TabSilNetwork
 from .processing_tabsil_1_5 import TabSilTable
 
 
-class TabSil15Backbone(SupportSetPredictionMixin, TabModel):
+class TabSil15Backbone(OptionalCacheMixin, TabModel):
     component_paths = {
         "feature_encoder": "network.cell_encoder",
         "column_encoder": "network.column_blocks",
@@ -112,20 +112,13 @@ class TabSil15Backbone(SupportSetPredictionMixin, TabModel):
     def decode_query(self, query, state):
         return self(query, cache=state)
 
-    def _prepare(self, x, y, categorical_columns, cache, stream_from_cpu):
-        with torch.no_grad():
-            table = TabSilTable(self, x, y, categorical_columns, cache, stream_from_cpu)
+    @with_table_views
+    @torch.no_grad()
+    def prepare_context(self, x, y, *, categorical_columns=None, cache=True, stream_from_cpu=False):
+        table = TabSilTable(self, x, y, categorical_columns, cache, stream_from_cpu)
         return PreparedContext(
             table, kind="kv" if cache else "support", rows=len(x), owner=self
         )
-
-    @with_table_views
-    def prepare_context(self, x, y, *, categorical_columns=None, stream_from_cpu=False):
-        return self._prepare(x, y, categorical_columns, True, stream_from_cpu)
-
-    @with_table_views
-    def prepare_support(self, x, y, *, categorical_columns=None):
-        return self._prepare(x, y, categorical_columns, False, False)
 
 
 class TabSil15ForTabClassification(TabSil15Backbone):

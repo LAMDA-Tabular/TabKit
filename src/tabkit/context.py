@@ -353,6 +353,9 @@ def offload_after_prediction(context, cache_device):
             context.offload()
 
 
+CONTEXT_METHODS = {"raw": "predict", "support": "prepare_support", "cache": "prepare_context"}
+
+
 def prepare_table_context(
     head,
     frame,
@@ -363,14 +366,9 @@ def prepare_table_context(
     options,
     cache_device,
     execution,
-    prefer_exclusive_support=False,
     borrowed_fold=False,
 ):
-    """Fit the head's context under the caller's precision and cache policy.
-
-    Sequential folds may borrow a network. Families can distinguish borrowed
-    and exclusively owned support, while ordinary estimators use prepare_support.
-    """
+    """Bind one table to raw rows, fitted support or a reusable network cache."""
     if cache_device == "cpu_members":
         if not getattr(head, "supports_member_cache", False):
             raise ValueError(
@@ -378,25 +376,22 @@ def prepare_table_context(
             )
         if mode == "cache":
             options = {**options, "stream_from_cpu": True}
-    if mode == "cache":
-        prepare = head.prepare_context
-    elif mode == "raw":
+    if mode == "raw":
         return None
-    elif mode != "support":
+    if mode not in CONTEXT_METHODS:
         raise ValueError(f"Unknown context mode {mode!r}")
-    elif prefer_exclusive_support:
-        prepare = (
-            getattr(head, "prepare_validation_support", None) if borrowed_fold else None
-        )
-        prepare = (
-            prepare
-            or getattr(head, "prepare_exclusive_support", None)
-            or getattr(head, "prepare_support", None)
-        )
+    prepare = getattr(head, CONTEXT_METHODS[mode], None)
+    if mode == "support":
         if prepare is None:
+            # An uncached episode predictor takes the original support at query time.
             return None
-    else:
-        prepare = head.prepare_support
+        # A fitted table can reuse its network across all queries. Direct
+        # prepare_support calls may keep several contexts alive at once.
+        configure = getattr(head, "fitted_support_options", None)
+        if configure is not None:
+            options = configure(options, borrowed=borrowed_fold)
+    if not callable(prepare):
+        raise ValueError(f"{type(head).__name__} does not support {mode!r} contexts")
     with execution:
         context = prepare(frame, y, categorical_columns=categorical, **options)
         if cache_device == "cpu":

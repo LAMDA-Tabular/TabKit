@@ -197,8 +197,12 @@ def comparison_rows(ctx, env, scores, *, grid=None):
     arena = env["benchmark"]
     beyond = arena == "beyondarena"
     protocol = ctx.validation_protocol.key() if beyond else "8-fold-bag-refit"
-    if env.get("evaluation_protocol") != protocol:
-        raise ValueError(f"Expected a {arena} run with the official validation protocol")
+    actual_protocol = env.get("evaluation_protocol")
+    no_cv = beyond and actual_protocol == "no-cv"
+    if not no_cv and actual_protocol != protocol:
+        raise ValueError(f"Unsupported {arena} evaluation protocol {actual_protocol!r}")
+    if "evaluation_protocol" in scores and not scores["evaluation_protocol"].eq(actual_protocol).all():
+        raise ValueError("Scores and run metadata must use the same evaluation protocol")
     if grid is None:
         grid = _evaluation_grid(ctx, env)
     grid = grid[grid.dataset.isin(env["datasets"])]
@@ -214,13 +218,16 @@ def comparison_rows(ctx, env, scores, *, grid=None):
         or set(actual.itertuples(index=False, name=None)) != set(grid[keys].itertuples(index=False, name=None))
     ):
         raise ValueError(f"Scores must cover every selected {arena} split exactly once")
-    metrics = ["metric_error", "metric_error_val", "time_train_s", "time_infer_s"]
+    metrics = ["metric_error", "time_train_s", "time_infer_s"]
+    if not no_cv:
+        metrics.append("metric_error_val")
     if not np.isfinite(scores[metrics].to_numpy()).all():
         raise ValueError("Scores contain missing or non-finite errors or times")
     rows = scores[[*keys, "metric", *metrics]].merge(
         grid[["dataset", "repeat", "fold", "split", "problem_type"]], on=keys, validate="one_to_one"
     )
-    name = f"[Local {env['backend']}] {env['model']}"
+    label = f"{env['backend']} no-cv" if no_cv else env["backend"]
+    name = f"[Local {label}] {env['model']}"
     rows = rows.drop(columns=["repeat", "fold"]).rename(columns={"split": "fold"})
     return rows.assign(method=name, method_type="baseline", ta_name=name, ta_suite="local", imputed=False)
 
@@ -262,7 +269,7 @@ def evaluate_run(directory, cache_root):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run", type=Path, nargs="?", help="One completed run using the official validation protocol")
+    parser.add_argument("run", type=Path, nargs="?", help="One completed run, including BeyondArena --no-cv")
     parser.add_argument("--cache-root", type=Path, help="Arena cache for the current baseline results")
     snapshot = parser.add_argument_group("Fixed TabArena-Lite comparison")
     snapshot.add_argument("--results", type=Path, help="Directory containing MODEL-paired.csv files")

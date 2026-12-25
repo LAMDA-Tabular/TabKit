@@ -16,7 +16,7 @@ from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from ...batching import batch_capacity, cuda_available_bytes, run_with_oom_backoff
 from ...modeling_outputs import FeatureSite
-from ...modeling_utils import SupportSetPredictionMixin, TabModel
+from ...modeling_utils import OptionalCacheMixin, TabModel
 from ...nn.attention import ICLRowAttention
 from ...nn.transformer import GELUFeedForward
 from .configuration_ftfm import FTFMConfig
@@ -410,7 +410,7 @@ class FTFMBackbone(TabModel):
         return cls._from_network_state(config, load_file(path), assign=True, whole_model=True)
 
 
-class FTFMForTabClassification(SupportSetPredictionMixin, FTFMBackbone):
+class FTFMForTabClassification(OptionalCacheMixin, FTFMBackbone):
     """Return vote scores for each query row and checkpoint class slot."""
 
     task = "classification"
@@ -499,6 +499,3 @@ class FTFMForTabClassification(SupportSetPredictionMixin, FTFMBackbone):
         from .processing_ftfm import prepare_table
 
         return prepare_table(self, x_context, y_context, **options)
-
-    def prepare_support(self, x_context, y_context, **options):
-        return self.prepare_context(x_context, y_context, cache=False, **options)

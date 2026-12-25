@@ -23,6 +23,8 @@ For each outer split of TabArena-Lite or TabArena Full, TabKit measures two stag
 
 [Cache contents](tabarena/README.md#default-refit-caches) depend on the model. Kumo-Small stores layer inputs and recomputes keys and values during prediction. Kumo-Medium stores keys and values directly.
 
+For a [single fit per outer split](tabarena/README.md#single-fit-per-outer-split), pass `--no-cv` on TabArena or BeyondArena. This skips inner validation and keeps the model's ensemble. Compare timings only across runs with the same protocol.
+
 The [RTX PRO 6000 results](tabarena/README.md#tabarena-lite-results) pair **upstream → TabKit** timings for each variant and list the published leaderboard separately.
 
 ## Inference options

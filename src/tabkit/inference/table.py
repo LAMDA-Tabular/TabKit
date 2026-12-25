@@ -3,6 +3,7 @@
 from contextlib import ExitStack
 from copy import copy
 from dataclasses import replace
+from functools import partial
 
 import numpy as np
 import pandas as pd
@@ -13,16 +14,11 @@ from ..callbacks import TensorMembers, collect_members
 from ..modeling_outputs import align_fitted_classes, capture_fitted_rows, capture_readout
 from ..preprocessing.features import tensor_feature_steps
 from ..preprocessing.targets import preserve_target_metadata
-from ..task import concatenate_predictions
 from ..tab_tensor import TabTensor, record_table_fallback
 from .loading import load_profile_head, network_reuse, resolve_device
 from .presets import inference_preset
 from .profiles import profile_context, profile_defaults, profile_parameters, resolve_from_defaults
-from .runtime import (
-    TabInferenceState,
-    prepare_profile_inputs,
-    profile_threads,
-)
+from .runtime import TabInferenceState, profile_threads
 
 
 def table_inference(task, *, num_contexts=1, **options):
@@ -172,38 +168,25 @@ class TabInference:
             )
         self.num_classes = num_classes
         for i, table in enumerate(self.tables):
-            inputs = prepare_profile_inputs(
-                self.name, self.task, frame, y, table.params, table.selection_seed,
-                stream=stream, context_index=i,
+            table.num_classes = num_classes
+            table.fitted = TabInferenceState.fit(
+                table.name, table.task, frame, y, table.params,
+                load_head=partial(
+                    table._load_head, readonly_modules=readonly_modules, reuse=reuse,
+                    source_head=source_head,
+                ),
+                cache_device=table.policy, threads=table.threads, seed=table.seed,
+                selection_seed=table.selection_seed, stream=stream, context_index=i,
             )
-            table.fit_inputs(
-                inputs, num_classes, readonly_modules=readonly_modules, reuse=reuse,
-                source_head=source_head,
-            )
+            table.fitted.query_limit()
         return self
 
-    def fit_inputs(self, inputs, num_classes, *, readonly_modules=(), reuse=False, source_head=None):
-        self.num_classes = num_classes
-        loaded = load_profile_head(
-            self.name,
-            self.task,
-            inputs.frame.shape,
-            self.num_classes,
-            self.params,
-            device=self.device,
-            seed=self.seed,
-            cache_device=self.policy,
-            query_limit=self.query_limit,
-            readonly_modules=readonly_modules,
-            reuse=reuse,
-            source_head=source_head,
+    def _load_head(self, shape, **options):
+        return load_profile_head(
+            self.name, self.task, shape, self.num_classes, self.params,
+            device=self.device, seed=self.seed, cache_device=self.policy,
+            query_limit=self.query_limit, **options,
         )
-        self.fitted = TabInferenceState.fit(
-            loaded, inputs, self.params, self.policy, self.threads, seed=self.seed,
-            borrowed_fold=bool(readonly_modules) or reuse,
-        )
-        self.fitted.query_limit()
-        return self
 
     @property
     def head(self):
@@ -237,21 +220,10 @@ class TabInference:
         }
 
     def _predict(self, frame, *, levels=None, point=False):
-        limit = self.fitted.query_limit()
-        # A member-first recipe handles the row windows inside the prediction.
-        with self.fitted.query_batches(limit, len(frame)) as request:
-            parts = [
-                self.fitted.predict_batch(
-                    query,
-                    self.params,
-                    phase="refit" if self.params["cache_context"] else "validation",
-                    point=point,
-                    request=request,
-                    levels=levels,
-                )
-                for query in query_parts(frame, None if request.internal_batch_size is not None else limit)
-            ]
-        return concatenate_predictions(parts)
+        return self.fitted.predict(
+            frame, self.params, limit=self.fitted.query_limit(),
+            point=point, levels=levels,
+        )
 
     def attention_readout(self, frame, *, layer, average):
         if layer is None:

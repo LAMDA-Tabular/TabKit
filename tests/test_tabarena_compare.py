@@ -167,3 +167,47 @@ def test_tabarena_full_jobs_and_leaderboard(arena_runner, tmp_path, monkeypatch)
         evaluate.comparison_rows(ctx, env, scores.iloc[:-1])
     with pytest.raises(ValueError, match="exactly once"):
         evaluate.comparison_rows(ctx, env, scores.assign(split=scores.fold))
+
+
+@pytest.mark.tabarena_cpu
+def test_beyondarena_no_cv_uses_one_refit_and_scores_the_outer_split(arena_runner, tmp_path, monkeypatch):
+    import yaml
+
+    from benchmarks.tabarena import evaluate, records
+
+    args = arena_runner.argument_parser().parse_args([
+        "--arena", "beyondarena", "--no-cv", "--datasets", "garments_worker_productivity",
+        "--cache-root", str(tmp_path / "cache"), "--output", str(tmp_path / "run"),
+        "--query-batch-size", "17",
+    ])
+    ctx, scope, splits = arena_runner.select_tasks(args)
+    model = arena_runner.benchmark_model(args)
+    jobs, yamls, limit, limits = arena_runner.build_jobs(ctx, scope, splits, model, args)
+    assert len(jobs) == len(splits) == 1
+    experiment, = yaml.safe_load(yamls["experiments.yaml"])["methods"]
+    assert experiment["type"].endswith("AGModelOuterExperiment")
+    params = experiment["model_hyperparameters"]
+    assert params["cache_context"] and params["ag.max_batch_size"] == 17
+    assert "ag.refit_hyperparameters" not in params
+
+    # The CPU job uses real split metadata without downloading the Data Foundry task.
+    monkeypatch.setattr(records, "optional_version", lambda name: "test")
+    run = arena_runner.describe_run(args, ctx, scope, model, len(jobs), limit, limits)
+    assert run["evaluation_protocol"] == "no-cv"
+    (_, split), = splits.values()
+    outer = dict(train_rows=split.num_instances_train, test_rows=split.num_instances_test,
+                 num_cpus=2, batch_plan=None)
+    result = dict(metric="rmse", metric_error=0.25, time_train_s=1.5, time_infer_s=0.1,
+                  task_metadata={"split_idx": 0}, lite_outer_fit=outer)
+    monkeypatch.setattr(ctx, "run_job", lambda job, **kwargs: [result])
+    arena_runner.run_jobs(ctx, jobs, splits, run, yamls, args)
+    scores = pd.read_csv(args.output / "scores.csv")
+    row = scores.iloc[0]
+    assert row.task_type == "temporal" and row.n_train == split.num_instances_train
+    assert row.n_test == split.num_instances_test and row.n_val == row.num_bag_folds_fitted == 0
+    assert row.fit_s_1k == pytest.approx(1500 / row.mean_n_train)
+    assert row.infer_s_1k == pytest.approx(100 / row.mean_n_test)
+    rows = evaluate.comparison_rows(ctx, run, scores)
+    assert "metric_error_val" not in rows and "no-cv" in rows.method.iloc[0]
+    with pytest.raises(ValueError, match="same evaluation protocol"):
+        evaluate.comparison_rows(ctx, run, scores.assign(evaluation_protocol=ctx.validation_protocol.key()))

@@ -3,7 +3,7 @@
 import torch
 
 from ...modeling_outputs import FeatureSite
-from ...modeling_utils import SupportSetPredictionMixin, TabModel
+from ...modeling_utils import OptionalCacheMixin, TabModel
 from .._table_views import with_table_views
 from .configuration_sap_rpt_oss import SAPRPTOSSConfig
 from .constants import QUANTILE_DIMENSION_DEFAULT
@@ -94,7 +94,7 @@ class SAPRPTOSSBackbone(TabModel):
         return model.to(device=device, dtype=dtype)
 
 
-class _SAPRPTTaskHead(SupportSetPredictionMixin, SAPRPTOSSBackbone):
+class _SAPRPTTaskHead(OptionalCacheMixin, SAPRPTOSSBackbone):
     tensor_query_requires = {}
 
     def encode_support(self, support, labels):
@@ -116,21 +116,18 @@ class _SAPRPTTaskHead(SupportSetPredictionMixin, SAPRPTOSSBackbone):
     def forward(self, data):
         return self.network(data, self.task == "regression")
 
-    @with_table_views
-    def prepare_support(self, x, y, *, categorical_columns=None, recipe="official", query_chunk_size=None):
-        from .processing_sap_rpt_oss import prepare_support
-
-        return prepare_support(self, x, y, categorical_columns, recipe, query_chunk_size)
-
     supports_member_cache = True
 
     @with_table_views
-    def prepare_context(self, x, y, *, categorical_columns=None, recipe="official",
-                        query_chunk_size=None, stream_from_cpu=False):
+    def prepare_context(
+        self, x, y, *, categorical_columns=None, recipe="official",
+        query_chunk_size=None, cache=True, stream_from_cpu=False,
+    ):
         from .processing_sap_rpt_oss import prepare_support
 
         fitted = prepare_support(self, x, y, categorical_columns, recipe, query_chunk_size)
-        fitted.kind = fitted._state.build_cache(stream_from_cpu)
+        if cache:
+            fitted.kind = fitted._state.build_cache(stream_from_cpu)
         return fitted
 
 

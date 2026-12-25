@@ -35,6 +35,7 @@
 
 ## 📢 News
 
+- **Dec 25, 2026** — [TabKit 0.1.1](https://github.com/LAMDA-Tabular/TabKit/releases/tag/v0.1.1) brings [streaming context selection](docs/inference.md#sample-a-stream), [out-of-fold predictions](docs/extensions/oof.md) and [memory-aware batching](docs/runtime.md#batching) to the table API.
 - **Dec 22, 2026** — Added [EXAONE-Tabular-1.5](docs/model-cards/exaone-tabular-1.5.md) for classification and regression.
 - **Dec 17, 2026** — The new [Trainer](docs/trainer.md) supports [pretraining from scratch](docs/develop-a-model.md) and [fine-tuning pretrained models](docs/finetuning.md).
 - **Dec 15, 2026** — New [extensions](docs/extensions/README.md) cover model interpretation, unsupervised learning, many-class classification and TabEBM.
@@ -186,6 +187,8 @@ for name in ("Kumo-Small", "Lattice-tiny"):
 ```
 
 Here `fit` prepares the labeled rows as context and keeps the weights fixed. Use `predict_proba` for probabilities in `model.classes_` order. For [regression](examples/regression.py), set `task="regression"` and supply a numerical target.
+
+TabKit uses each model's default ensemble. Pass `num_estimators=1` to `from_name` to [run a single member](docs/inference.md#single-member-and-ensemble-inference).
 
 ### Pretrain a model from scratch
 

@@ -100,11 +100,16 @@ class TabPFNTaskMixin(SupportSetPredictionMixin):
         )
         return scores.transpose(0, 1)
 
-    def prepare_support(self, x, y, *, categorical_columns=None, recipe=None):
-        return self._prepare_table(x, y, categorical_columns, recipe)
+    @staticmethod
+    def fitted_support_options(options, *, borrowed):
+        return {**options, "exclusive_network": True}
 
-    def prepare_exclusive_support(self, x, y, *, categorical_columns=None, recipe=None):
-        return self._prepare_table(x, y, categorical_columns, recipe, exclusive=True)
+    def prepare_support(
+        self, x, y, *, categorical_columns=None, recipe=None, exclusive_network=False
+    ):
+        return self._prepare_table(
+            x, y, categorical_columns, recipe, exclusive=exclusive_network
+        )
 
     def prepare_context(
         self, x, y, *, categorical_columns=None, stream_from_cpu=False, recipe=None

@@ -10,7 +10,7 @@ import torch
 from torch import nn
 
 from ...modeling_outputs import FeatureSite
-from ...modeling_utils import SupportSetPredictionMixin, TabModel
+from ...modeling_utils import OptionalCacheMixin, TabModel
 from ...nn.attention import configure_attention_layer, group_setting
 from ...nn.rotary import RotaryEmbedding
 from ...postprocessing import QuantileToDistribution
@@ -272,7 +272,7 @@ class LatticeBackbone(TabModel):
         return self.network.query_embeddings(x, y, stage, cat_mask=cat_mask)
 
 
-class _LatticeHead(QuantileSupportMixin, SupportSetPredictionMixin, LatticeBackbone):
+class _LatticeHead(QuantileSupportMixin, OptionalCacheMixin, LatticeBackbone):
     default_cache_mode = "auto"
 
     @staticmethod
@@ -302,27 +302,19 @@ class _LatticeHead(QuantileSupportMixin, SupportSetPredictionMixin, LatticeBackb
             inference_config=stage_config(x.device, (y.size(1), x.size(-1))),
         )
 
-    def prepare_support(
-        self, x, y, *, categorical_columns=None, recipe=None, **options
-    ):
-        from .processing_lattice import prepare_table_context
-
-        return prepare_table_context(
-            self, x, y, categorical_columns, cached=False, recipe=recipe, **options
-        )
-
-    def prepare_validation_support(self, x, y, *, recipe="official", **options):
-        if recipe == "official":
-            options["reuse_network"] = True
-        return self.prepare_support(x, y, recipe=recipe, **options)
+    @staticmethod
+    def fitted_support_options(options, *, borrowed):
+        if borrowed and options.get("recipe", "official") == "official":
+            return {**options, "recipe": "official", "reuse_network": True}
+        return options
 
     def prepare_context(
-        self, x, y, *, categorical_columns=None, recipe=None, **options
+        self, x, y, *, categorical_columns=None, cache=True, recipe=None, **options
     ):
         from .processing_lattice import prepare_table_context
 
         return prepare_table_context(
-            self, x, y, categorical_columns, cached=True, recipe=recipe, **options
+            self, x, y, categorical_columns, cached=cache, recipe=recipe, **options
         )
 
 

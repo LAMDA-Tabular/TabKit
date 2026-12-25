@@ -334,6 +334,7 @@ class LoadedHead:
     sizing: ServingBatchSizing | None = None
     auto_query_rows: bool = False
     member_context_rows: int | None = None
+    borrowed: bool = False
 
 
 def load_profile_head(
@@ -427,4 +428,7 @@ def load_profile_head(
             head.config = replace(
                 head.config, estimator_batch_size=plan.member_batch_size
             )
-    return LoadedHead(head, plan, cost, query_limit == "auto", sampled_rows)
+    return LoadedHead(
+        head, plan, cost, query_limit == "auto", sampled_rows,
+        borrowed=bool(readonly_modules) or reuse,
+    )

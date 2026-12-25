@@ -8,7 +8,7 @@ from torch.nn import functional as F
 from ...activation_offload import MemoryEstimator
 from ...batching import chunk_memory_limit, cuda_available_bytes, predict_chunks
 from ...context import PreparedContext, icl_cache_mode
-from ...modeling_utils import SupportSetPredictionMixin, TabModel
+from ...modeling_utils import OptionalCacheMixin, TabModel
 from ...nn.attention import (
     DEFAULT_FP8_MIN_CONTEXT,
     configure_attention_layer,
@@ -341,7 +341,7 @@ class TabSwiftBackbone(TabModel):
         return self.network.encode_rows(x)[:, y.shape[1] :]
 
 
-class _TabSwiftHead(SupportSetPredictionMixin, TabSwiftBackbone):
+class _TabSwiftHead(OptionalCacheMixin, TabSwiftBackbone):
     tensor_query_requires = {}
     supports_member_cache = True
 
@@ -383,16 +383,6 @@ class _TabSwiftHead(SupportSetPredictionMixin, TabSwiftBackbone):
             use_amp=self.config.use_amp,
         )
 
-    def prepare_support(
-        self, x_context, y_context, *, categorical_columns=None, **options
-    ):
-        from .processing_tabswift import TabSwiftSupport
-
-        state = TabSwiftSupport(
-            self, x_context, y_context, categorical_columns, **options
-        )
-        return PreparedContext(state, kind="support", rows=len(x_context), owner=self)
-
     @torch.no_grad()
     def prepare_context(
         self,
@@ -401,6 +391,7 @@ class _TabSwiftHead(SupportSetPredictionMixin, TabSwiftBackbone):
         *,
         categorical_columns=None,
         stream_from_cpu=False,
+        cache=True,
         cache_mode="auto",
         **options,
     ):
@@ -409,8 +400,7 @@ class _TabSwiftHead(SupportSetPredictionMixin, TabSwiftBackbone):
         state = TabSwiftSupport(
             self, x_context, y_context, categorical_columns, **options
         )
-        mode = self._cache_mode(cache_mode)
-        kind = state.build_cache(stream_from_cpu, mode)
+        kind = state.build_cache(stream_from_cpu, self._cache_mode(cache_mode)) if cache else "support"
         return PreparedContext(state, kind=kind, rows=len(x_context), owner=self)
 
 

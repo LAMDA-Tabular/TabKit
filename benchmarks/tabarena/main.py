@@ -69,7 +69,9 @@ def argument_parser():
     sources = parser.add_mutually_exclusive_group()
     sources.add_argument("--weights-dir", type=Path)
     sources.add_argument("--hub-weights", type=json_object, help="HubWeights options as JSON")
-    parser.add_argument("--no-cv", action="store_true", help="One fit per outer training split")
+    parser.add_argument(
+        "--no-cv", action="store_true", help="Skip inner validation and fit once per outer split in either arena"
+    )
     parser.add_argument("--official-batch-size", type=int, help="Batch limit for supported upstream adapters")
     parser.add_argument("--validation-query-batch-size", type=batch_size)
     parser.add_argument("--memory-budget-gib", type=float)
@@ -91,8 +93,8 @@ def argument_parser():
 
 def select_tasks(args):
     beyond = args.arena == "beyondarena"
-    if beyond and (args.no_cv or args.resume or args.continue_on_error or args.defer_datasets):
-        raise ValueError("BeyondArena requires official validation. No-CV and recovery apply to TabArena only.")
+    if beyond and (args.resume or args.continue_on_error or args.defer_datasets):
+        raise ValueError("Recovery options apply to TabArena only.")
     if args.strict_attention and args.backend != "native":
         raise ValueError("--strict-attention requires --backend native")
     if not beyond and args.subset == "all":

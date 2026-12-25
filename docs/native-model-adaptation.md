@@ -114,7 +114,7 @@ Choose the smallest component that matches the computation. A variant can reuse 
 | Processing | Set `processing_defaults`, `transform_option` and `InferencePreset.tensor_input`. Fit [encoders](../src/tabkit/preprocessing/sklearn.py) and [views](../src/tabkit/preprocessing/transforms.py) on support rows. Preserve query gradients in `transform_tensor`. |
 | Members | Declare `member_fields`, `member_choices` and `members_with_preprocessing()`. Preserve [member order](../src/tabkit/preprocessing/ensemble.py) and [column permutations](../src/tabkit/preprocessing/column_ops.py) across joint and cached calls. |
 | Pooling | Set `output_defaults()`, `fixed_native_outputs` and `reducer_requires_views`. Pass `member_reducer` to [postprocessing](../src/tabkit/postprocessing.py). Test output changes independently. |
-| Context | Use `predict` for joint inference, `prepare_support` for support data and `prepare_context` for [reusable state](architecture.md#choose-a-reusable-context). Cache only query-independent, repeatable results. |
+| Context | Choose a [context mode and mixin](architecture.md#choose-a-reusable-context). Implement one builder for cached and uncached queries when they share a recipe. Cache only query-independent state. |
 | Scheduling | Enable `independent_queries` only when safe. Declare `serving_batch_sizing` and reuse [batch planning](../src/tabkit/batching.py), [member transfers](../src/tabkit/member_cache.py) and [CPU scheduling](../src/tabkit/inference/threads.py). |
 
 ### Reusable query inputs
