@@ -301,6 +301,14 @@ class TabSwiftNetwork(nn.Module):
 
 
 class TabSwiftBackbone(TabModel):
+    component_paths = {
+        "feature_encoder": "network.x_linear",
+        "icl_predictor": "network.icl_predictor",
+        "head": {
+            "classification": "network.icl_predictor.decoder",
+            "regression": "network.icl_predictor.reg_decoder",
+        },
+    }
     config_class = TabSwiftConfig
     supports_input_grad = True
     icl_layer_path = "network.icl_predictor.tf_icl.blocks"

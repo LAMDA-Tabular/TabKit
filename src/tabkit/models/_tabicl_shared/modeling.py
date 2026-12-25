@@ -11,6 +11,7 @@ from ...nn.attention import configure_attention_layer
 from ...nn._backends import configure_operators
 from ...stage_batching import EncoderStages
 from .._quantile_icl import QuantileSupportMixin
+from . import TABICL_COMPONENTS
 from .network import TabICLNetwork
 from .processing import TabICLContext
 
@@ -18,6 +19,7 @@ from .processing import TabICLContext
 class TabICLFamilyBackbone(TabModel):
     """Each generation supplies its checkpoint configuration and shared network options."""
 
+    component_paths = TABICL_COMPONENTS
     network_class = TabICLNetwork
     supports_input_grad = True
     default_cache_mode = None

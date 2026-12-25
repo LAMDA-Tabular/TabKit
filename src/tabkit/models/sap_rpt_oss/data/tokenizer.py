@@ -64,7 +64,7 @@ class Tokenizer:
             values = values.values
         return torch.tensor(np.where(np.isnan(values), np.array(0), values + 1))
 
-    def standard_scale_column(self, y_train: pd.DataFrame, y_test: pd.DataFrame):
+    def standard_scale_column(self, y_train: pd.DataFrame, y_test: pd.DataFrame, *, stats=None):
         """
         Expects input to be a dataframe with just one column, and returns the column standardized as flat numpy array,
         plus mean and std as torch tensors.
@@ -83,6 +83,8 @@ class Tokenizer:
 
         scaler = StandardScaler()
         transformed_train_data = scaler.fit_transform(train_data)
+        if stats is not None:
+            stats.extend((vmin, vmax, scaler.mean_[0], scaler.scale_[0]))
         transformed_test_data = scaler.transform(test_data)
         labels = np.concatenate([transformed_train_data, transformed_test_data])[:, 0]
         target_mean = scaler.mean_[0]
@@ -281,7 +283,7 @@ class Tokenizer:
             clipped_values = np.clip(array_values, min_value - 1, max_value + 1)
         return pd.Series(clipped_values, index=column_values.index)
 
-    def process_features(self, X_context, X_query, data):
+    def process_features(self, X_context, X_query, data, *, numeric_stats=None):
         total_length = len(X_context) + len(X_query)
         for column_index, c in enumerate(X_context.columns):
             str_dtype = self.convert_type_(X_context, X_query, c)
@@ -317,8 +319,12 @@ class Tokenizer:
                     col_mean_value = context_values.mean()
                     context_values = context_values.fillna(value=col_mean_value)
                     query_values = query_values.fillna(value=col_mean_value)
-                    col_values_normalized, _, _ = self.standard_scale_column(context_values.to_frame(),
-                                                                             query_values.to_frame())
+                    stats = None
+                    if numeric_stats is not None:
+                        stats = numeric_stats[c] = [col_mean_value]
+                    col_values_normalized, _, _ = self.standard_scale_column(
+                        context_values.to_frame(), query_values.to_frame(), stats=stats
+                    )
                     data['number_normalized'][:, column_index] = torch.tensor(col_values_normalized)
                 else:
                     column_labels_lower_bin = np.zeros(total_length, dtype=int)
@@ -337,7 +343,7 @@ class Tokenizer:
         return data
 
     def __call__(self, X_context: pd.DataFrame, y_context: pd.DataFrame, X_query: pd.DataFrame, y_query: pd.DataFrame,
-                 classification_or_regression):
+                 classification_or_regression, *, numeric_stats=None):
 
         # Drop columns that are entirely null in the training indices
         # (for numeric columns, it causes a crash; for categorical ones, it might work, but it's likely not worth it)
@@ -366,6 +372,6 @@ class Tokenizer:
             data['number_percentile_delta'] = torch.zeros((total_length, num_columns), dtype=torch.float32)
 
         data, labels, label_classes = self.process_target(data, y_context, y_query, classification_or_regression)
-        data = self.process_features(X_context, X_query, data)
+        data = self.process_features(X_context, X_query, data, numeric_stats=numeric_stats)
 
         return data, torch.tensor(labels), label_classes

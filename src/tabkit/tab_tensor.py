@@ -56,6 +56,36 @@ def _category_dtype(left, right):
     return None
 
 
+def _numeric_category_codes(col, vocabulary):
+    """Search fitted numeric levels, preserving the declared order of a pandas index."""
+    order = None
+    if isinstance(vocabulary, torch.Tensor):
+        levels = vocabulary  # Sorted by category_histogram.
+    elif (
+        isinstance(vocabulary, pd.Index) and isinstance(vocabulary.dtype, np.dtype)
+        and vocabulary.dtype.kind in "bif" and vocabulary.dtype.itemsize <= 8
+        and vocabulary.dtype.isnative and vocabulary.is_unique and not vocabulary.hasnans
+    ):
+        levels = torch.from_numpy(vocabulary.to_numpy(copy=True))
+        if not vocabulary.is_monotonic_increasing:
+            levels, order = levels.sort()
+    else:
+        return None
+
+    dtype = _category_dtype(col.values.dtype, levels.dtype)
+    if dtype is None:
+        return None
+    if not len(levels):
+        return torch.full_like(col.values, -1, dtype=torch.long)
+    values = col.values.detach().to(dtype).contiguous()
+    levels = levels.to(values)
+    ids = torch.searchsorted(levels, values).clamp_max_(len(levels) - 1)
+    unknown = col.null_mask() | (values != levels[ids])
+    if order is not None:
+        ids = order.to(values.device)[ids]
+    return ids.masked_fill(unknown, -1)
+
+
 def vocabulary_index(levels):
     """Convert only the vocabulary when a query needs pandas label matching."""
     if isinstance(levels, torch.Tensor):
@@ -918,24 +948,27 @@ class TabTensor:
     def category_codes(self, name, vocabulary, *, label_transform=None):
         """Align local category IDs with the context vocabulary. Unknowns map to -1."""
         col = self._by_name[name]
-        if isinstance(vocabulary, torch.Tensor):
-            dtype = _category_dtype(col.values.dtype, vocabulary.dtype)
-            if (
-                col.vocabulary is None and col.kind != "datetime" and label_transform is None
-                and dtype is not None
-            ):
-                levels = vocabulary.to(self.device, dtype=dtype)
-                if not len(levels):
-                    return col.values.new_full((len(self),), -1, dtype=torch.long)
-                values = col.values.detach().to(dtype).contiguous()
-                ids = torch.searchsorted(levels, values).clamp_max_(len(levels) - 1)
-                return ids.masked_fill(col.null_mask() | (values != levels[ids]), -1)
-            vocabulary = vocabulary_index(vocabulary)
+        if col.vocabulary is not None and col.vocabulary is vocabulary and label_transform is None:
+            return col.values
+        if col.vocabulary is None and col.kind != "datetime" and label_transform is None:
+            codes = _numeric_category_codes(col, vocabulary)
+            if codes is not None:
+                return codes
+        vocabulary = vocabulary_index(vocabulary)
         col = col.dictionary()
         labels = col.vocabulary if label_transform is None else col.vocabulary.map(label_transform)
         # Only the (typically small) dictionary is mapped on the host.
         mapping = np.append(vocabulary.get_indexer(labels), -1)
         return torch.as_tensor(mapping, device=self.device)[col.values]
+
+    def category_matrix(self, vocabularies, *, label_transform=None):
+        """Encode columns in mapping order using pandas indices or sorted tensor levels."""
+        if not vocabularies:
+            return torch.empty((len(self), 0), device=self.device, dtype=torch.long)
+        return torch.stack([
+            self.category_codes(name, levels, label_transform=label_transform)
+            for name, levels in vocabularies.items()
+        ], dim=1)
 
     def episode_codes(self, name, query):
         """Encode support then query using first-observed support IDs and -1 for unknowns."""

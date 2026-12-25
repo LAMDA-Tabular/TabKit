@@ -9,6 +9,15 @@ from .weights import read_lightpfn_checkpoint
 
 
 class LightPFNFamilyBackbone(ReleasedTabBackbone):
+    component_paths = {
+        "column_encoder": "network.col",
+        "row_encoder": "network.row",
+        "icl_predictor": "network.icl",
+        "head": {
+            "classification": "network.decoder",
+            "regression": "network.reg.head",
+        },
+    }
     tensor_query_requires = {}
     supports_training = True
     feature_embedding_site = FeatureSite("network.refine")

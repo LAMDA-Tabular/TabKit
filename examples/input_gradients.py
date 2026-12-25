@@ -17,11 +17,8 @@ def main():
     parser.add_argument("--device", default="cpu")
     args = parser.parse_args()
 
-    info = tk.model_info(args.model)
-    if "tensor_query" not in info["capabilities_by_task"].get("classification", ()):
-        parser.error(f"{args.model} does not support differentiable classification queries")
-    options = info["native"]["tensor_query_requires"].get("classification", {})
-    model = tk.AutoModel.from_name(args.model, task="classification", device=args.device, **options)
+    base = tk.AutoModel.from_name(args.model, task="classification", device=args.device)
+    model = base.recipe.for_tensor_query().build()
 
     x, y = load_wine(return_X_y=True, as_frame=True)
     x_train, x_test, y_train, _ = train_test_split(x, y, stratify=y, random_state=42)

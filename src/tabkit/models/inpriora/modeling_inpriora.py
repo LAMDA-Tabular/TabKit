@@ -280,6 +280,12 @@ class InprioraNetwork(nn.Module):
 
 
 class InprioraBackbone(TabModel):
+    component_paths = {
+        "column_encoder": "network.column_stage",
+        "row_encoder": "network.row_mixer",
+        "icl_predictor": "network.icl_stage",
+        "head": "network.icl_stage.head",
+    }
     supports_input_grad = True
     config_class = InprioraConfig
 

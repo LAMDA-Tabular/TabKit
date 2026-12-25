@@ -83,6 +83,12 @@ def _refresh_projections(head, incompatible_keys=None):
 
 
 class Causilo15Backbone(CausiloTaskHead):
+    component_paths = {
+        "column_encoder": "network.columns",
+        "row_encoder": "network.row",
+        "icl_predictor": "network.prediction",
+        "head": "network.prediction.head",
+    }
     row_embedding_site = ("network.prediction.head", 0)
     feature_embedding_site = FeatureSite("network.columns.layers.-1", columns_first=True)
     icl_layer_path = "network.prediction.layers"

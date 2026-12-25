@@ -16,6 +16,7 @@ from ...nn.rotary import RotaryEmbedding
 from ...postprocessing import QuantileToDistribution
 from .._quantile_icl import QuantileSupportMixin
 from .._tabicl_shared.network import TabICLNetworkBase
+from .._tabicl_shared import TABICL_COMPONENTS
 from .configuration_lattice import (
     LatticeArchitecture,
     LatticeConfig,
@@ -226,6 +227,7 @@ class LatticeNetwork(TabICLNetworkBase):
 
 
 class LatticeBackbone(TabModel):
+    component_paths = TABICL_COMPONENTS
     supports_input_grad = True
     config_class = LatticeConfig
     uses_categorical_mask = True

@@ -70,6 +70,12 @@ def test_support_and_compact_cache_replay(monkeypatch, task):
         monkeypatch.setattr(processing, "host_memory_budget", lambda budget=budget: budget)
         with head.prepare_context(x, y, stream_from_cpu=True) as cache, query_batch_limit(3):
             sizes.append(cache.cache_bytes)
+            a = torch.tensor(query["a"].values, requires_grad=True)
+            table = tk.TabTensor.from_pandas(query).with_numeric_columns({"a": a})
+            scores = cache.predict_tensor(table).scores
+            np.testing.assert_allclose(scores.detach(), expected, rtol=2e-5, atol=2e-5)
+            grad, = torch.autograd.grad(scores.flatten()[0], a)
+            assert grad.isfinite().all() and grad[0] != 0
             np.testing.assert_allclose(predict(cache), expected, rtol=2e-5, atol=2e-5)
     assert 0 < sizes[1] < sizes[0]
 

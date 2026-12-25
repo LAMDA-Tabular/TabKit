@@ -19,6 +19,12 @@ from .processing_tabsil_1_5 import TabSilTable
 
 
 class TabSil15Backbone(SupportSetPredictionMixin, TabModel):
+    component_paths = {
+        "feature_encoder": "network.cell_encoder",
+        "column_encoder": "network.column_blocks",
+        "row_encoder": "network.row_blocks",
+        "head": "network.heads",
+    }
     tensor_query_requires = {}
     supports_input_grad = True
     feature_embedding_site = FeatureSite("network.cell_encoder")

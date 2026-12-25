@@ -107,9 +107,9 @@ def check_inference(name, task, *, weights=None, **options):
 
 def check_tensor_query(name, task, *, weights=None):
     native = tk.model_info(name)["native"]
-    options = native["tensor_query_requires"].get(task, {})
+    options = {}
     if native["independent_queries"]:
-        options = {**options, "query_batch_size": 3}
+        options["query_batch_size"] = 3
     generator = torch.Generator().manual_seed(6)
     x = torch.randn(32, 5, generator=generator)
     q = torch.randn(5, 5, generator=generator)
@@ -118,11 +118,11 @@ def check_tensor_query(name, task, *, weights=None):
         y = (torch.arange(len(x)) % 3) * 3 + 5
     else:
         y = torch.randn(len(x), generator=generator)
-        options = {**options, "target_transform": ("asinh", "standard")}
+        options["target_transform"] = ("asinh", "standard")
     model = tk.AutoModel.from_name(
         name, task=task, weights=weights, device="cpu", n_jobs=1,
         num_estimators=2, **options,
-    ).fit(x, y)
+    ).recipe.for_tensor_query().build().fit(x, y)
     expected = model.predict_proba(q) if classification else model.predict(q)
     q.requires_grad_()
     with tk.record_inference() as trace:

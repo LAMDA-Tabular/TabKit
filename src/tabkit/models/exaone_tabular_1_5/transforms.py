@@ -109,6 +109,10 @@ def _power_map(logm: torch.Tensor, slog: torch.Tensor, a: torch.Tensor) -> torch
     branch.  ``a`` broadcasts against the leading axes of the table.
     """
     t = torch.addcmul(logm, slog, (a - 1.0)[..., None])
+    if t.requires_grad:
+        # At t=0 the continuous limit of expm1(t)/t is one.
+        zero = t == 0
+        return torch.where(zero, 1.0, torch.expm1(t) / t.masked_fill(zero, 1.0)) * slog
     g = torch.expm1(t)
     g.div_(t)
     torch.nan_to_num_(g, nan=1.0, posinf=_INF, neginf=-_INF)
@@ -211,11 +215,17 @@ def power_apply(
     a: torch.Tensor,
     mean_g: torch.Tensor,
     sd_g: torch.Tensor,
-    out: torch.Tensor,
+    out: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Apply the power transform while preserving NaNs."""
-    logm = torch.log1p(x.abs())
-    slog = torch.sign(x).mul_(logm)
+    if x.requires_grad:
+        # Preserve the slope of the signed logarithm at zero.
+        sign = torch.where(x >= 0, 1.0, -1.0)
+        logm = torch.log1p(x * sign)
+        slog = sign * logm
+    else:
+        logm = torch.log1p(x.abs())
+        slog = torch.sign(x).mul_(logm)
     g = _power_map(logm, slog, a)
     del logm, slog
     g.sub_(mean_g[:, None]).div_(sd_g[:, None])
@@ -250,14 +260,15 @@ def robust_apply(
     x: torch.Tensor,
     med: torch.Tensor,
     d: torch.Tensor,
-    out: torch.Tensor,
+    out: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Robust scaling followed by the saturating clip."""
     z = torch.sub(x, med[:, None]).div_(d[:, None])
     t = z / SAT_BOUND
     tt = torch.addcmul(torch.ones((), dtype=t.dtype, device=t.device), t, t)
     sat = torch.isinf(tt)
-    res = t.div_(tt.sqrt_()).mul_(SAT_BOUND)
+    res = t.div(tt.sqrt_()) if t.requires_grad else t.div_(tt.sqrt_())
+    res.mul_(SAT_BOUND)
     return torch.where(sat, torch.sign(z).mul_(SAT_BOUND), res, out=out)
 
 
@@ -298,3 +309,18 @@ def sigma_apply_(u: torch.Tensor, lo: torch.Tensor, hi: torch.Tensor) -> torch.T
     lower = torch.sub(lo[..., None], soft)
     soft.add_(hi[..., None])
     return torch.clamp(u, lower, soft, out=u)
+
+
+def query_views(x, std, power, robust, bounds):
+    """Apply fitted views without overwriting tensors saved for backward."""
+    def on_device(stats):
+        return (value.to(x.device) for value in stats)
+
+    mu, scale = on_device(std)
+    missing = x.isnan()
+    x = ((x.masked_fill(missing, 0) - mu[:, None]) / scale[:, None]).clamp(-HARD_BOUND, HARD_BOUND)
+    views = torch.stack((x, power_apply(x, *on_device(power)), robust_apply(x, *on_device(robust))))
+    lo, hi = on_device(bounds)
+    soft = torch.log1p(views.abs())
+    views = views.clamp(lo[..., None] - soft, hi[..., None] + soft)
+    return views.masked_fill(missing, torch.nan).float()

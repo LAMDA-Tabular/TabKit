@@ -48,6 +48,12 @@ class KumoNetwork(ProjectedCacheNetwork):
 
 
 class KumoModel(TabModel):
+    component_paths = {
+        "row_encoder": "network.row_embedding",
+        "row_projection": "network.row_project",
+        "icl_predictor": "network.icl_block",
+        "head": "network.head",
+    }
     supports_input_grad = True
     supports_missing_values = True
     config_class = KumoConfig

@@ -66,6 +66,11 @@ class TabFMNetwork(ProjectedCacheNetwork):
 
 
 class TabFMBackbone(TabModel):
+    component_paths = {
+        "row_encoder": "network.row_embedding",
+        "icl_predictor": "network.icl_block",
+        "head": "network.icl_block.head",
+    }
     supports_input_grad = True
     config_class = TabFMConfig
     uses_categorical_mask = True

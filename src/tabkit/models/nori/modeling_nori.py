@@ -12,6 +12,11 @@ from .configuration_nori import NoriConfig
 class NoriBackbone(TabModel):
     """Return query-row representations from the local FeaturesTransformer."""
 
+    component_paths = {
+        "feature_encoder": "network.encoder_x",
+        "icl_predictor": "network.transformer_encoder",
+        "head": "network.reg_y_decoder",
+    }
     supports_input_grad = True
     config_class = NoriConfig
 

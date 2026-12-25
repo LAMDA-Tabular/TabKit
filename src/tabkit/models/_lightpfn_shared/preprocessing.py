@@ -6,7 +6,7 @@ from numbers import Integral
 import numpy as np
 import pandas as pd
 
-from ...preprocessing.columns import encoded_feature_matrix, host_numeric_blocks
+from ...preprocessing.columns import host_numeric_blocks, ordinal_array
 from ...tab_tensor import TabTensor
 
 AUTO_MAX_LEVELS = 20
@@ -42,23 +42,16 @@ def fit_categories(X):
 def encode_frame(X, categories, origins=None, shift=None):
     """Encode both releases in original column order, retaining unknowns as NaN."""
     if isinstance(X, TabTensor):
-        positions = {name: i for i, name in enumerate(X.columns)}
-        special = {X.columns[i] for i in categories.keys() | (origins or {}).keys()}
-
-        def encode(table, name):
-            i = positions[name]
-            if i not in categories:
-                return shift(table.series(name), origins[i])
-            codes = (
-                table.category_codes(name, categories[i])
-                .cpu()
-                .numpy()
-                .astype(np.float32)
-            )
-            codes[codes < 0] = np.nan
-            return codes
-
-        return encoded_feature_matrix(X, special, encode)
+        vocab = {X.columns[i]: levels for i, levels in categories.items()}
+        offsets = {}
+        for i, (kind, origin) in (origins or {}).items():
+            name = X.columns[i]
+            if kind == "offset":
+                offsets[name] = origin
+            else:
+                # Datetimes use elapsed seconds in the publisher's recipe.
+                X = X.with_numeric_columns({name: shift(X.series(name), (kind, origin))})
+        return ordinal_array(X, vocab, offsets=offsets)
 
     out = np.empty(X.shape, dtype=np.float32)
     numeric = [

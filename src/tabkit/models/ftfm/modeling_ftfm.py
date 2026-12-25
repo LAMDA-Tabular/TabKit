@@ -365,6 +365,10 @@ class TensorContext(NamedTuple):
 
 class FTFMBackbone(TabModel):
     """FTFM-1 row representations for prepared numeric tensors of shape (B, N, F)."""
+    component_paths = {
+        "feature_encoder": "embedder",
+        "head": "readout",
+    }
     supports_input_grad = True
     feature_embedding_site = FeatureSite("readout.norm_cells")
     row_embedding_site = ("readout.norm_out", None)

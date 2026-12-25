@@ -19,6 +19,15 @@ from .configuration_tabh2o import V11_ARCHITECTURE, TabH2OConfig
 
 
 class TabH2OBackbone(ReleasedTabBackbone):
+    component_paths = {
+        "column_encoder": "network.col_embedder",
+        "row_encoder": "network.row_interactor",
+        "icl_predictor": "network.icl_predictor",
+        "head": {
+            "classification": "network.icl_predictor.cls_decoder",
+            "regression": "network.icl_predictor.reg_decoder",
+        },
+    }
     feature_embedding_site = FeatureSite("network", columns_first=True, explicit=True)
     icl_layer_path = "network.icl_predictor.tf_icl.blocks"
     attention_readouts = {"last_icl": icl_layer_path + ".-1.attn"}

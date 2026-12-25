@@ -5,6 +5,7 @@ Use a [table estimator](inference.md) for preprocessing, ensembling and predicti
 | Goal | API |
 |---|---|
 | Run encoded tables through one ensemble member | [`forward_tables`](#run-a-single-member) |
+| Inspect or swap a network stage | [Model components](#model-components) |
 | Reuse one member's support across query batches | [`encode_support` and `decode_query`](#reuse-encoded-support) |
 | Process tasks with different shapes | [`forward_batch`](#batch-independent-tables) |
 | Inspect hidden states or feature embeddings | [`TabModelOutput`](#structured-outputs) |
@@ -32,6 +33,39 @@ with restored.prepare_context(X.iloc[:-10], y.iloc[:-10]) as context:
 ```
 
 One frozen network can serve independent tables. Each `prepare_context` handle owns its table state. Release it with `with` or `close()`. Rebuild contexts after changing devices, precision or weights.
+
+## Model components
+
+Use `head.components` to find a stage by role. Every built-in task head exposes `icl_layers` and `head`. Depending on the architecture, you may also see `feature_encoder`, `column_encoder`, `row_encoder` and `icl_predictor`. These are references to the registered PyTorch modules. The original checkpoint keys are unchanged.
+
+For example, to scale the logits of a single Kumo member, wrap its prediction head and restore it after the experiment.
+
+```python
+import torch
+import tabkit as tk
+
+head = tk.AutoModelForTabClassification.from_native_checkpoint("Kumo-Small").eval()
+print(head.components.keys())
+
+class ScaleLogits(torch.nn.Module):
+    def __init__(self, original):
+        super().__init__()
+        self.original = original
+
+    def forward(self, hidden):
+        return self.original(hidden) / 1.5
+
+device = next(head.parameters()).device
+x = torch.randn(1, 20, 4, device=device)
+y = torch.arange(16, device=device)[None] % 3
+original = head.replace_component("head", ScaleLogits(head.components["head"]))
+try:
+    logits = head.forward_tables(x, y)
+finally:
+    head.replace_component("head", original)
+```
+
+Rebuild prepared contexts after replacement. A new component must match the original stage's call signature, tensor layout, device, dtype and cache contract. For example, some predictors also implement support encoding. If a custom module changes the architecture, provide its implementation when reloading weights.
 
 ## Run a single member
 
@@ -125,7 +159,7 @@ print(out.kind, out.scores.shape, out.row_embeddings.shape)
 print(len(out.row_hidden_states), out.feature_axis, out.feature_embeddings.shape)
 ```
 
-Use `from_columns` when features already live in separate tensors. Columns retain their original dtypes and share a device. A boolean missing mask marks null entries. Integer codes with a vocabulary use `-1` for missing values. The processor aligns query codes to the support vocabulary and assigns `-1` to unseen categories.
+Use `from_columns` when features already live in separate tensors. Columns retain their original dtypes and share a device. A boolean missing mask marks null entries. Integer codes with a vocabulary use `-1` for missing values. The processor aligns query codes to the support vocabulary and assigns `-1` to unseen categories. To get the aligned integer matrix directly, pass the fitted label indices to `table.category_matrix(vocabularies)`. The result follows the mapping order on the table device.
 
 ```python
 table = tk.TabTensor.from_columns(
@@ -171,18 +205,15 @@ All built-in heads provide row embeddings and hidden states. TabDPT variants and
 
 ### Differentiate an ensemble prediction
 
-Use `predict_tensor` for a query with a fixed support set, fitted processors and cached context. Check `tensor_query_requires` before fitting. The example differentiates the first query's probability for the first class.
+Use `predict_tensor` for a query with a fixed support set, fitted processors and cached context. Call `recipe.for_tensor_query()` before fitting to enable context caching and select any required preprocessing or forward settings. The original recipe stays unchanged. The example differentiates the first query's probability for the first class.
 
 ```python
 import torch
 import tabkit as tk
 
 name, task = "Kumo-Small", "classification"
-info = tk.model_info(name)
-assert "tensor_query" in info["capabilities_by_task"][task]
-options = info["native"]["tensor_query_requires"].get(task, {})
-model = tk.AutoModel.from_name(name, task=task, device="cpu", **options)
-model.check_capabilities("tensor_query", strict=True)
+base = tk.AutoModel.from_name(name, task=task, device="cpu")
+model = base.recipe.for_tensor_query().build()
 model.fit(torch.randn(32, 5), torch.arange(32) % 3)
 query = torch.randn(4, 5, requires_grad=True)
 result = model.predict_tensor(
@@ -207,6 +238,7 @@ Supply floating queries shaped `[queries, columns]` in training order or use `ta
 | Constraint | What to check |
 |---|---|
 | Model settings | TabFM needs `forward_numerics="sdm"`. TabPFN and Lattice require shared PyTorch preprocessing. |
+| Numerical tables | SAP-RPT-OSS reuses fitted numerical scales and semantic column embeddings. Use ordinary prediction for text or date columns. Tensor queries require a materialized support cache. |
 | Native classes | LightPFN and Causilo need a native class head. LightPFN-2 includes auxiliary binary predictions for 3–10 classes but reports members from the primary ensemble. |
 | Discrete operations | Gradients cover continuous features. Category codes, retrieval and sort indices can interrupt them. TabSil-1.5 holds its row identifier fixed. |
 | Reusable context | Inpriora needs nonconstant support. EXAONE may recompute support for constant columns. Hierarchies or entirely missing query columns can prevent differentiation. |

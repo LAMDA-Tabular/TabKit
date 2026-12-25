@@ -12,6 +12,10 @@ from .utils import pad_x
 
 
 class TabDPTFamilyBackbone(ReleasedTabBackbone):
+    component_paths = {
+        "row_encoder": "network.encoder",
+        "head": "network.head",
+    }
     tensor_query_requires = {"preprocessing": {"backend": "torch"}}
     classification_output = "logits"
     regression_output = "bucket_logits"

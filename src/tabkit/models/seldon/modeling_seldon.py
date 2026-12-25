@@ -22,6 +22,7 @@ from ...modeling_utils import TabModel, categorical_mask_for
 from ...nn.attention import configure_attention_layer
 from ...nn._backends import configure_operators
 from ...nn.fourier import fourier_chunk_rows
+from .._tabicl_shared import TABICL_COMPONENTS
 from .configuration_seldon import SeldonConfig
 from .inference import REVISIONS, checkpoint_spec
 
@@ -287,6 +288,7 @@ class SeldonNetwork(nn.Module):
 
 
 class SeldonBackbone(TabModel):
+    component_paths = TABICL_COMPONENTS
     supports_input_grad = True
     config_class = SeldonConfig
     uses_categorical_mask = True

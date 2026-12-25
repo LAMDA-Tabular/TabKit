@@ -188,6 +188,14 @@ class TabPFN3Network(TabPFNV3Forward, TabPFN3RowEncoder):
 
 
 class TabPFN3Backbone(TabPFNV3Backbone):
+    component_paths = {
+        "column_encoder": "network.feature_distribution_embedder",
+        "row_encoder": "network.column_aggregator",
+        "head": {
+            "classification": "network.many_class_decoder",
+            "regression": "network.output_projection",
+        },
+    }
     feature_embedding_site = FeatureSite("network.feature_distribution_embedder")
     config_class = TabPFN3Config
 

@@ -48,6 +48,8 @@ def test_training_batch(name, task):
     model = factory.from_name(name, interface="native", **small_config(name, task)).train().to(
         os.getenv("TEST_TAB_DEVICE", "cpu")
     )
+    assert {"head", "icl_layers"} <= model.components.keys()
+    assert all(isinstance(part, torch.nn.Module) for part in model.components.values())
     batch = tk.TabBatch.from_tasks(
         [episode(task), episode(task, 18, 3, 2), episode(task)], task=task
     )
@@ -67,6 +69,31 @@ def test_training_batch(name, task):
         scores = model.eval().forward_tables(x[None], y[None])
         (grad,) = torch.autograd.grad(scores.square().mean(), x)
         assert grad.isfinite().all() and grad.abs().sum() > 0
+
+
+def test_replace_component_rebuilds_context_and_preserves_state_keys():
+    name = "Kumo-Tabular-Small"
+    head = tk.AutoModelForTabClassification.from_name(
+        name, interface="native", num_estimators=1, **small_config(name)
+    ).eval()
+    x = torch.randn(20, 4)
+    y = torch.arange(16) % 3
+    keys = tuple(head.state_dict())
+    logits = head.forward_tables(x[None], y[None])
+    with head.prepare_context(x[:16], y) as context:
+        with pytest.raises(ValueError, match="Unknown component"):
+            head.replace_component("unknown", torch.nn.Identity())
+        with pytest.raises(ValueError, match="ModuleList"):
+            head.replace_component("icl_layers", torch.nn.ModuleList())
+        context.predict(x[16:])
+        old = head.replace_component("head", torch.nn.Sequential(head.components["head"], torch.nn.Sigmoid()))
+        assert not head.components["head"].training
+        torch.testing.assert_close(head.forward_tables(x[None], y[None]), logits.sigmoid())
+        head.replace_component("head", old)
+        with pytest.raises(RuntimeError, match="prepare a new context"):
+            context.predict(x[16:])
+    assert tuple(head.state_dict()) == keys
+    torch.testing.assert_close(head.forward_tables(x[None], y[None]), logits)
 
 
 def test_batch_context_only_processing():

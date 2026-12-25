@@ -197,6 +197,18 @@ class InferenceRecipe:
 
         return check_capabilities(self, requires, strict=strict)
 
+    def for_tensor_query(self):
+        """Select the fitted tensor path before fitting, retaining other recipe settings."""
+        from ..catalog import model_info
+
+        if self.check_capabilities("tensor_query")["compatible"]:
+            return self
+        native = model_info(self.name)["native"]
+        settings = native["tensor_query_requires"].get(self.task, {})
+        recipe = self.replace(allow_path_change=True, cache_context=True, **settings)
+        recipe.check_capabilities("tensor_query", strict=True)
+        return recipe
+
     @staticmethod
     def inspect_bundle(directory, **hub_options):
         """Verify a saved experiment and inspect its weights and resolved settings."""

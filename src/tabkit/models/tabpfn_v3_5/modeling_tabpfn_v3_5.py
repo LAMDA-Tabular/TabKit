@@ -145,6 +145,11 @@ class TabPFN35Network(TabPFNV3Forward, TabPFN35RowEncoder):
 
 
 class TabPFN35Backbone(TabPFNV3Backbone):
+    component_paths = {
+        "column_encoder": "network.feature_distribution_embedder",
+        "row_encoder": "network.column_aggregator",
+        "head": "network.heads",
+    }
     config_class = TabPFN35Config
 
     def __init__(self, config):

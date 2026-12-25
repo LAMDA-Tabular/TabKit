@@ -12,6 +12,13 @@ from .constants import QUANTILE_DIMENSION_DEFAULT
 class SAPRPTOSSBackbone(TabModel):
     """Target-column embeddings for a tokenized support/query table."""
 
+    component_paths = {
+        "feature_encoder": "network.embeddings",
+        "head": {
+            "classification": "network.output_head_classif",
+            "regression": "network.output_head_reg",
+        },
+    }
     config_class = SAPRPTOSSConfig
     serial_table_layers = True
     feature_embedding_site = FeatureSite("network.embeddings", suffix_tokens=1)
@@ -33,16 +40,18 @@ class SAPRPTOSSBackbone(TabModel):
         return hidden[data["target"] <= -99]
 
     @staticmethod
-    def _numeric_inputs(features, labels):
-        """Anonymous numeric episodes use a masked target column and empty semantic channels."""
+    def _numeric_inputs(features, labels, *, column_embeddings=None):
+        """Mask query labels and use the fitted column embeddings when available."""
         from .data.tokenizer import Tokenizer
 
         rows, columns = len(features), features.size(1) + 1
+        if column_embeddings is None:
+            column_embeddings = features.new_zeros(columns, Tokenizer.embedding_dim)
         numbers = torch.nan_to_num(features, nan=-100, posinf=-100, neginf=-100)
         return {
             "number_normalized": torch.nn.functional.pad(numbers, (0, 1), value=-100),
             "target": torch.nn.functional.pad(labels, (0, rows - len(labels)), value=-100),
-            "column_embeddings": features.new_zeros(columns, Tokenizer.embedding_dim),
+            "column_embeddings": column_embeddings,
             "text_embeddings": features.new_zeros(rows, columns, Tokenizer.embedding_dim),
             "date_year_month_day_weekday": features.new_zeros(rows, columns, 4, dtype=torch.long),
         }
@@ -86,6 +95,8 @@ class SAPRPTOSSBackbone(TabModel):
 
 
 class _SAPRPTTaskHead(SupportSetPredictionMixin, SAPRPTOSSBackbone):
+    tensor_query_requires = {}
+
     def encode_support(self, support, labels):
         self._check_targets(labels)
         layers = [

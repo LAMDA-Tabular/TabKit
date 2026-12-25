@@ -14,6 +14,10 @@ from .configuration_tabpfn_v2 import TabPFNV2Config
 
 
 class TabPFNV2Model(TabPFNBackbone):
+    component_paths = {
+        "feature_encoder": "network.feature_group_embedder",
+        "head": "network.output_projection",
+    }
     config_class = TabPFNV2Config
     architecture_module = network
 

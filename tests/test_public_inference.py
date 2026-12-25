@@ -433,7 +433,7 @@ def test_mixed_profile_columns_keep_declared_categories_distinct_from_booleans(m
 
 
 def test_tensor_dictionary_and_integer_offsets_preserve_precision(monkeypatch):
-    from tabkit.preprocessing.columns import ordinal_matrix
+    from tabkit.preprocessing.columns import ordinal_array, ordinal_matrix
     from tabkit.tab_tensor import _Column
 
     origin = 2**60
@@ -447,6 +447,12 @@ def test_tensor_dictionary_and_integer_offsets_preserve_precision(monkeypatch):
     out = ordinal_matrix(table, {"level": pd.Index([1, 0])}, dtype=torch.float32, offsets={"id": origin})
     torch.testing.assert_close(out[:, 0], torch.arange(5.))
     torch.testing.assert_close(out[:, 1], torch.tensor([1., 0., torch.nan, 1., 0.]), equal_nan=True)
+    array = ordinal_array(table, {"level": pd.Index([1, 0])}, offsets={"id": origin}, missing=-1, order="F")
+    assert array.flags.f_contiguous
+    np.testing.assert_array_equal(array, out.nan_to_num(nan=-1).numpy())
+    dense = torch.ones(4, 2)
+    ordinal_array(tk.TabTensor.from_tensor(dense), {}).fill(0)
+    assert dense.all()
 
 
 def test_numeric_table_uses_host_array_once(monkeypatch):

@@ -7,10 +7,12 @@ from ...context import PreparedContext
 from ...stage_batching import EncoderStages
 from .._quantile_icl import QuantileSupportMixin
 from .._released_table import ReleasedTabBackbone
+from .._tabicl_shared import TABICL_COMPONENTS
 from .configuration_tababax import TabAbaxConfig
 
 
 class TabAbaxBackbone(QuantileSupportMixin, ReleasedTabBackbone):
+    component_paths = TABICL_COMPONENTS
     default_cache_mode = "kv"
 
     def _cache_mode(self, requested):

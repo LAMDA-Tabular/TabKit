@@ -49,6 +49,8 @@ class FeatureMap:
         x = raw[self.keep.to(device)]
         if fit:
             self.std = tuple(v.cpu() for v in transforms.standardize_fit(x))
+        if x.requires_grad and not fit:
+            return transforms.query_views(x, self.std, self.power, self.robust, self.bounds)
         transforms.standardize_apply_(x, *(v.to(device) for v in self.std))
         if fit:
             finite = x.isfinite()

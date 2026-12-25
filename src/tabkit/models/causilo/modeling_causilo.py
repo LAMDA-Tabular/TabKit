@@ -9,6 +9,12 @@ from .processing_causilo import CausiloContext
 
 
 class CausiloBackbone(CausiloTaskHead):
+    component_paths = {
+        "column_encoder": "network.columns",
+        "row_encoder": "network.row",
+        "icl_predictor": "network.prediction",
+        "head": "network.head",
+    }
     feature_embedding_site = FeatureSite("network.feature_embedding", grouped=True)
 
     row_embedding_site = ("network.head", 0)

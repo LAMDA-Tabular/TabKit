@@ -128,6 +128,17 @@ def test_initialized_structure_and_reload_without_sdk(task, monkeypatch, tmp_pat
     train, targets, query = table(task)
     episode = TabTask(train, targets, query)
     result = model.predict(episode)
+    numeric = train.select_dtypes(include="number")
+    with model.prepare_context(numeric, targets, stream_from_cpu=True, query_chunk_size=2) as context:
+        features = query[numeric.columns].copy()
+        expected = context.predict(features)
+        if task == "classification":
+            expected = expected.probabilities
+        q = torch.tensor(features.to_numpy(), dtype=torch.float64, requires_grad=True)
+        actual = context.predict_tensor(q)
+        np.testing.assert_allclose(actual.scores.detach(), expected, atol=2e-5, rtol=2e-5)
+        grad, = torch.autograd.grad(actual.scores.flatten()[0], q)
+        assert grad.isfinite().all() and grad[0].abs().max() > 0
     model.save_pretrained(tmp_path)
     new = factory.from_pretrained(tmp_path).predict(episode)
     if task == "classification":

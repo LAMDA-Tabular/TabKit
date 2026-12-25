@@ -452,6 +452,11 @@ class _QuantileNetwork(_CASTNetwork):
 class EXAONETabularBackbone(TabModel):
     """Encode each cell and support label, then alternate attention over rows and features."""
 
+    component_paths = {
+        "feature_encoder": "network.feature_encoder",
+        "icl_predictor": "network.transformer",
+        "head": "network.transformer.classification_heads.standard",
+    }
     supports_input_grad = True
     config_class = EXAONETabularConfig
 

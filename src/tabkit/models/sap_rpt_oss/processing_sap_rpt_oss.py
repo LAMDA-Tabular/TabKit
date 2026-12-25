@@ -8,7 +8,8 @@ import torch
 
 from ...callbacks import observe_members
 from ...context import CacheBlock, MemberBatchContext, PreparedContext
-from ...postprocessing import classification_probabilities, mean_array_members
+from ...modeling_outputs import fitted_tensor_output
+from ...postprocessing import classification_probabilities, mean_array_members, mean_members
 from ...task import ClassificationPrediction, TabSchema, context_labels, regression_targets
 from .data.sentence_embedder import SentenceEmbedder
 from .data.tokenizer import Tokenizer
@@ -86,7 +87,7 @@ class SAPRPTSupport(MemberBatchContext):
             return min(16, ceil(len(self.frame) / config.max_context_size))
         return config.num_estimators
 
-    @torch.inference_mode()
+    @torch.no_grad()
     def build_cache(self, stream_from_cpu):
         sample = self.frame.iloc[:1]
         device = next(self.head.parameters()).device
@@ -117,7 +118,10 @@ class SAPRPTSupport(MemberBatchContext):
         y_train = targets.reset_index(drop=True).to_frame()
         y_test = pd.Series(targets.iloc[0], index=x_test.index, name=self.target_name).to_frame()
         tokenizer = self._tokenizer()
-        data, _, classes = tokenizer(x_train, y_train, x_test, y_test, self.head.task)
+        stats = {} if build else None
+        data, _, classes = tokenizer(
+            x_train, y_train, x_test, y_test, self.head.task, numeric_stats=stats,
+        )
         param = next(self.head.parameters())
         categorical = self.classes is not None
         inputs = {
@@ -133,7 +137,24 @@ class SAPRPTSupport(MemberBatchContext):
             cut = slice(0, len(support)) if build else slice(len(support), None)
             rows = {k: v if k == "column_embeddings" else v[cut] for k, v in inputs.items()}
             if build:
-                return {"columns": columns, "layers": net.encode_support(rows, not categorical)}
+                state = {"columns": columns, "layers": net.encode_support(rows, not categorical)}
+                # Keep the tokenizer's fitted order, clipping and semantic column vectors.
+                if stats and len(stats) + 1 == len(rows["column_embeddings"]):
+                    positions = pd.Index(self.renamed_columns).get_indexer(list(stats))
+                    state["numeric"] = {
+                        "positions": tuple(positions.tolist()),
+                        "stats": torch.tensor(list(stats.values()), dtype=torch.float64, device=param.device),
+                        "embeddings": rows["column_embeddings"],
+                        "mask": mask[:len(support)].clone(),
+                    }
+                    if categorical:
+                        state["numeric"]["classes"] = torch.as_tensor(
+                            np.searchsorted(self.classes, classes), device=param.device,
+                        )
+                    else:
+                        _, center, scale = tokenizer.standard_scale_column(y_train, y_test)
+                        state["numeric"]["target"] = (center.to(param.device), scale.to(param.device))
+                return state
             output = net.decode_query(rows, not categorical, cached["layers"], mask[:len(support)])
             mask = mask[cut]
         else:
@@ -145,6 +166,57 @@ class SAPRPTSupport(MemberBatchContext):
         logits = torch.full((len(query), len(self.classes)), -torch.inf, dtype=torch.float32)
         logits[:, order] = output[mask, :len(classes)].cpu().float()
         return logits
+
+    def predict_tensor(self, x_query):
+        """Replay a numerical table with its fitted column and class embeddings."""
+        query = self.schema.tensor_query(x_query)
+        if self.cache is None or not query.is_numerical:
+            raise ValueError("SAP-RPT-OSS tensor queries require a cached numerical table")
+        device = next(self.head.parameters()).device
+        regression = self.classes is None
+
+        def prepare(bag, state):
+            if "numeric" not in state:
+                raise ValueError("SAP-RPT-OSS tensor queries require numerical support columns")
+            meta = state["numeric"]
+            names = [query.columns[i] for i in meta["positions"]]
+            values = query.numeric_values(names, dtype=torch.float64).to(device)
+            fill, lo, hi, center, scale = meta["stats"].unbind(1)
+
+            def decode(rows):
+                x = values[rows]
+                x = torch.where(x.isfinite(), x, fill).clamp(lo, hi)
+                x = ((x - center) / scale).float()
+                inputs = self.head._numeric_inputs(x, x.new_empty(0), column_embeddings=meta["embeddings"])
+                output = self.head.network.decode_query(inputs, regression, state["layers"], meta["mask"])
+                if regression:
+                    mean, std = meta["target"]
+                    return (output.flatten() * std + mean).float()
+                order = meta["classes"]
+                logits = x.new_full((len(x), len(self.classes)), -torch.inf)
+                return logits.index_copy(1, order, output[:, :len(order)].float())
+
+            return decode
+
+        with torch.autocast(device.type, enabled=False):
+            members = torch.stack(list(self.predict_groups(
+                range(self._member_count()), prepare,
+                rows=len(query), batch_rows=self.chunk_size, device=device,
+            )))
+            policy = self.head.config.output_policy
+            if regression:
+                scores = mean_members(members, policy.trim_fraction, reducer=policy.member_reducer, kind="mean")
+            else:
+                scores = self._probabilities(members)
+            return fitted_tensor_output(scores, self.classes)
+
+    def _probabilities(self, members):
+        policy = self.head.config.output_policy
+        scores = classification_probabilities(members, policy)
+        # Disjoint bags can leave every pooled class logit at -inf.
+        if policy.average_logits and not torch.isfinite(scores).all():
+            raise ValueError("SAP-RPT-OSS bags have no class in common. Use average_logits=False.")
+        return scores
 
     @torch.inference_mode()
     def _run(self, x_query):
@@ -164,13 +236,7 @@ class SAPRPTSupport(MemberBatchContext):
             ))
             policy = self.head.config.output_policy
             if categorical:
-                scores = classification_probabilities(torch.stack(per_member), policy)
-                # Disjoint bags can leave every pooled class logit at -inf.
-                if policy.average_logits and not torch.isfinite(scores).all():
-                    raise ValueError(
-                        "SAP-RPT-OSS bags have no class in common. Use average_logits=False."
-                    )
-                return scores.numpy()
+                return self._probabilities(torch.stack(per_member)).numpy()
             if policy.trim_fraction or policy.member_reducer:
                 return mean_array_members(
                     per_member, policy.trim_fraction, reducer=policy.member_reducer, kind="mean"

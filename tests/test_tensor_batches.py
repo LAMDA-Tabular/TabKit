@@ -62,8 +62,12 @@ def test_category_alignment_widens_on_device(monkeypatch, source, target):
     with monkeypatch.context() as patch:
         patch.setattr(torch.Tensor, "cpu", lambda *_: pytest.fail("unexpected host conversion"))
         codes = query.category_codes("c", levels)
+        # An unsorted pandas vocabulary retains its declared order on the device.
+        declared = pd.Index([4, 2] if source == torch.int32 else [4.0, 2.0])
+        matrix = query.category_matrix({"c": declared})
         episode = support.episode_codes("c", query)
     torch.testing.assert_close(codes, codes.new_tensor([0, 1, -1]))
+    torch.testing.assert_close(matrix, codes.new_tensor([[1], [0], [-1]]))
     torch.testing.assert_close(episode, codes.new_tensor([0, 1, 1, 1, 0, -1]))
 
 

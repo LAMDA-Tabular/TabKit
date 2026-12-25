@@ -283,6 +283,12 @@ class EXAONE15Network(nn.Module):
 
 
 class EXAONETabular15Backbone(TabModel):
+    component_paths = {
+        "feature_encoder": "network.cell",
+        "column_encoder": "network.column",
+        "row_encoder": "network.row",
+        "head": "network.head",
+    }
     config_class = EXAONETabular15Config
     feature_embedding_site = FeatureSite("network", explicit=True)
     icl_layer_path = "network.context"
@@ -310,6 +316,7 @@ class EXAONETabular15Backbone(TabModel):
 
 
 class _EXAONE15Head(CachedSupportMixin, EXAONETabular15Backbone):
+    tensor_query_requires = {}
     row_embedding_site = ("network.head", 0)
 
     def forward(self, x, y, categorical_mask=None):

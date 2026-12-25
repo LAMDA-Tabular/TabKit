@@ -15,6 +15,10 @@ from .layers import FeatureEmbedding, LimiX2Layer, norm
 class LimiX2Backbone(TabModel):
     """Encode a joint table and return its flattened query target tokens."""
 
+    component_paths = {
+        "feature_encoder": "feature_embedding",
+        "head": "decoder",
+    }
     config_class = LimiX2Config
     supports_input_grad = True
     feature_embedding_site = FeatureSite("feature_embedding", grouped=True)

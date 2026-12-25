@@ -15,6 +15,12 @@ from .layers.learning import ICLearning
 
 
 class OrionMSPBackbone(TabModel):
+    component_paths = {
+        "column_encoder": "col_embedder",
+        "row_encoder": "row_interactor",
+        "icl_predictor": "icl_predictor",
+        "head": "icl_predictor.decoder",
+    }
     supports_input_grad = True
     feature_embedding_site = FeatureSite("col_embedder", prefix_tokens=True)
     row_embedding_site = ("icl_predictor.decoder", 0)
