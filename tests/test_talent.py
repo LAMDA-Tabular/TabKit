@@ -19,6 +19,10 @@ def test_talent_subsets_are_fixed_and_explicit():
     assert diversity | consistency | set(select_datasets()) <= full
     with pytest.raises(ValueError, match="dataset names"):
         select_datasets(datasets=["../bank"])
+    assert select_datasets(tasks=("classification",)) == ["bank", "mfeat-factors"]
+    assert len(select_datasets("full", tasks=("regression",))) == 100
+    with pytest.raises(ValueError, match="requires a regression model"):
+        select_datasets(datasets=["cpu_act"], tasks=("classification",))
 
 
 def test_talent_rank_uses_matched_rows_and_task_direction(tmp_path):
@@ -35,6 +39,28 @@ def test_talent_rank_uses_matched_rows_and_task_direction(tmp_path):
     ranked = average_ranks(scores, tmp_path)
     assert ranked["compared_datasets"].eq(1).all()
     assert ranked.query("model == 'x'")["average_rank"].tolist() == [1.5, 3.0]
+
+
+def test_benchmark_cli_filters_exported_tasks(tmp_path, capsys):
+    import tabkit as tk
+    from tabkit.__main__ import main as cli
+    from tiny_models import small_kumo_head
+
+    with pytest.raises(SystemExit, match="0"):
+        cli(["benchmark", "--suite", "talent", "--help"])
+    assert "--dataset-path" in capsys.readouterr().out
+
+    head = small_kumo_head()
+    recipe = tk.AutoModel.from_name("Kumo-Small", num_estimators=3, cache_device="device").recipe
+    head.save_pretrained(tmp_path, inference_recipe=recipe)
+    args = ["benchmark", "--suite", "talent", "--pretrained-dir", str(tmp_path), "--list-datasets"]
+    cli(args)
+    assert capsys.readouterr().out.splitlines() == ["bank", "mfeat-factors"]
+    with pytest.raises(SystemExit, match="2"):
+        cli([*args, "--datasets", "cpu_act"])
+    assert "requires a regression model" in capsys.readouterr().err
+    with pytest.raises(SystemExit, match="2"):
+        cli([*args, "--weights-dir", str(tmp_path)])
 
 
 def test_talent_binary_threshold_and_regression_scale(tmp_path, tiny_weights):

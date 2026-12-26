@@ -22,6 +22,10 @@ class TabICLNetworkBase(nn.Module):
     Per-member calls use the same ordered stages for joint and cached prediction.
     """
 
+    # Resolve the default implementations lazily inside each stage builder.
+    column_encoder_class = None
+    row_encoder_class = None
+    icl_predictor_class = None
     cache_class = TabICLCache
     inference_config_class = EncoderStages
     cache_contents = ("kv", "repr", "layer_repr")
@@ -220,12 +224,12 @@ class TabICLNetwork(TabICLNetworkBase):
     def build_column_encoder(self, config):
         from .layers.embedding import ColEmbedding
 
-        return ColEmbedding(**self.column_options(config))
+        return (self.column_encoder_class or ColEmbedding)(**self.column_options(config))
 
     def build_row_encoder(self, config):
         from .layers.interaction import RowInteraction
 
-        return RowInteraction(
+        return (self.row_encoder_class or RowInteraction)(
             embed_dim=config.embed_dim,
             num_blocks=config.row_num_blocks,
             nhead=config.row_nhead,
@@ -251,7 +255,7 @@ class TabICLNetwork(TabICLNetworkBase):
             ssmax=config.icl_ssmax,
             **self.block_options(config),
         )
-        return TabICLReadout(
+        return (self.icl_predictor_class or TabICLReadout)(
             encoder=icl,
             max_classes=config.max_classes,
             out_dim=out_dim,

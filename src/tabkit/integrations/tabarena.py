@@ -13,7 +13,7 @@ from autogluon.core.constants import BINARY, MULTICLASS, REGRESSION
 from autogluon.core.utils import normalize_pred_probas
 from autogluon.tabular.models.abstract.abstract_torch_model import AbstractTorchModel
 
-from tabkit import inference_preset
+from tabkit import inference_preset, load_plugin
 from tabkit._pinned_memory import reserve_pinned_memory
 from tabkit.auto import native_family
 from tabkit.diagnostics import record_batch_sizes as record_batch_sizes
@@ -64,6 +64,8 @@ class NativeTabArenaModel(AbstractTorchModel):
         cls, *, problem_type=None, num_gpus=None, hyperparameters=None, **kwargs
     ):
         params = hyperparameters or {}
+        for plugin in params.get("tabkit_plugins", ()):
+            load_plugin(plugin)
         name = params.get("model_name", cls.model_name)
         if name and num_gpus != 0 and torch.cuda.is_available():
             hook = inference_preset(name).benchmark_warmup
@@ -142,6 +144,9 @@ class NativeTabArenaModel(AbstractTorchModel):
         cls, hyperparameters, convert_search_spaces_to_default=False
     ):
         params = hyperparameters.copy()
+        # A spawned fold worker has a fresh process-local catalog.
+        for plugin in params.pop("tabkit_plugins", ()):
+            load_plugin(plugin)
         warmup = params.pop("warmup_hyperparameters", {})
         if params.pop("use_warmup_hyperparameters", False):
             # A synthetic warm-up has neither the training row positions nor its time column.

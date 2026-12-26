@@ -4,10 +4,67 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
-from inference_checks import check_inference, check_tensor_query
+from inference_checks import check_tensor_query
 from tiny_models import mixed_table
 
 import tabkit as tk
+from tabkit.testing import check_inference
+
+
+@pytest.mark.parametrize("task", ["classification", "regression"])
+def test_derived_model_train_export_and_cache_replay(task, tmp_path, isolated_catalog):
+    from examples.templates.gated_kumo.gated_kumo import register
+    from examples.templates.gated_kumo.gated_kumo.modeling_gated_kumo import GatedRows
+
+    register()
+    model = tk.AutoModel.from_name("GatedKumo", task=task, interface="native")
+    assert isinstance(model.components["row_encoder"], GatedRows)
+    assert tk.KumoModel.network_class.row_encoder_class is not GatedRows
+    with pytest.raises(ValueError, match="Pass weights"):
+        tk.inference_preset("GatedKumo").resolve_checkpoint(task)
+
+    recipe = tk.AutoModel.from_name("GatedKumo", task=task, num_estimators=3, member_batch_size=2).recipe
+    trainer = tk.Trainer(
+        model, tk.TrainingArguments(max_steps=1, output_dir=tmp_path),
+        train_dataset=tk.GaussianPrior(task=task, seed=42), export_recipe=recipe,
+    )
+    assert trainer.inference_recipe is None
+    before = model.components["row_encoder"].gate.weight.detach().clone()
+    trainer.train()
+    assert not torch.equal(before, model.components["row_encoder"].gate.weight)
+    trainer.save_model()
+    restored = tk.AutoModel.from_pretrained(tmp_path, interface="native")
+    torch.testing.assert_close(restored.state_dict(), model.state_dict(), rtol=0, atol=0)
+    estimator = tk.AutoModel.from_pretrained(tmp_path)
+    assert estimator.recipe.execution["num_estimators"] == 3
+    assert estimator.task == task
+    result = tk.check_model("GatedKumo", task, pretrained_dir=tmp_path)
+    assert {"parameter_gradients", "cache_replay", "tensor_query"} <= set(result["checks"])
+    assert "update" not in result["checks"]
+
+
+def test_derived_family_keeps_checkpoint_member_schedule(isolated_catalog):
+    class Config(tk.TabPFN35Config):
+        model_type = "derived_pfn"
+
+    class Classifier(tk.TabPFN35ForTabClassification):
+        config_class = Config
+
+    tk.register_family(base="TabPFN-3.5-Fast", catalog_name="DerivedPFN", classification=Classifier)
+    assert tk.model_info("DerivedPFN")["tasks"] == ("classification",)
+    recipe = tk.AutoModel.from_name("DerivedPFN", task="classification").recipe
+    assert recipe.benchmark_profile()["num_estimators"] is None
+    assert tk.AutoConfig.for_model("DerivedPFN", interface="native").size == "fast"
+
+
+def test_derived_family_requires_compatible_heads(isolated_catalog):
+    from examples.templates.gated_kumo.gated_kumo import GatedClassifier
+
+    with pytest.raises(TypeError, match="distinct model_type"):
+        tk.register_family(base="Kumo-Small", classification=tk.KumoForTabClassification)
+    with pytest.raises(TypeError, match="SeldonConfig"):
+        tk.register_family(base="Seldon-Mini", classification=GatedClassifier)
+    assert "gated_kumo" not in tk.list_models()
 
 
 def test_tensor_only_family_roundtrip(tmp_path, isolated_catalog):
@@ -181,61 +238,64 @@ def test_register_task_heads_without_separate_backbone(isolated_catalog, tmp_pat
 
 
 @pytest.fixture
-def similarity_weights(isolated_catalog, tmp_path):
-    from examples.add_model import register
+def deepnw_weights(isolated_catalog, tmp_path):
+    from examples.templates.deepnw.tabkit_deepnw import register
 
     register()
     path = tmp_path / "weights"
     for task in ("classification", "regression"):
-        head = tk.AutoModel.from_name("Similarity", task=task, interface="native")
+        head = tk.AutoModel.from_name("DeepNW", task=task, interface="native")
         head.save_pretrained(path / task)
     return path
 
 
-def test_registered_example_uses_standard_inference(similarity_weights, tmp_path, monkeypatch):
-    from examples.add_model import SimilarityModel
+def test_registered_example_uses_standard_inference(deepnw_weights, tmp_path, monkeypatch):
+    from examples.templates.deepnw.tabkit_deepnw import DeepNWModel
 
-    weights = similarity_weights
-    info = tk.model_info("similarity")
+    weights = deepnw_weights
+    info = tk.model_info("deepnw")
     assert info["tasks"] == ("classification", "regression")
     assert info["native"]["managed_cache"]
     assert info["native"]["inference_profile"]["refit_context"] == "cache"
     for task in info["tasks"]:
-        restored = tk.AutoModel.from_native_checkpoint("Similarity", weights=weights, task=task)
-        assert isinstance(restored, SimilarityModel) and restored.task == task
-        check_inference("Similarity", task, weights=weights)
-        check_tensor_query("Similarity", task, weights=weights)
+        restored = tk.AutoModel.from_native_checkpoint("DeepNW", weights=weights, task=task)
+        assert isinstance(restored, DeepNWModel) and restored.task == task
+        check_inference("DeepNW", task, weights=weights)
+        check_tensor_query("DeepNW", task, weights=weights)
     x, y, q = mixed_table("classification")
-    model = tk.AutoModel.from_name("Similarity", device="cpu", weights=weights).fit(x, y)
+    model = tk.AutoModel.from_name("DeepNW", device="cpu", weights=weights).fit(x, y)
     assert model.cache_info().total_bytes > 0
     with monkeypatch.context() as patch:
-        patch.setattr(SimilarityModel, "encode_support", lambda *_: pytest.fail("unexpected prefill"))
+        patch.setattr(DeepNWModel, "encode_support", lambda *_: pytest.fail("unexpected prefill"))
         expected = model.predict_proba(q)
         prepared = model.prepare_query(q, stage="members")
-        np.testing.assert_array_equal(model.predict_proba(prepared), expected)
+        # Stacking prepared tensors can change the memory layout and FP32 rounding.
+        actual = model.predict_proba(prepared)
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=np.finfo(expected.dtype).eps)
+        np.testing.assert_array_equal(actual.argmax(axis=1), expected.argmax(axis=1))
     model.save_pretrained(tmp_path / "bundle")
     fresh = tk.AutoModel.from_pretrained(tmp_path / "bundle")
     np.testing.assert_array_equal(fresh.fit(x, y).predict_proba(q), expected)
 
 
 @pytest.mark.tabarena_cpu
-def test_registered_example_shares_validation_and_refit(similarity_weights, tmp_path):
+def test_registered_example_shares_validation_and_refit(deepnw_weights, tmp_path):
     pytest.importorskip("autogluon.tabular")
     from tabkit.inference.profiles import profile_context, profile_parameters
     from tabkit.integrations.tabarena import NativeTabArenaModel, record_batch_sizes
 
-    path = similarity_weights
+    path = deepnw_weights
     x = pd.DataFrame(np.random.default_rng(1).normal(size=(18, 3)), columns=list("abc"))
     y = pd.Series(np.arange(len(x)) % 2)
-    model = tk.AutoModel.from_name("Similarity", weights=path, device="cpu")
+    model = tk.AutoModel.from_name("DeepNW", weights=path, device="cpu")
     expected = model.fit(x, y).predict_proba(x[:5])[:, 1]
-    recipe = tk.resolve_inference_profile("Similarity")
+    recipe = tk.resolve_inference_profile("DeepNW")
     for phase, kind in (("validation", "raw"), ("refit", "kv")):
         adapter = NativeTabArenaModel(
             path=str(tmp_path), name=phase, problem_type="binary", eval_metric="roc_auc",
             hyperparameters={
                 **profile_parameters(recipe), **profile_context(recipe, phase),
-                "model_name": "Similarity", "weights": str(path), "ag.max_batch_size": 3,
+                "model_name": "DeepNW", "weights": str(path), "ag.max_batch_size": 3,
             },
         )
         adapter.fit(X=x, y=y, num_gpus=0, num_cpus=1)

@@ -62,7 +62,8 @@ def test_trainer_matches_saved_estimator_before_and_after_update(task, tmp_path)
     assert result.validation[-1] == pytest.approx(output.metrics["test/loss"])
     trainer.save_model(tmp_path)
     assert "ignored-checkpoint" not in (tmp_path / "inference_config.json").read_text()
-    fresh = tk.AutoModel.from_pretrained(tmp_path, interface="estimator").fit(x, y)
+    fresh = tk.AutoModel.from_pretrained(tmp_path).fit(x, y)
+    assert isinstance(tk.AutoModel.from_pretrained(tmp_path, interface="native"), type(head))
     assert fresh.backend_.head.config.num_estimators == 3
     if classification:
         expected = fresh.predict_proba(q)
@@ -97,6 +98,8 @@ def test_head_detects_mismatched_and_clears_old_inference_settings(head, tmp_pat
         factory.from_pretrained(tmp_path)
     with pytest.raises(ValueError, match="inference_config.json"):
         tk.AutoModel.from_pretrained(tmp_path, interface="estimator")
+    with pytest.raises(ValueError, match="inference_config.json"):
+        tk.AutoModel.from_pretrained(tmp_path)
     head.save_pretrained(tmp_path)
     assert not (tmp_path / "inference_config.json").exists()
     with pytest.raises(ValueError, match="no saved inference_recipe"):

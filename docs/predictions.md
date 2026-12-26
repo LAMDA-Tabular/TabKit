@@ -128,11 +128,11 @@ next_row = X[72:][ei.argmax()]
 - **EI** integrates the positive improvement over `best_f`. **PI** measures the probability of strictly improving on it. Both accept a scalar or one threshold per candidate, in target units.
 - **UCB** adds `kappa` standard deviations to the distribution mean for maximization or its negative for minimization. It ignores `best_f`. The predictive spread can include observation noise.
 
-These scores also accept a numerical law or a [mixture](#sampling-and-mixtures). They use the full predictive distribution on CPU. See the [five-round example](../examples/bayesian_optimization.py) for a fixed budget and candidate pool.
+These scores also accept a numerical law or a [mixture](#sampling-and-mixtures). They use the full predictive distribution on CPU. See the [five-round example](../examples/research/bayesian_optimization.py) for a fixed budget and candidate pool.
 
 ## Conditional prediction
 
-Use [`TabConditionalPredictor`](extensions/conditional-prediction.md) to predict one column given others. The [Wine example](../examples/conditional.py) predicts a categorical and a numerical column, then combines distributions. Keep test rows out of the reference table.
+Use [`TabConditionalPredictor`](extensions/conditional-prediction.md) to predict one column given others. The [Wine example](../examples/research/conditional.py) predicts a categorical and a numerical column, then combines distributions. Keep test rows out of the reference table.
 
 - `tk.TabConditionalPredictor.from_name` copies the reference table and defaults to `cache_context=False`. Each target uses only rows with an observed target. Eligible models reuse frozen weights.
 - `given` defaults to all other columns. Use `predict` for a point estimate and `predict_distribution` for sampling or scoring.

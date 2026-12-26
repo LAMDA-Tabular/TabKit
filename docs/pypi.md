@@ -2,6 +2,8 @@
 
 [TabKit](https://github.com/LAMDA-Tabular/TabKit) is a unified framework for defining, training, and running tabular foundation models in PyTorch. Compare TabPFN, TabICL, Kumo and Lattice with `fit` and `predict`, or work directly with the underlying PyTorch modules to train a new model.
 
+[TabKit in 5 minutes](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/TabKit_in_5_minutes.ipynb) · [More tutorials](https://github.com/LAMDA-Tabular/TabKit/blob/main/examples/README.md#tutorials)
+
 ## Installation
 
 Use Python 3.12+ and PyTorch 2.9+. Install `tfmkit` and import it as `tabkit`.

@@ -233,6 +233,48 @@ class InferenceRecipe:
 
         return AutoModel.from_name(self.name, task=self.task, **deepcopy(self.options))
 
+    def _benchmark_settings(self):
+        from .profiles import profile_defaults
+
+        options = self.build()._inference_options()
+        if options.get("num_contexts", 1) != 1:
+            raise ValueError("The benchmark requires one context per estimator")
+        fields = (
+            "num_estimators", "column_types", "preprocessing", "postprocessing",
+            "feature_transform", "target_transform", "output_transform", "member_options",
+            "context_options", "context_selector", "forward_numerics",
+        )
+        # Keep schedules intact. Replaying resolved validation options as overrides
+        # would also apply them to refit, which can have a different cache policy.
+        defaults = profile_defaults(self.name, benchmark=True)
+        frozen = options.get("frozen_profile") or {}
+        for key in (*fields, "refit_context_options"):
+            if key in frozen:
+                defaults[key] = frozen[key]
+        selected = {key: options[key] for key in fields if key in options}
+        # Derived estimator values such as label seeds follow the benchmark seed.
+        explicit = {k: v for k, v in options["config_overrides"].items() if k in self.options}
+        return defaults, selected, explicit
+
+    def benchmark_profile(self, **overrides):
+        """Keep the prediction recipe while taking execution policy from the benchmark."""
+        from .profiles import DEFAULT_PROFILE, resolve_from_defaults
+
+        defaults, selected, explicit = self._benchmark_settings()
+        profile = resolve_from_defaults(self.name, DEFAULT_PROFILE, defaults, selected | overrides)
+        if explicit:
+            profile["config_overrides"] = explicit
+        return profile
+
+    def benchmark_options(self, **overrides):
+        """Estimator arguments retaining the weight source and unresolved schedules."""
+        from ..auto import native_family
+
+        defaults, selected, explicit = self._benchmark_settings()
+        source_keys = ("pretrained_dir", "weights", *native_family(self.name).inference.weight_resolver_options)
+        source = {key: self.options[key] for key in source_keys if key in self.options}
+        return {"frozen_profile": defaults, **source, **selected, **explicit, **overrides}
+
     def diff(self, other):
         """Compare resolved settings, including fitted observations when available.
 

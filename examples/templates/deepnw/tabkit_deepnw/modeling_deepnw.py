@@ -5,31 +5,25 @@ from torch import nn
 
 import tabkit as tk
 
-from .configuration_similarity import SimilarityConfig
+from .configuration_deepnw import DeepNWConfig
 
 
-class SimilarityModel(tk.CachedNumericalICLModel):
-    config_class = SimilarityConfig
+class DeepNWModel(tk.CachedNumericalICLModel):
+    config_class = DeepNWConfig
     supports_input_grad = True
 
     def __init__(self, config):
         super().__init__(config)
-        self.encoder = (
-            None
-            if config.cell_dim is None
-            else nn.Sequential(
-                nn.Linear(1, config.cell_dim),
-                nn.Tanh(),
-                nn.Linear(config.cell_dim, config.cell_dim),
-            )
+        self.encoder = nn.Sequential(
+            nn.Linear(1, config.cell_dim),
+            nn.Tanh(),
+            nn.Linear(config.cell_dim, config.cell_dim),
         )
         self.scale = nn.Parameter(torch.ones(()))
 
     def _embed(self, x):
         # [batch, rows, columns] -> [batch, rows, columns * cell_dim].
         # The same cell encoder accepts any number of columns.
-        if self.encoder is None:
-            return x
         return self.encoder(x.unsqueeze(-1)).flatten(-2)
 
     def encode_support(self, x, y):
@@ -42,8 +36,7 @@ class SimilarityModel(tk.CachedNumericalICLModel):
     def decode_query(self, query, state):
         keys, values = state
         affinity = self._embed(query) @ keys.transpose(-1, -2)
-        if self.encoder is not None:
-            affinity = affinity / keys.size(-1) ** 0.5
+        affinity = affinity / keys.size(-1) ** 0.5
         weights = affinity.softmax(-1)
         scores = weights @ values
         return scores if self.task == "classification" else scores.squeeze(-1)

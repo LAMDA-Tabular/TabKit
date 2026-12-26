@@ -482,6 +482,7 @@ def profile_parameters(recipe):
         key: recipe[key]
         for key in (
             "attention_backend",
+            "config_overrides",
             "member_config",
             "cache_traversal",
             "kv_cache_format",

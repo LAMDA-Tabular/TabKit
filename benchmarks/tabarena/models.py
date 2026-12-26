@@ -5,10 +5,10 @@ from pkgutil import resolve_name
 
 from tabarena.utils.config_utils import ConfigGenerator
 
-from benchmarks._inference import inference_overrides
+from benchmarks._inference import benchmark_profile, inference_overrides, prepare_model, weight_options
 from benchmarks.tabarena.records import package_git_commit, tabarena_package_version
 from benchmarks.tabarena.suites import experiment_bundle
-from tabkit import HubWeights, inference_preset, resolve_inference_profile
+from tabkit import inference_preset
 from tabkit.catalog import canonical_name
 from tabkit.inference.profiles import DEFAULT_PROFILE, profile_context, profile_parameters
 from tabkit.integrations.tabarena import NativeTabArenaModel
@@ -113,8 +113,10 @@ def official_adapter_report(names, *, arena="tabarena"):
     }
 
 
-def benchmark_model(args):
+def benchmark_model(args, *, recipe=None):
     """Protect upstream defaults and route explicit native overrides through the public recipe."""
+    if recipe is None and getattr(args, "pretrained_dir", None) is not None:
+        recipe = prepare_model(args)
     no_cv = getattr(args, "no_cv", False)
     name = args.model or "Kumo-Small"
     options = inference_overrides(args)
@@ -154,9 +156,12 @@ def benchmark_model(args):
         raise ValueError("--model-class must name a NativeTabArenaModel subclass")
     preset_name = model_cls.model_name if args.model_class else name
     profile_name = args.profile or DEFAULT_PROFILE
-    profile = resolve_inference_profile(preset_name, profile_name, benchmark=True, **options)
+    profile = benchmark_profile(preset_name, recipe, options, profile=profile_name)
     refit = {**profile_context(profile, "refit"), "ag.max_batch_size": profile["query_batch_size"]}
     config = profile_parameters(profile)
+    config.update(weight_options(args, recipe))
+    if getattr(args, "plugin", None):
+        config["tabkit_plugins"] = args.plugin
     if no_cv:
         config.update(refit)
     else:
@@ -168,13 +173,6 @@ def benchmark_model(args):
         config["ag.share_pretrained_weights"] = False
     if embed:
         config["embed_weights"] = True
-    if hub_weights is not None:
-        HubWeights(**hub_weights)
-        if args.weights_dir:
-            raise ValueError("Pass only one of --hub-weights and --weights-dir")
-        config["weights"] = hub_weights
-    if args.weights_dir:
-        config["weights"] = str(args.weights_dir.expanduser().absolute())
     if not args.model_class:
         config["model_name"] = name
     if args.memory_budget_gib is not None:

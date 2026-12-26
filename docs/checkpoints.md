@@ -36,7 +36,9 @@ ready.clear()
 
 For a trained head, use `tk.AutoModelForTabClassification.from_pretrained(path)` or `tk.AutoModelForTabRegression.from_pretrained(path)`. The loader checks the saved processing files against hashes in the weights. To change temperature or preprocessing, pass a new policy at prediction or export time. A head saved without processing files uses the default input processor and produces raw scores.
 
-If you supplied `inference_recipe` to the trainer or `head.finetune`, load the estimator with `tk.AutoModel.from_pretrained(path, interface="estimator")`. The `inference_config.json` file stores the selected variant, task, base profile and explicit options. It is checked against the weights on load. The device and source checkpoint paths are omitted. Use `tk.InferenceRecipe.from_pretrained(path).replace(num_estimators=2).build()` to change the ensemble size while retaining the trained weights.
+When a training export includes a table recipe, `tk.AutoModel.from_pretrained(path)` returns an unfitted estimator. Use `interface="native"` for the PyTorch head or `interface="estimator"` to require a recipe. Exports without a recipe still load as PyTorch models. The task-specific factories load training exports as heads.
+
+The [trainer](trainer.md) writes `inference_config.json` when supplied with `export_recipe` or `inference_recipe`. It stores the variant, task, base profile and explicit options. The loader verifies the recipe against the weights. The device and source checkpoint paths are omitted. Use `tk.InferenceRecipe.from_pretrained(path).replace(num_estimators=2).build()` to change the ensemble size while retaining the trained weights.
 
 To continue training from a classification bundle, use `tk.AutoModelForTabClassification.from_pretrained("bundle", interface="native")`. The task head retains the bundle's inference recipe for validation. Use the regression factory for a regression bundle.
 

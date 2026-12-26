@@ -2,20 +2,48 @@
 
 To design a network and train its first checkpoint in TabKit, start with [Develop a model from scratch](develop-a-model.md).
 
-Choose the smallest integration that fits your model. All four options use the same public interface.
+Choose the smallest integration that fits your model.
 
 | What you have | Where to start |
 |---|---|
 | A new checkpoint or settings for an existing model | [Register a variant](#reuse-a-family) |
+| An existing architecture with a modified stage | [Derive a family](#derive-a-family) |
 | A numerical PyTorch network | [Register a family](#register-a-numerical-network) |
 | An integration distributed in another Python package | [Publish a plugin](#distribute-a-plugin) |
 | A new architecture for the TabKit catalog | [Add a built-in family](#add-a-built-in-family) and [verify it](#verify-a-model) |
 
 You can discuss an adaptation in a [model integration issue](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=model-adaptation.yml) or submit a completed implementation directly as a PR. The [model contribution checklist](../CONTRIBUTING.md#add-a-model) requires released weights and TabArena-Lite results for each new catalog entry. You can prototype a model with local weights using the external registration API below.
 
+## Start a model project
+
+From the root of a [TabKit checkout](installation.md#install-from-source), copy one of two standalone projects. Choose [DeepNW](../examples/templates/deepnw/README.md) to write a network or [GatedKumo](../examples/templates/gated_kumo/README.md) to replace one encoder. The destination must be new.
+
+```bash
+python -m pip install -e .
+tabkit init ../my-tfm --template deepnw
+cd ../my-tfm
+python -m pip install -e '.[test]'
+python -m pytest -q tests
+tabkit check-model DeepNW --plugin deepnw --task classification
+```
+
+The folder name is independent of the registered model name. Edit the configuration, network, registration and package entry point together when naming your own model. Each project includes a training and export example. No changes to TabKit's model catalog are required.
+
+Use the same CPU check in your project's tests. It works with an installed package outside the checkout.
+
+```python
+import tabkit as tk
+
+tk.load_plugin("deepnw")
+report = tk.check_model("DeepNW", "classification")
+print(report["checks"], report["context_kind"])
+```
+
+The check runs a dense forward and declared gradient paths, compares repeated and cached predictions, tests query chunks for independent queries and reloads both weights and fitted state. A fresh trainable head receives a small update. Pass `pretrained_dir="results/classifier"` to check a local export without updating the weights. Use [released weights](#verify-a-model) for quality and timing comparisons.
+
 ## Register a model outside the repository
 
-Run [`python -m examples.add_model`](../examples/add_model.py) offline on CPU. It registers a numerical model for both tasks, loads local weights and differentiates a query.
+Run [`python -m examples.templates.add_model`](../examples/templates/add_model.py) offline on CPU. It registers a numerical model for both tasks, loads local weights and differentiates a query.
 
 ### Reuse a family
 
@@ -27,6 +55,30 @@ import tabkit as tk
 tk.register_variant("MyKumo", base="Kumo-Small", aliases=("mk2",), num_estimators=2)
 ```
 
+### Derive a family
+
+Use a distinct `model_type` when you change the network. The [GatedKumo plugin](../examples/templates/gated_kumo/README.md) subclasses the row encoder, selects it on a network subclass and sets `network_class` and `config_class` on each task head. The inherited forward uses the new stage in training and cached prediction.
+
+```python
+tk.register_family(
+    base="Kumo-Small",
+    catalog_name="GatedKumo",
+    classification=GatedClassifier,
+    regression=GatedRegressor,
+    profile={"num_estimators": 2},
+)
+```
+
+The base supplies architecture defaults, the attention and cache contract, and the inference profile. A family with both parent tasks also reuses the parent estimator. Supply your own weights. For changes to how queries depend on one another or how context is stored, declare the new inference behavior explicitly.
+
+| Network | Replaceable stages on the network subclass |
+|---|---|
+| Kumo | `row_encoder_class`, `icl_predictor_class`, `head_class` |
+| Seldon, TabICLv2, Lattice | `column_encoder_class`, `row_encoder_class`, `icl_predictor_class` |
+| TabPFN-3.5 | `column_encoder_class`, `row_encoder_class`, `icl_block_class`, `head_class` |
+
+Match the constructor, tensor layout and cache methods of the stage you replace. For a temporary change on a single instance, use [replace_component](pytorch.md#model-components).
+
 ### Register a numerical network
 
 Extend `NumericalICLConfig` and set `model_type`. Point the network's `config_class` to it. Registration supplies an estimator and checkpoint loader.
@@ -34,17 +86,17 @@ Extend `NumericalICLConfig` and set `model_type`. Point the network's `config_cl
 ```python
 import tabkit as tk
 from tempfile import TemporaryDirectory
-from examples.add_model import SimilarityModel, SimilarityConfig
+from examples.templates.deepnw.tabkit_deepnw import DeepNWConfig, DeepNWModel
 
-tk.register_family(classification=SimilarityModel)
+tk.register_family(classification=DeepNWModel)
 with TemporaryDirectory() as weights:
-    SimilarityModel(SimilarityConfig()).save_pretrained(weights)
-    model = tk.AutoModel.from_name("similarity", weights=weights, device="cpu")
+    DeepNWModel(DeepNWConfig()).save_pretrained(weights)
+    model = tk.AutoModel.from_name("deepnw", weights=weights, device="cpu")
     model.fit([[1., 0.], [0., 1.]], ["A", "B"])
     print(model.predict_proba([[0.8, 0.1]]))
 ```
 
-For both tasks, follow [`register()` and `main()`](../examples/add_model.py). Save separate weights under `classification/` and `regression/`, pass the parent directory as `weights` and select `task` in `from_name`.
+For both tasks, follow [`register()`](../examples/templates/deepnw/tabkit_deepnw/__init__.py) and [`main()`](../examples/templates/add_model.py). Save separate weights under `classification/` and `regression/`, pass the parent directory as `weights` and select `task` in `from_name`.
 
 | Model behavior | Base class | Implement |
 |---|---|---|

@@ -68,11 +68,11 @@ table = next(iter(source))
 
 The mixture uses one processor across sources. Its default preserves categorical columns and missing values and standardizes features using observed support values. The [pretraining recipe](develop-a-model.md#compare-architectures-with-one-recipe) can supply a different processor.
 
-From a checkout, try the [equal-weight example](../examples/recipes/mixture.json) with a small Kumo head. It draws two groups of four binary tasks per update.
+From a checkout, try the [equal-weight example](../examples/training/recipes/mixture.json) with a small Kumo head. It draws two groups of four binary tasks per update.
 
 ```bash
-PYTHONHASHSEED=0 python -m examples.pretrain --model kumo \
-    --recipe examples/recipes/mixture.json --steps 5 --workers 2 --no-trackio
+PYTHONHASHSEED=0 python -m examples.training.pretrain --model kumo \
+    --recipe examples/training/recipes/mixture.json --steps 5 --workers 2 --no-trackio
 ```
 
 For checkpoint replay, keep generator versions, ranks and worker counts fixed. TabICL 2.2.1 iterates over a Python set of feature groups. Set the same `PYTHONHASHSEED` **before starting Python** for the initial run and every resumed run that uses this generator.

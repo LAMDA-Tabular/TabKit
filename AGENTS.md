@@ -8,7 +8,7 @@ Run from the repository root with Python 3.12+ and PyTorch 2.9+. Use the existin
 
 ```bash
 python -m pip install -e '.[test]'
-python -m examples.add_model
+python -m examples.templates.add_model
 python -m pytest -q -ra tests/test_catalog.py tests/test_registration.py
 CUDA_VISIBLE_DEVICES="" python -m pytest -q -ra
 ```
@@ -49,14 +49,14 @@ Trace a prediction from `tk.AutoModel.from_name` through the estimator's `fit` a
 
 ## Adding a model
 
-1. Follow the [integration guide](docs/native-model-adaptation.md). Reuse a family for a new size or checkpoint. Give distinct generations separate directories. See [Kumo](src/tabkit/models/kumo/) for multiple sizes and [the registration example](examples/add_model.py) for an external model.
+1. Follow the [integration guide](docs/native-model-adaptation.md). Reuse a family for a new size or checkpoint. Give distinct generations separate directories. See [Kumo](src/tabkit/models/kumo/) for multiple sizes and [the registration example](examples/templates/add_model.py) for an external model.
 2. Define the `TabModel` backbone and task heads in `modeling_<family>.py`. Implement the forward in PyTorch independently of upstream SDKs. Put dimensions in `configuration_<family>.py`, family processing in `processing_<family>.py` and checkpoint metadata in `inference.py`. Inherit the shared `NativeTabEstimator` lifecycle in `estimator.py`.
 3. Register names, tasks and defaults. Keep model dependencies in [optional extras](pyproject.toml). Check packaged resources and lazy imports. Preserve [upstream notices](CONTRIBUTING.md#licensing-and-attribution) and document checkpoint terms separately. Update the [catalog](docs/models.md) and [README model list](README.md#supported-models).
 4. Verify each supported task and size with released weights. Advertise only tested capabilities. Include a [model card](docs/model-cards/TEMPLATE.md) and [TabArena-Lite results](docs/native-model-adaptation.md#evaluate-a-model) in the model PR. BeyondArena Lite results are optional.
 
 ## Tests and benchmarks
 
-- Reproduce a bug and cover it with a focused test of public behavior. Reuse [tiny models](tests/tiny_models.py) and [shared inference checks](tests/inference_checks.py).
+- Reproduce a bug and cover it with a focused test of public behavior. Reuse [tiny models](tests/tiny_models.py) and [shared inference checks](src/tabkit/testing.py).
 - For a performance claim, measure the same representative workload before and after, including prediction quality. Use CUDA events or synchronize at measurement boundaries when timing asynchronous GPU work.
 - Compare TabKit (`native`) and the upstream adapter (`official`) where available. Match splits, hardware, checkpoints, warmup, compilation cache state and CPU budgets. Keep test data out of warmup.
 - On [TabArena-Lite](.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md), fit includes eight validation folds and full refit. TabArena-Lite Elo requires all 51 `r0f0` splits. If reporting [BeyondArena Lite](.github/PULL_REQUEST_TEMPLATE/beyondarena-lite.md), use task-specific validation and refit and include Improvability (%).

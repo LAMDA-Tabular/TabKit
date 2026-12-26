@@ -2,18 +2,18 @@
 
 import tabkit as tk
 
-from .configuration_similarity import SimilarityConfig
-from .modeling_similarity import SimilarityModel
+from .configuration_deepnw import DeepNWConfig
+from .modeling_deepnw import DeepNWModel
 
-__all__ = ["SimilarityConfig", "SimilarityModel", "register"]
+__all__ = ["DeepNWConfig", "DeepNWModel", "register"]
 
 
 def register(*, cell_dim=None):
     tk.register_family(
-        catalog_name="Similarity",
-        config_defaults={"cell_dim": cell_dim},
-        classification=SimilarityModel,
-        regression=SimilarityModel,
+        catalog_name="DeepNW",
+        config_defaults={} if cell_dim is None else {"cell_dim": cell_dim},
+        classification=DeepNWModel,
+        regression=DeepNWModel,
         checkpoint={
             "classification": "classification/model.safetensors",
             "regression": "regression/model.safetensors",

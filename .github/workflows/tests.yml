@@ -24,3 +24,10 @@ jobs:
           python -m pip install '.[test]'
       - name: Test the installed package
         run: python -m pytest -q -ra
+      - name: Check standalone model templates
+        run: |
+          tabkit init "$RUNNER_TEMP/deepnw" --template deepnw
+          tabkit init "$RUNNER_TEMP/gated" --template gated-kumo
+          cd "$RUNNER_TEMP"
+          python -m pip install --no-deps ./deepnw ./gated
+          python -m pytest -q deepnw/tests gated/tests

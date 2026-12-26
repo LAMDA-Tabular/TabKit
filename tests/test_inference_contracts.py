@@ -5,9 +5,10 @@ import os
 import pandas as pd
 import pytest
 import torch
-from inference_checks import check_inference, check_tensor_query
+from inference_checks import check_tensor_query
 
 import tabkit as tk
+from tabkit.testing import check_inference
 
 
 def test_category_policy_reports_the_original_width():

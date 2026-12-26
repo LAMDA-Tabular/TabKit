@@ -113,7 +113,7 @@ This interface returns raw scores for one encoded member. Use `prepare_context` 
 
 For tables with the same shape and device, use `head.forward_tables([table_a, table_b], y_context)`. `TabTensor.stack` encodes each table's vocabulary and mask independently. The second axis of `y_context` gives the support length.
 
-For different shapes, create one `tk.TabTask(X_train, y_train, X_query)` per table. Call `tk.TabBatch.from_tasks(tasks, task="classification")` or select `"regression"`. `head.forward_batch(batch, return_dict=True)` groups tasks by shape, then restores input order for scores and labels. Floating tensors retain their computation graph. See the [batched forward example](../examples/batched_forward.py).
+For different shapes, create one `tk.TabTask(X_train, y_train, X_query)` per table. Call `tk.TabBatch.from_tasks(tasks, task="classification")` or select `"regression"`. `head.forward_batch(batch, return_dict=True)` groups tasks by shape, then restores input order for scores and labels. Floating tensors retain their computation graph. See the [batched forward example](../examples/inference/batched_forward.py).
 
 For raw tensor tasks, the encoder fits medians, category IDs and target statistics on support rows. Numeric tensors and masks stay on the feature device. Only class vocabulary metadata and split indices need host access. Regression targets retain gradients through standardization.
 
@@ -283,4 +283,4 @@ grad, = torch.autograd.grad(scores[0, 0, 0], query)
 
 Keep gradients enabled. `predict` and `predict_proba` return NumPy arrays and are appropriate for timing. Autograd retains activations, can increase transfers and may select different kernels. For small perturbations, compare with `cuda_autocast=False` and, for Seldon, `amp=False`.
 
-[Input gradient example](../examples/input_gradients.py) · [TabBatch](../src/tabkit/batch.py) · [Model integration](native-model-adaptation.md)
+[Input gradient example](../examples/inference/input_gradients.py) · [TabBatch](../src/tabkit/batch.py) · [Model integration](native-model-adaptation.md)

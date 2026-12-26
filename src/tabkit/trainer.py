@@ -60,6 +60,7 @@ class Trainer:
     raw scores and the batch. output_decoder only affects predictions and metrics.
     inference_recipe uses the full table estimator for raw evaluation and prediction
     tasks, leaving the training processor and objective unchanged.
+    export_recipe overrides the table recipe for save_model and push_to_hub only.
     eval_metrics(model, step) adds measurements without changing selection.
     log_fn(metrics, step=step) receives one record per update, including
     validation at step zero when configured. Use optimizer= for a prepared
@@ -81,6 +82,7 @@ class Trainer:
         compute_loss_func: Callable | None = None,
         output_decoder=USE_SAVED,
         inference_recipe=USE_SAVED,
+        export_recipe=USE_SAVED,
         greater_is_better: bool | None = None,
         optimizer: torch.optim.Optimizer | None = None,
         optimizers: tuple[torch.optim.Optimizer, torch.optim.lr_scheduler.LRScheduler | None]
@@ -98,11 +100,14 @@ class Trainer:
         self.compute_metrics = compute_metrics
         if inference_recipe is USE_SAVED:
             inference_recipe = getattr(model, "inference_recipe", None)
-        if inference_recipe is not None:
-            from .inference.recipe import head_recipe
+        from .inference.recipe import head_recipe
 
-            inference_recipe = head_recipe(inference_recipe, model.config)
-        self.inference_recipe = inference_recipe
+        self.inference_recipe = (
+            head_recipe(inference_recipe, model.config) if inference_recipe is not None else None
+        )
+        self.export_recipe = (
+            self.inference_recipe if export_recipe is USE_SAVED else head_recipe(export_recipe, model.config)
+        )
         if processing_class is USE_SAVED:
             processing_class = getattr(model, "processing_class", None)
         if isinstance(data_collator, TabDataCollator):
@@ -308,7 +313,7 @@ class Trainer:
             directory = Path(self.args.output_dir if output_dir is None else output_dir)
             self.model.save_pretrained(
                 directory, processing_class=self.processing_class, output_decoder=self.output_decoder,
-                inference_recipe=self.inference_recipe,
+                inference_recipe=self.export_recipe,
             )
             return directory
 

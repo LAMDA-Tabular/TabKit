@@ -9,7 +9,7 @@ from sklearn.datasets import load_diabetes, load_wine
 from sklearn.model_selection import train_test_split
 
 import tabkit as tk
-from examples._tracking import tracking_arguments, tracking_options
+from examples.training._tracking import tracking_arguments, tracking_options
 
 
 def main():

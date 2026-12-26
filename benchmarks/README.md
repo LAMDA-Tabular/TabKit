@@ -8,6 +8,17 @@ Benchmark the same [estimators](../docs/inference.md) you use for prediction. Ch
 | BeyondArena | Lite covers 142 random, temporal and grouped splits. Quickstart covers 40 random or grouped splits. | [Run Lite](tabarena/README.md#beyondarena-lite) · [Run Quickstart](tabarena/README.md#beyondarena-quickstart) · [Quickstart results](tabarena/README.md#beyondarena-quickstart-results) |
 | TALENT | Fixed training, validation and test sets. Rank binary classification, multiclass classification and regression separately. | [Run the examples](talent/README.md#run-the-examples) · [Compare models](talent/README.md#compare-models) |
 
+After installing TabKit and the selected suite's dependencies, run from the checkout. Both `tabkit` and `python -m tabkit` accept the same commands.
+
+```bash
+tabkit benchmark --suite tabarena-lite --model Kumo-Small --list-datasets
+tabkit benchmark --suite tabarena-lite --help
+tabkit benchmark --suite beyondarena-quickstart --model Kumo-Small --list-datasets
+tabkit benchmark --suite talent --model Kumo-Small --list-datasets
+```
+
+Use `tabarena-full` or `beyondarena-lite` for larger runs. The suite selects the protocol and subset. Add `--all-datasets` to run all compatible TabArena or BeyondArena splits. TALENT accepts its own `--subset`. Each runner keeps its original data paths, split rules, metrics and timing boundaries.
+
 To track learning curves, [compare checkpoints with Random Forest](../docs/develop-a-model.md#compare-against-random-forest) using five-fold cross-validation on subsampled OpenML tasks. The evaluation reports ROC AUC or regression metrics.
 
 ## Compare models under one protocol
@@ -29,7 +40,15 @@ The [RTX PRO 6000 results](tabarena/README.md#tabarena-lite-results) pair **upst
 
 ## Inference options
 
-Both runners accept `--model`, `--datasets`, `--weights-dir`, `--output` and [shared inference options](_inference.py). For example, add `--num-estimators 4 --rmsnorm-backend torch` to run Kumo-Small with four members and PyTorch RMSNorm. Check [model support](../docs/models.md) and run the command with `--help` for available overrides.
+Both runners accept `--model`, `--datasets`, `--output` and [shared inference options](_inference.py). Select one weight source with `--weights-dir` (local release), `--hub-weights` (Hub settings) or `--pretrained-dir` (TabKit export). Use `--plugin` for a trusted installed extension. A training export with a recipe or an estimator bundle selects its model and task automatically.
+
+```bash
+tabkit benchmark --suite talent --plugin deepnw --pretrained-dir results/deepnw --list-datasets
+```
+
+The benchmark keeps the trained model's prediction recipe and applies its own execution defaults. Explicit options take precedence. For example, add `--num-estimators 4 --rmsnorm-backend torch` to use four members and PyTorch RMSNorm on a [supported model](../docs/models.md).
+
+In Python, use `recipe = tk.InferenceRecipe.from_pretrained(path)` to inspect a local export. `recipe.benchmark_profile()` shows the resolved settings. To use its weights and the benchmark defaults on a new table, call `tk.AutoModel.from_name(recipe.name, task=recipe.task, **recipe.benchmark_options())`. The benchmark runner handles the suite-specific splits and timing.
 
 TabKit benchmarks default to `auto` for supported fused operators. On TabArena and BeyondArena, `--backend native` runs TabKit and `--backend official` runs the upstream adapter with its own settings.
 

@@ -10,8 +10,8 @@ import torch
 from tiny_models import small_kumo_head
 
 import tabkit as tk
-from examples import pretrain
-from examples.similarity import SimilarityModel, register
+from examples.templates.deepnw.tabkit_deepnw import DeepNWModel, register
+from examples.training import pretrain
 
 RECIPES = Path(pretrain.__file__).parent / "recipes"
 
@@ -151,8 +151,8 @@ def test_recipe_held_out_seed_and_cli_overrides():
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_external_registration_pretrain_finetune_and_reload(task, tmp_path, isolated_catalog):
     register(cell_dim=4)
-    model = tk.AutoModel.from_name("Similarity", interface="native", task=task)
-    assert isinstance(model, SimilarityModel)
+    model = tk.AutoModel.from_name("DeepNW", interface="native", task=task)
+    assert isinstance(model, DeepNWModel)
     before = model.encoder[0].weight.detach().clone()
     stream = tk.GaussianPrior(task=task, seed=43)
     tk.Trainer(model, tk.TrainingArguments(max_steps=2), train_dataset=stream).train()
@@ -187,7 +187,7 @@ def test_external_recipe_run_and_resume_preserves_forest_history(tmp_path, isola
     first = tmp_path / "first"
     resumed = tmp_path / "resumed"
     history = pretrain.main([
-        "--model", "Similarity", "--recipe", str(RECIPES / "gaussian.json"),
+        "--model", "DeepNW", "--recipe", str(RECIPES / "gaussian.json"),
         "--task", "regression", "--steps", "2", "--eval-steps", "1",
         "--workers", "2", "--batch-size", "2", "--no-trackio",
         "--save-steps", "1", "--output", str(first),
@@ -205,6 +205,10 @@ def test_external_recipe_run_and_resume_preserves_forest_history(tmp_path, isola
     assert recipe.processor == tk.TabProcessor.from_pretrained(resumed)
     architecture = tk.TabArchitectureConfig.from_pretrained(resumed)
     assert architecture.parameters["cell_dim"] == 4
+    estimator = tk.AutoModel.from_pretrained(resumed)
+    assert estimator.recipe.name == "DeepNW"
+    assert estimator.recipe.execution["num_estimators"] == 2
+    assert estimator.task == "regression"
 
 
 def test_shared_recipe_cannot_enable_hub_uploads(tmp_path):

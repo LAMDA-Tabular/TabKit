@@ -17,9 +17,13 @@ from .processing_kumo import KumoContext
 
 
 class KumoNetwork(ProjectedCacheNetwork):
+    row_encoder_class = RowEmbedding
+    icl_predictor_class = ICLBlock
+    head_class = MLPReadout
+
     def __init__(self, config):
         super().__init__()
-        self.row_embedding = RowEmbedding(config)
+        self.row_embedding = self.row_encoder_class(config)
         width = config.icl_channels
         input_width = config.cell_channels * config.num_readout_tokens
         if config.readout == "gated":
@@ -30,8 +34,8 @@ class KumoNetwork(ProjectedCacheNetwork):
             self.row_project = nn.Identity()
         else:
             self.row_project = nn.Linear(input_width, width)
-        self.icl_block = ICLBlock(config)
-        self.head = MLPReadout(width, 10 if config.task == "classification" else 999)
+        self.icl_block = self.icl_predictor_class(config)
+        self.head = self.head_class(width, 10 if config.task == "classification" else 999)
 
     def query_embeddings(self, x, y, categorical_mask, *, cache=None, cache_content="kv"):
         """Return the query-row states consumed by the task head."""
@@ -57,11 +61,12 @@ class KumoModel(TabModel):
     supports_input_grad = True
     supports_missing_values = True
     config_class = KumoConfig
+    network_class = KumoNetwork
     uses_categorical_mask = True
 
     def __init__(self, config):
         super().__init__(config)
-        self.network = KumoNetwork(config)
+        self.network = self.network_class(config)
         configure_operators(self.network, config)
 
     def forward(self, x, y, categorical_mask=None):

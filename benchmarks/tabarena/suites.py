@@ -59,17 +59,17 @@ def dataset_aliases(metadata):
     return {name: next(iter(ids)) for name, ids in names.items() if len(ids) == 1}
 
 
-def select_datasets(metadata, requested, *, all_datasets, model_name, defaults=DEFAULT_DATASETS):
+def select_datasets(metadata, requested, *, all_datasets, model_name, defaults=DEFAULT_DATASETS, task=None):
     """Respect the model's task heads even when a suite spans multiple repeats."""
     try:
         tasks = model_info(model_name)["tasks"] if model_name else None
     except ValueError:
         tasks = None  # Upstream-only model outside this library's catalog.
     supported = set()
-    for task in metadata:
-        kind = "regression" if task.problem_type == "regression" else "classification"
-        if tasks is None or kind in tasks:
-            supported.add(task.tabarena_task_name)
+    for entry in metadata:
+        kind = "regression" if entry.problem_type == "regression" else "classification"
+        if (tasks is None or kind in tasks) and (task is None or kind == task):
+            supported.add(entry.tabarena_task_name)
     if requested is None and all_datasets:
         return sorted(supported)
     aliases = dataset_aliases(metadata)

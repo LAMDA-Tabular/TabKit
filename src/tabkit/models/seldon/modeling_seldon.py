@@ -64,6 +64,10 @@ class SeldonNetwork(nn.Module):
     """
 
     VERSION = "0.2"
+    # Keep the default stage imports lazy for installations without Seldon extras.
+    column_encoder_class = None
+    row_encoder_class = None
+    icl_predictor_class = None
 
     def __init__(self, config: SeldonArchitecture) -> None:
         from .col import ColEmbedding
@@ -72,9 +76,9 @@ class SeldonNetwork(nn.Module):
 
         super().__init__()
         self.config = config
-        self.col_embedder = ColEmbedding(config, self.block_config(config, "col"))
-        self.row_interactor = RowInteraction(config, self.block_config(config, "row"))
-        self.icl_predictor = ICLearning(config, self.block_config(config, "icl"))
+        self.col_embedder = (self.column_encoder_class or ColEmbedding)(config, self.block_config(config, "col"))
+        self.row_interactor = (self.row_encoder_class or RowInteraction)(config, self.block_config(config, "row"))
+        self.icl_predictor = (self.icl_predictor_class or ICLearning)(config, self.block_config(config, "icl"))
 
     @staticmethod
     def block_config(
@@ -291,6 +295,7 @@ class SeldonBackbone(TabModel):
     component_paths = TABICL_COMPONENTS
     supports_input_grad = True
     config_class = SeldonConfig
+    network_class = SeldonNetwork
     uses_categorical_mask = True
 
     def __init__(self, config):
@@ -310,7 +315,7 @@ class SeldonBackbone(TabModel):
         arch = SeldonArchitecture.model_validate(config.architecture)
         if arch.head.task != config.task:
             raise ValueError("Seldon checkpoint task and task head disagree")
-        self.network = SeldonNetwork(arch)
+        self.network = self.network_class(arch)
         configure_operators(self.network, config)
         for block in self.network.icl_predictor.tf_icl.blocks:
             configure_attention_layer(block.attn, config)

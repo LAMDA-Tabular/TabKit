@@ -95,9 +95,12 @@ def _read_inference(path, metadata):
     return TabEstimatorConfig(**_read_payload(INFERENCE_FILE, path, metadata))
 
 
-def load_head_estimator(path):
+def load_head_estimator(path, *, optional=False):
     """Point a verified estimator policy at the colocated native weights."""
-    config = _read_inference(path, _metadata(path))
+    metadata = _metadata(path)
+    if optional and INFERENCE_FILE not in metadata:
+        return None
+    config = _read_inference(path, metadata)
     return replace(config, options={**config.options, "pretrained_dir": str(path.absolute())})
 
 
