@@ -5,8 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tfmkit"
 dynamic = ["version"]
-description = "Native PyTorch implementations, training and inference for tabular foundation models"
-keywords = ["tabular-data", "foundation-models", "in-context-learning", "pytorch"]
+description = "TabKit — A unified PyTorch framework for training, running and benchmarking tabular foundation models"
+keywords = [
+    "tabkit", "tabular-foundation-models", "tabular-data", "foundation-models",
+    "in-context-learning", "pytorch", "tabpfn", "tabicl",
+]
 readme = "docs/pypi.md"
 license = "Apache-2.0"
 license-files = [
@@ -40,6 +43,8 @@ tabkit = "tabkit.__main__:main"
 Repository = "https://github.com/LAMDA-Tabular/TabKit"
 Documentation = "https://lamda-tabular.github.io/TabKit/"
 Examples = "https://github.com/LAMDA-Tabular/TabKit/tree/main/examples"
+Tutorials = "https://lamda-tabular.github.io/TabKit/examples.html#tutorials"
+Models = "https://lamda-tabular.github.io/TabKit/models.html"
 Issues = "https://github.com/LAMDA-Tabular/TabKit/issues"
 
 [project.optional-dependencies]

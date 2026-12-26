@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "If you use TabKit in your research, please cite this software."
+type: software
+title: "TabKit: A Unified Toolkit for Tabular Foundation Models"
+authors:
+  - name: TabKit Team
+repository-code: "https://github.com/LAMDA-Tabular/TabKit"
+url: "https://lamda-tabular.github.io/TabKit/"
+license: Apache-2.0
+keywords:
+  - tabular foundation models
+  - in-context learning
+  - PyTorch

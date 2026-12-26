@@ -3,6 +3,7 @@
 import subprocess
 import sys
 from email import message_from_bytes
+from email.policy import default
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -13,7 +14,7 @@ import tomli_w
 def build_alias(wheel: Path, output: Path) -> None:
     with ZipFile(wheel) as archive:
         (metadata,) = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
-        package = message_from_bytes(archive.read(metadata))
+        package = message_from_bytes(archive.read(metadata), policy=default)
     if package["Name"] != "tfmkit":
         raise ValueError(f"Expected a tfmkit wheel, got {package['Name']}")
 
@@ -22,16 +23,14 @@ def build_alias(wheel: Path, output: Path) -> None:
     project = {
         "name": "tabkit-tfm",
         "version": version,
-        "description": "Install TabKit through the matching tfmkit release",
+        "description": package["Summary"],
+        "keywords": package["Keywords"].split(","),
         "requires-python": package["Requires-Python"],
         "license": "Apache-2.0",
         "readme": "README.md",
         "dependencies": [f"tfmkit=={version}"],
         "optional-dependencies": {extra: [f"tfmkit[{extra}]=={version}"] for extra in extras},
-        "urls": {
-            "Repository": "https://github.com/LAMDA-Tabular/TabKit",
-            "Documentation": "https://lamda-tabular.github.io/TabKit/",
-        },
+        "urls": dict(url.split(", ", 1) for url in package.get_all("Project-URL")),
     }
     config = {
         "build-system": {"requires": ["setuptools>=80"], "build-backend": "setuptools.build_meta"},
@@ -43,6 +42,7 @@ def build_alias(wheel: Path, output: Path) -> None:
         (root / "pyproject.toml").write_text(tomli_w.dumps(config), encoding="utf-8")
         (root / "README.md").write_text(
             "# TabKit\n\n"
+            "TabKit is a unified PyTorch framework for tabular foundation models. "
             "This metapackage installs the same version of [tfmkit](https://pypi.org/project/tfmkit/) "
             "with the same optional extras. All Python code comes from `tfmkit`.\n\n"
             "```bash\npython -m pip install 'tabkit-tfm[kumo,lattice]'\n```\n\n"

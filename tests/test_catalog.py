@@ -239,7 +239,8 @@ def test_each_documented_model_has_its_own_package():
     extras = project["optional-dependencies"]
     packages = set()
     seen = set()
-    for row in catalog.read_text(encoding="utf8").splitlines():
+    contents = catalog.read_text(encoding="utf8")
+    for row in contents.splitlines():
         if not row.startswith("|") or "/estimator.py)" not in row:
             continue
         names_cell, modeling_cell, _, _, install_cell = row.split("|")[1:6]
@@ -262,6 +263,9 @@ def test_each_documented_model_has_its_own_package():
             assert f"../src/tabkit/models/{model_type}/modeling_{model_type}.py)" in modeling_cell
             seen.add(name)
     assert seen == set(tk.list_models())
+    coverage = f"{len(seen)} variants across {len(packages)} model families"
+    assert coverage in contents
+    assert coverage in (root / "README.md").read_text(encoding="utf8")
 
 
 @pytest.fixture

@@ -2,7 +2,7 @@
 
 [Install TabKit](installation.md), then follow the [quickstart](quickstart.md) to compare Kumo-Small and Lattice-tiny on Iris, run regression or train a small classifier on CPU.
 
-[Model catalog](models.md) · [Runnable examples](../examples/README.md) · [Architecture](architecture.md) · [Benchmarks](../benchmarks/README.md)
+[Model catalog](models.md) · [Runnable examples](../examples/README.md) · [Architecture](architecture.md) · [Benchmarks](../benchmarks/README.md) · [FAQ](faq.md) · [Markdown for coding agents](https://lamda-tabular.github.io/TabKit/llms.txt)
 
 ## Train a model
 
