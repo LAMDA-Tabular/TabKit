@@ -41,6 +41,9 @@ from .layers import (
 class TabPFN35RowEncoder(TabPFNRowEncoder):
     """Encode support and query cells to one sequence of row tokens per table."""
 
+    column_encoder_class = FeatureDistributionEmbedder
+    row_encoder_class = ColumnAggregator
+
     def __init__(
         self,
         *,
@@ -80,10 +83,10 @@ class TabPFN35RowEncoder(TabPFNRowEncoder):
         # produced it.
         self.col_y_layernorm = LayerNorm(config.embed_dim, **kw)
 
-        self.feature_distribution_embedder = FeatureDistributionEmbedder(
+        self.feature_distribution_embedder = self.column_encoder_class(
             config, CrossAttentionBlock, norm_factory, **kw
         )
-        self.column_aggregator = ColumnAggregator(
+        self.column_aggregator = self.row_encoder_class(
             config, TransformerBlock, norm_factory, **kw
         )
 

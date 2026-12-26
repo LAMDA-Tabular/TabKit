@@ -89,7 +89,7 @@ print(trainer.evaluate())
 predictions = trainer.predict(held_out)
 trainer.save_model("results/kumo")
 
-model = tk.AutoModel.from_pretrained("results/kumo", interface="estimator")
+model = tk.AutoModel.from_pretrained("results/kumo")
 table = held_out[0]
 model.fit(table.x_context, table.y_context, categorical_columns=table.categorical_columns)
 np.testing.assert_allclose(
@@ -445,8 +445,14 @@ To monitor additional metrics, pass `eval_metrics(model, step)` alongside `eval_
 
 `trainer.save_model()` writes `config.json` and `model.safetensors` to `output_dir` on the main process. Supply a different directory to keep the export separate from local training records.
 
+Set `export_recipe` to publish a table estimator while keeping validation on individual training episodes. Both `save_model` and `push_to_hub` use this recipe. If omitted, the export uses `inference_recipe`. Pass `export_recipe=None` for a head without a table recipe.
+
 ```python
-path = trainer.save_model("results/linear/head")
+recipe = tk.AutoModel.from_name("Kumo-Small", task="classification", num_estimators=4).recipe
+trainer = tk.Trainer(head, train_dataset=[task() for _ in range(4)], export_recipe=recipe)
+trainer.train()
+path = trainer.save_model("results/kumo-classifier")
+model = tk.AutoModel.from_pretrained(path)
 restored = tk.AutoModelForTabClassification.from_pretrained(path)
 ```
 

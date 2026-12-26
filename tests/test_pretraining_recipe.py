@@ -205,6 +205,10 @@ def test_external_recipe_run_and_resume_preserves_forest_history(tmp_path, isola
     assert recipe.processor == tk.TabProcessor.from_pretrained(resumed)
     architecture = tk.TabArchitectureConfig.from_pretrained(resumed)
     assert architecture.parameters["cell_dim"] == 4
+    estimator = tk.AutoModel.from_pretrained(resumed)
+    assert estimator.recipe.name == "Similarity"
+    assert estimator.recipe.execution["num_estimators"] == 2
+    assert estimator.task == "regression"
 
 
 def test_shared_recipe_cannot_enable_hub_uploads(tmp_path):

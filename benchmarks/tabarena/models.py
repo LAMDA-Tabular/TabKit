@@ -8,7 +8,7 @@ from tabarena.utils.config_utils import ConfigGenerator
 from benchmarks._inference import inference_overrides
 from benchmarks.tabarena.records import package_git_commit, tabarena_package_version
 from benchmarks.tabarena.suites import experiment_bundle
-from tabkit import HubWeights, inference_preset, resolve_inference_profile
+from tabkit import HubWeights, InferenceRecipe, inference_preset, load_plugin, resolve_inference_profile
 from tabkit.catalog import canonical_name
 from tabkit.inference.profiles import DEFAULT_PROFILE, profile_context, profile_parameters
 from tabkit.integrations.tabarena import NativeTabArenaModel
@@ -113,8 +113,30 @@ def official_adapter_report(names, *, arena="tabarena"):
     }
 
 
-def benchmark_model(args):
+def prepare_model(args):
+    """Resolve explicitly requested plugins and the trained task before dataset selection."""
+    if not args.plugin and args.pretrained_dir is None:
+        return None
+    if args.backend != "native" or args.model_class:
+        raise ValueError("--plugin and --pretrained-dir require a registered native model")
+    for name in args.plugin:
+        load_plugin(name)
+    if args.pretrained_dir is None:
+        return None
+    path = args.pretrained_dir.expanduser()
+    if not any((path / file).is_file() for file in ("model.safetensors", "head/model.safetensors")):
+        raise ValueError("--pretrained-dir requires a training export or bundle with weights")
+    recipe = InferenceRecipe.from_pretrained(path)
+    if args.model and canonical_name(args.model) != recipe.name:
+        raise ValueError(f"Expected --model {recipe.name} for this export")
+    args.model = recipe.name
+    return recipe
+
+
+def benchmark_model(args, *, recipe=None):
     """Protect upstream defaults and route explicit native overrides through the public recipe."""
+    if recipe is None and getattr(args, "pretrained_dir", None) is not None:
+        recipe = prepare_model(args)
     no_cv = getattr(args, "no_cv", False)
     name = args.model or "Kumo-Small"
     options = inference_overrides(args)
@@ -154,9 +176,17 @@ def benchmark_model(args):
         raise ValueError("--model-class must name a NativeTabArenaModel subclass")
     preset_name = model_cls.model_name if args.model_class else name
     profile_name = args.profile or DEFAULT_PROFILE
-    profile = resolve_inference_profile(preset_name, profile_name, benchmark=True, **options)
+    profile = (
+        recipe.benchmark_profile(**options)
+        if recipe is not None
+        else resolve_inference_profile(preset_name, profile_name, benchmark=True, **options)
+    )
     refit = {**profile_context(profile, "refit"), "ag.max_batch_size": profile["query_batch_size"]}
     config = profile_parameters(profile)
+    if recipe is not None:
+        config["pretrained_dir"] = recipe.options["pretrained_dir"]
+    if getattr(args, "plugin", None):
+        config["tabkit_plugins"] = args.plugin
     if no_cv:
         config.update(refit)
     else:

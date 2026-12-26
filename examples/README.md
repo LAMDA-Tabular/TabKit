@@ -106,3 +106,5 @@ python -m examples.finetune --model TabICLv2 --task regression --output results/
 [finetune.py](finetune.py) selects weights on validation data and evaluates the test set once. See [fine-tuning](../docs/finetuning.md) for the training loop.
 
 [add_model.py](add_model.py) registers one network with separate classification and regression weights. See [model integration](../docs/native-model-adaptation.md) to adapt it to your architecture.
+
+[GatedKumo](gated_kumo/README.md) replaces Kumo's row encoder in an independent Python package. Train it on CPU, reload it in a new process and use the same export for inference and TabArena.

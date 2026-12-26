@@ -14,7 +14,7 @@ from tabarena.contexts import BeyondArenaContext, TabArenaContext
 
 from benchmarks._common import timing_totals, write_json, write_scores
 from benchmarks._inference import add_inference_options, batch_size, json_object
-from benchmarks.tabarena.models import benchmark_model, official_adapter_report
+from benchmarks.tabarena.models import benchmark_model, official_adapter_report, prepare_model
 from benchmarks.tabarena.records import (
     describe_run,
     mean_split_sizes,
@@ -65,8 +65,10 @@ def argument_parser():
     parser.add_argument("--backend", choices=("native", "official"), default="native")
     parser.add_argument("--model", "--model-name", help="Registered model name (default: Kumo-Small)")
     parser.add_argument("--model-class", help="Custom NativeTabArenaModel subclass as module:Class")
+    parser.add_argument("--plugin", action="append", default=[], help="Load a trusted installed TabKit plugin")
     parser.add_argument("--profile", choices=PROFILE_NAMES)
     sources = parser.add_mutually_exclusive_group()
+    sources.add_argument("--pretrained-dir", type=Path, help="Local TabKit training export with a table recipe or estimator bundle")
     sources.add_argument("--weights-dir", type=Path)
     sources.add_argument("--hub-weights", type=json_object, help="HubWeights options as JSON")
     parser.add_argument(
@@ -91,7 +93,7 @@ def argument_parser():
     return parser
 
 
-def select_tasks(args):
+def select_tasks(args, *, recipe=None):
     beyond = args.arena == "beyondarena"
     if beyond and (args.resume or args.continue_on_error or args.defer_datasets):
         raise ValueError("Recovery options apply to TabArena only.")
@@ -110,6 +112,7 @@ def select_tasks(args):
     args.datasets = select_datasets(
         metadata, args.datasets, all_datasets=args.all_datasets or args.list_datasets,
         model_name=None if args.model_class else args.model or "Kumo-Small",
+        task=recipe.task if recipe else None,
         defaults=BEYONDARENA_DATASETS if beyond else DEFAULT_DATASETS,
     )
     splits = split_index(metadata, args.datasets)
@@ -202,11 +205,12 @@ def main(argv=None):
     if missing and not args.list_datasets:
         parser.error(f"the following arguments are required: {', '.join(missing)}")
     try:
-        ctx, scope, splits = select_tasks(args)
+        recipe = prepare_model(args)
+        ctx, scope, splits = select_tasks(args, recipe=recipe)
         if args.list_datasets:
             print(dataset_listing(splits).to_csv(index=False), end="")
             return
-        model = benchmark_model(args)
+        model = benchmark_model(args, recipe=recipe)
         jobs, yamls, default_limit, limits = build_jobs(ctx, scope, splits, model, args)
         run = describe_run(args, ctx, scope, model, len(jobs), default_limit, limits)
     except ValueError as error:

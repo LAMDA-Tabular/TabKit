@@ -88,11 +88,9 @@ class _ParallelPrior(torch.utils.data.IterableDataset):
         return chain.from_iterable(batches)
 
 
-def evaluate(name, task, output, device):
+def evaluate(task, output, device):
     support, query, labels, truth = transfer_split(task)
-    model = tk.AutoModel.from_name(
-        name, task=task, pretrained_dir=output, num_estimators=1, device=device
-    )
+    model = tk.AutoModel.from_pretrained(output, device=device).set_params(num_estimators=1)
     prediction = model.fit(support, labels).predict(query)
     if task == "classification":
         print(f"Breast cancer test accuracy {(prediction == truth).mean():.3f}")
@@ -309,12 +307,13 @@ def run_pretraining(args, device):
         train_dataset=stream, eval_dataset=validation, callbacks=callbacks,
         processing_class=recipe.processor, compute_loss_func=tk.TabLoss.for_model(head),
         output_decoder=tk.TabOutputDecoder(),
+        export_recipe=tk.AutoModel.from_name(name, task=task).recipe,
     )
     result = trainer.train(resume_from_checkpoint=args.resume_from_checkpoint)
     if main:
         trainer.save_model()
         print(f"Saved {output}")
-        evaluate(name, task, output, device)
+        evaluate(task, output, device)
     return result
 
 

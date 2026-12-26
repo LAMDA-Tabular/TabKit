@@ -65,7 +65,10 @@ def canonical_name(name):
         message = f"Unknown model {name!r}."
         if candidates:
             message += " Did you mean " + ", ".join(map(repr, candidates)) + "?"
-        raise ValueError(f"{message} Use list_models() for available names.") from None
+        raise ValueError(
+            f"{message} Use list_models() for available names. For an installed extension, "
+            "call tabkit.load_plugin(name) before loading its models."
+        ) from None
 
 
 def model_class(name):

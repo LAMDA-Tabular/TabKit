@@ -205,12 +205,18 @@ trainer = tk.Trainer(
     model=model,
     args=tk.TrainingArguments(max_steps=5, batch_size=4),
     train_dataset=tk.GaussianPrior(task="classification", seed=42),
+    export_recipe=tk.AutoModel.from_name("Kumo-Small", task="classification").recipe,
 )
 result = trainer.train()
 print(f"Completed {result.steps} updates")
+
+path = trainer.save_model("results/kumo-classifier")
+classifier = tk.AutoModel.from_pretrained(path)
 ```
 
-For a longer run, try the [600-step example](examples/README.md#pretrain-a-model-from-scratch) with a random forest baseline and learning curves in Trackio. The [Trainer guide](docs/trainer.md#save-and-reuse-the-processor) shows how to save the weights, processor and decoder together for inference.
+The export pairs your trained weights with Kumo-Small's inference recipe. Use `classifier.fit(X_train, y_train)` on a new table. To try a different architecture, [replace the row encoder](examples/gated_kumo/README.md) in a separate Python package and use the same training and evaluation tools.
+
+For a longer run, try the [600-step example](examples/README.md#pretrain-a-model-from-scratch) with a random forest baseline and learning curves in Trackio. The [Trainer guide](docs/trainer.md#save-and-reuse-the-processor) covers processors, decoders and publishing.
 
 <a id="compare-fit-and-inference-times-under-the-same-protocol"></a>
 <a id="benchmarks"></a>

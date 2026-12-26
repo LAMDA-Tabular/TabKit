@@ -2,11 +2,12 @@
 
 To design a network and train its first checkpoint in TabKit, start with [Develop a model from scratch](develop-a-model.md).
 
-Choose the smallest integration that fits your model. All four options use the same public interface.
+Choose the smallest integration that fits your model.
 
 | What you have | Where to start |
 |---|---|
 | A new checkpoint or settings for an existing model | [Register a variant](#reuse-a-family) |
+| An existing architecture with a modified stage | [Derive a family](#derive-a-family) |
 | A numerical PyTorch network | [Register a family](#register-a-numerical-network) |
 | An integration distributed in another Python package | [Publish a plugin](#distribute-a-plugin) |
 | A new architecture for the TabKit catalog | [Add a built-in family](#add-a-built-in-family) and [verify it](#verify-a-model) |
@@ -26,6 +27,30 @@ import tabkit as tk
 
 tk.register_variant("MyKumo", base="Kumo-Small", aliases=("mk2",), num_estimators=2)
 ```
+
+### Derive a family
+
+Use a distinct `model_type` when you change the network. The [GatedKumo plugin](../examples/gated_kumo/README.md) subclasses the row encoder, selects it on a network subclass and sets `network_class` and `config_class` on each task head. The inherited forward uses the new stage in training and cached prediction.
+
+```python
+tk.register_family(
+    base="Kumo-Small",
+    catalog_name="GatedKumo",
+    classification=GatedClassifier,
+    regression=GatedRegressor,
+    profile={"num_estimators": 2},
+)
+```
+
+The base supplies architecture defaults, the attention and cache contract, and the inference profile. A family with both parent tasks also reuses the parent estimator. Supply your own weights. For changes to how queries depend on one another or how context is stored, declare the new inference behavior explicitly.
+
+| Network | Replaceable stages on the network subclass |
+|---|---|
+| Kumo | `row_encoder_class`, `icl_predictor_class`, `head_class` |
+| Seldon, TabICLv2, Lattice | `column_encoder_class`, `row_encoder_class`, `icl_predictor_class` |
+| TabPFN-3.5 | `column_encoder_class`, `row_encoder_class`, `icl_block_class`, `head_class` |
+
+Match the constructor, tensor layout and cache methods of the stage you replace. For a temporary change on a single instance, use [replace_component](pytorch.md#model-components).
 
 ### Register a numerical network
 

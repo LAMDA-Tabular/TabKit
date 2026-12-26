@@ -233,6 +233,33 @@ class InferenceRecipe:
 
         return AutoModel.from_name(self.name, task=self.task, **deepcopy(self.options))
 
+    def benchmark_profile(self, **overrides):
+        """Keep the prediction recipe while taking execution policy from the benchmark."""
+        from .profiles import DEFAULT_PROFILE, profile_defaults, resolve_from_defaults
+
+        options = self.build()._inference_options()
+        if options.get("num_contexts", 1) != 1:
+            raise ValueError("The benchmark requires one context per estimator")
+        fields = (
+            "num_estimators", "column_types", "preprocessing", "postprocessing",
+            "feature_transform", "target_transform", "output_transform", "member_options",
+            "context_options", "context_selector", "forward_numerics",
+        )
+        # Keep schedules intact. Replaying resolved validation options as overrides
+        # would also apply them to refit, which can have a different cache policy.
+        defaults = profile_defaults(self.name, benchmark=True)
+        frozen = options.get("frozen_profile") or {}
+        for key in (*fields, "refit_context_options"):
+            if key in frozen:
+                defaults[key] = frozen[key]
+        selected = {key: options[key] for key in fields if key in options}
+        profile = resolve_from_defaults(self.name, DEFAULT_PROFILE, defaults, selected | overrides)
+        # Derived estimator values such as label seeds follow the benchmark seed.
+        explicit = {k: v for k, v in options["config_overrides"].items() if k in self.options}
+        if explicit:
+            profile["config_overrides"] = explicit
+        return profile
+
     def diff(self, other):
         """Compare resolved settings, including fitted observations when available.
 

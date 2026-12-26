@@ -25,8 +25,8 @@ from .models.registry import BY_MODEL_TYPE, BY_NAME, AttentionSite
 from .nn.attention import validate_attention_backend
 from .persistence import MANIFEST_NAME, verify_bundle
 from .processing_config import PostprocessingConfig, PreprocessingConfig, ProcessingRecipe
-from .processing_io import load_policies
-from .weights import HubWeights
+from .processing_io import INFERENCE_FILE, load_policies
+from .weights import Checkpoint, HubWeights
 
 
 @dataclass(frozen=True)
@@ -199,9 +199,24 @@ def _resolve_heads(config, backbone, classification, regression, inference):
     return primary, config, classification, regression
 
 
+def _parent_family(base, config, classification, regression):
+    parent = native_family(base)
+    if parent is None or not parent.catalog_name or parent.inference is None:
+        raise ValueError(f"Base {base!r} needs a registered table estimator")
+    if not issubclass(config, parent.config) or config.model_type == parent.config.model_type:
+        raise TypeError(f"Subclass {parent.config.__name__} with a distinct model_type")
+    if classification is None and regression is None:
+        raise ValueError("Specify at least one derived task head")
+    for task, head in (("classification", classification), ("regression", regression)):
+        if head is not None and (task not in parent.tasks or not issubclass(head, getattr(parent, task))):
+            raise TypeError(f"Expected a {task} head derived from {base!r}")
+    return parent
+
+
 def register_family(
     model_type=None,
     *,
+    base: str | None = None,
     config=None,
     backbone=None,
     classification=None,
@@ -222,6 +237,8 @@ def register_family(
     Pass classification and/or regression to register a table model directly.
     The heads share a config, checkpoint policy and context contract. A family
     with a separate backbone can omit catalog_name and estimator for tensor use.
+    Set base to a catalog variant when subclassing its config and task heads.
+    This inherits its table behavior, but never downloads the parent weights.
     """
     from .plugins import _registration
 
@@ -232,6 +249,24 @@ def register_family(
         model_type = getattr(config, "model_type", None)
     if not model_type or getattr(config, "model_type", None) != model_type:
         raise ValueError("Family name must match config.model_type")
+    default_preset = getattr(primary, "inference_preset", None)
+    if base is not None:
+        parent = _parent_family(base, config, classification, regression)
+        catalog_name = catalog_name or model_type
+        complete = all(head is not None for head in (classification, regression))
+        if estimator is None and (complete or len(parent.tasks) == 1):
+            estimator = model_class(parent.catalog_name)
+        config_defaults = {**parent.config_defaults, **(config_defaults or {})}
+        attention_site = attention_site or parent.attention_site
+        context_kind = context_kind or parent.context_kind
+        if managed_cache is None:
+            managed_cache = parent.managed_cache
+        # Replace the release source but keep how the model reads the ensemble
+        # size from its own trained config or an explicitly supplied checkpoint.
+        default_preset = replace(
+            parent.inference, checkpoint=Checkpoint(), checkpoint_sidecars=(),
+            weight_resolver_options=(), checkpoint_depends_on_shape=False,
+        )
     if backbone is None and catalog_name is None and estimator is None:
         catalog_name = model_type
     if attention_site is not None and not isinstance(attention_site, AttentionSite):
@@ -249,7 +284,7 @@ def register_family(
             estimator = estimator_for_heads(classification, regression)
     if estimator is not None or checkpoint is not None or inference is not None:
         inference = InferencePreset.for_registration(
-            getattr(primary, "inference_preset", None),
+            default_preset,
             inference=inference,
             checkpoint=checkpoint,
         )
@@ -289,7 +324,12 @@ def register_family(
         if estimator is not None:
             from .inference.profiles import register_inference_profile
 
-            register_inference_profile(family.catalog_name, **(profile or {}))
+            fields = dict(profile or {})
+            if base is not None:
+                if "base" in fields:
+                    raise ValueError("Specify base once on register_family")
+                fields["base"] = base
+            register_inference_profile(family.catalog_name, **fields)
 
 
 def register_family_variant(
@@ -619,6 +659,11 @@ class AutoModel:
         cache_traversal=None,
         query_batch_size=None,
     ):
+        """Load a bundle or a trained head. AutoModel uses a saved table recipe by default.
+
+        Task-specific factories load native heads from training exports. Pass
+        interface="native" or "estimator" to choose the API explicitly.
+        """
         directory = resolve_pretrained(
             directory,
             revision=revision,
@@ -648,12 +693,18 @@ class AutoModel:
         bundle = (
             (directory / "head/model.safetensors").is_file() or (directory / MANIFEST_NAME).is_file()
         )
-        if bundle or interface == "estimator":
+        settings = None
+        if bundle:
+            settings = AutoConfig.from_pretrained(directory)
+        elif interface == "estimator" or (interface is None and cls.role == "backbone"):
             from .processing_io import load_head_estimator
 
-            settings = AutoConfig.from_pretrained(directory) if bundle else load_head_estimator(directory)
+            settings = load_head_estimator(directory, optional=interface is None)
+        if settings is not None:
             if not isinstance(settings, TabEstimatorConfig):
                 raise ValueError("Expected an estimator configuration alongside the head")
+            if cls.role not in ("backbone", settings.task):
+                raise ValueError(f"Expected a {cls.role} model, got {settings.task}")
             if interface != "native":
                 options = {**settings.options, **overrides, "device": device}
                 return cls.from_name(settings.name, task=settings.task, **options)
@@ -665,7 +716,10 @@ class AutoModel:
             config = AutoConfig._from_snapshot(snapshot)
             if overrides:
                 config = replace(config, **overrides)
-            model = cls.from_config(config)
+            factory = cls
+            if cls.role == "backbone" and (bundle or INFERENCE_FILE in (snapshot.metadata() or {})):
+                factory = task_head_factory(config.task)
+            model = factory.from_config(config)
             names = snapshot.keys()
             model.load_state_dict(
                 {k: snapshot.get_tensor(k) for k in names}, strict=True, assign=True

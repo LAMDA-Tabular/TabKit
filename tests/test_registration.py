@@ -10,6 +10,61 @@ from tiny_models import mixed_table
 import tabkit as tk
 
 
+@pytest.mark.parametrize("task", ["classification", "regression"])
+def test_derived_model_train_export_and_cache_replay(task, tmp_path, isolated_catalog):
+    from examples.gated_kumo.gated_kumo import GatedRows, register
+
+    register()
+    model = tk.AutoModel.from_name("GatedKumo", task=task, interface="native")
+    assert isinstance(model.components["row_encoder"], GatedRows)
+    assert tk.KumoModel.network_class.row_encoder_class is not GatedRows
+    with pytest.raises(ValueError, match="Pass weights"):
+        tk.inference_preset("GatedKumo").resolve_checkpoint(task)
+
+    recipe = tk.AutoModel.from_name("GatedKumo", task=task, num_estimators=3).recipe
+    trainer = tk.Trainer(
+        model, tk.TrainingArguments(max_steps=1, output_dir=tmp_path),
+        train_dataset=tk.GaussianPrior(task=task, seed=42), export_recipe=recipe,
+    )
+    assert trainer.inference_recipe is None
+    before = model.components["row_encoder"].gate.weight.detach().clone()
+    trainer.train()
+    assert not torch.equal(before, model.components["row_encoder"].gate.weight)
+    trainer.save_model()
+    restored = tk.AutoModel.from_pretrained(tmp_path, interface="native")
+    torch.testing.assert_close(restored.state_dict(), model.state_dict(), rtol=0, atol=0)
+    estimator = tk.AutoModel.from_pretrained(tmp_path)
+    assert estimator.recipe.execution["num_estimators"] == 3
+    assert estimator.task == task
+    check_inference(
+        "GatedKumo", task, pretrained_dir=tmp_path, num_estimators=3, member_batch_size=2
+    )
+
+
+def test_derived_family_keeps_checkpoint_member_schedule(isolated_catalog):
+    class Config(tk.TabPFN35Config):
+        model_type = "derived_pfn"
+
+    class Classifier(tk.TabPFN35ForTabClassification):
+        config_class = Config
+
+    tk.register_family(base="TabPFN-3.5-Fast", catalog_name="DerivedPFN", classification=Classifier)
+    assert tk.model_info("DerivedPFN")["tasks"] == ("classification",)
+    recipe = tk.AutoModel.from_name("DerivedPFN", task="classification").recipe
+    assert recipe.benchmark_profile()["num_estimators"] is None
+    assert tk.AutoConfig.for_model("DerivedPFN", interface="native").size == "fast"
+
+
+def test_derived_family_requires_compatible_heads(isolated_catalog):
+    from examples.gated_kumo.gated_kumo import GatedClassifier
+
+    with pytest.raises(TypeError, match="distinct model_type"):
+        tk.register_family(base="Kumo-Small", classification=tk.KumoForTabClassification)
+    with pytest.raises(TypeError, match="SeldonConfig"):
+        tk.register_family(base="Seldon-Mini", classification=GatedClassifier)
+    assert "gated_kumo" not in tk.list_models()
+
+
 def test_tensor_only_family_roundtrip(tmp_path, isolated_catalog):
     class Config(tk.TabConfig):
         model_type = "unit_linear"

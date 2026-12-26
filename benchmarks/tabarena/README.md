@@ -154,7 +154,7 @@ python -m benchmarks.tabarena.main --list-datasets
 python -m benchmarks.tabarena.main --list-official-adapters Kumo-Small
 ```
 
-Start with four example splits. Set `CACHE_ROOT` to a writable directory for benchmark data. For local TabKit checkpoints, add `--weights-dir "$WEIGHTS_DIR"`.
+Start with four example splits. Set `CACHE_ROOT` to a writable directory for benchmark data. For local upstream weights, add `--weights-dir "$WEIGHTS_DIR"`.
 
 ```bash
 CACHE_ROOT="$HOME/.cache/tabarena"
@@ -170,6 +170,18 @@ python -m benchmarks.tabarena.main --model Kumo-Small --backend native \
 python -m benchmarks.tabarena.main --model Kumo-Small --backend official \
     --all-datasets --cache-root "$CACHE_ROOT" --output results/kumo-upstream
 ```
+
+### Evaluate a trained model
+
+Use `--pretrained-dir` for a local TabKit training export with an inference recipe or a saved estimator bundle. The runner reads the model name and selects datasets for the exported task. For an external model, pass `--plugin` with the name of its installed entry point. The [GatedKumo example](../../examples/gated_kumo/README.md) produces the classifier below.
+
+```bash
+python -m benchmarks.tabarena.main --plugin gated-kumo \
+    --pretrained-dir results/gated-cls --datasets anneal \
+    --cache-root "$CACHE_ROOT" --output results/gated-arena
+```
+
+The runner keeps the model's prediction settings, including ensemble size and transforms. Validation, refit, batching, operators and cache placement use the benchmark profile. Explicit CLI overrides take precedence. Use `--list-datasets` to inspect compatible tasks or `tk.InferenceRecipe.from_pretrained(path).benchmark_profile()` to inspect the execution settings.
 
 ### TabArena Full
 

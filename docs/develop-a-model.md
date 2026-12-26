@@ -4,6 +4,8 @@ Start with [`examples/pretrain.py`](../examples/pretrain.py). The file contains 
 
 If you already have a checkpoint or an upstream implementation, see [Add a model](native-model-adaptation.md). To update a pretrained network on one table, see [Fine-tuning](finetuning.md).
 
+To change just one stage of an existing network, try [GatedKumo](../examples/gated_kumo/README.md). This standalone plugin replaces the row encoder and uses the same training command as built-in models.
+
 ## Train a first model
 
 Use Python 3.12+ and a BF16-capable GPU. Run these commands from the root of your [TabKit checkout](installation.md#install-from-source).
@@ -61,7 +63,8 @@ The CLI calls `recipe.for_model(head)` before creating the streams. This resolve
 | `architecture.json` | Rebuild the network with fresh weights via `tk.TabArchitectureConfig.from_pretrained` |
 | `prior_config.json` | Replay the task generator via `tk.AutoPrior.from_pretrained` |
 | `processor_config.json` | Reuse support-fitted input settings via `tk.TabProcessor.from_pretrained` |
-| `config.json`, `model.safetensors` | Load the trained head via `tk.AutoModel.from_pretrained` |
+| `config.json`, `model.safetensors` | Load the trained head via the matching classification or regression factory |
+| `inference_config.json` | Restore the table estimator and its ensemble with `tk.AutoModel.from_pretrained` |
 | `run.json` | Inspect the model name, parameter count and global batch size |
 
 Reuse the saved `recipe.json` with another `--model` and a fresh `--output`. The example loads registry entries from explicitly selected installed packages with `--plugin NAME`. See [register a generator](trainer.md#register-a-generator) for user-defined priors.
@@ -281,15 +284,13 @@ The upstream generator encodes and shuffles features, clips outliers and scales 
 
 ## Reload and predict
 
-Start a fresh Python process after the default run. The local checkpoint supplies the reduced dimensions and trained weights. The name selects the Kumo estimator.
+Start a fresh Python process after the default run. The export supplies the model name, reduced dimensions, trained weights and table recipe. For an external model, load its installed plugin first.
 
 ```python
 import tabkit as tk
 
-model = tk.AutoModel.from_name(
-    "Kumo-Small", task="classification", device="cpu", num_estimators=1,
-    pretrained_dir="results/pretrain/kumo-kumo",
-)
+model = tk.AutoModel.from_pretrained("results/pretrain/kumo-kumo", device="cpu")
+model.set_params(num_estimators=1)
 model.fit([[0., 0.], [0., 1.], [3., 3.], [3., 4.]], ["A", "A", "B", "B"])
 print(model.predict_proba([[0.2, 0.3], [3.1, 3.5]]))
 ```

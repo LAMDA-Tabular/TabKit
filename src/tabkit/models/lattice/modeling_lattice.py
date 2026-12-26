@@ -94,7 +94,7 @@ class LatticeNetwork(TabICLNetworkBase):
             embedding_style=config.fourier_embedding_style,
         )
         # Column attention runs inside the alternating row/column stack.
-        self.col_embedder = ColEmbedding(
+        self.col_embedder = (self.column_encoder_class or ColEmbedding)(
             embed_dim=width,
             norm_first=config.norm_first,
             bias_free_ln=config.bias_free_ln,
@@ -130,7 +130,7 @@ class LatticeNetwork(TabICLNetworkBase):
         )
         cls_tokens = nn.Parameter(torch.empty(config.row_num_cls, width))
         nn.init.trunc_normal_(cls_tokens, std=0.02)
-        self.row_interactor = InterleavedRowInteraction(
+        self.row_interactor = (self.row_encoder_class or InterleavedRowInteraction)(
             col_blocks=col_layers,
             row_blocks=row_layers,
             cls_tokens=cls_tokens,
@@ -163,7 +163,7 @@ class LatticeNetwork(TabICLNetworkBase):
             **block,
         )
         out_dim = config.max_classes or config.num_quantiles
-        self.icl_predictor = TabICLReadout(
+        self.icl_predictor = (self.icl_predictor_class or TabICLReadout)(
             inference_mgr=InferenceManager(enc_name="tf_icl", out_dim=out_dim),
             inference_config=InferenceConfig,
             encoder=icl,
@@ -230,11 +230,12 @@ class LatticeBackbone(TabModel):
     component_paths = TABICL_COMPONENTS
     supports_input_grad = True
     config_class = LatticeConfig
+    network_class = LatticeNetwork
     uses_categorical_mask = True
 
     def __init__(self, config):
         super().__init__(config)
-        self.network = LatticeNetwork(LatticeArchitecture(**config.architecture))
+        self.network = self.network_class(LatticeArchitecture(**config.architecture))
         backend = group_setting(config.attention_backend, "icl")
         fmt = group_setting(config.kv_cache_format, "icl")
         if config.architecture["icl_gated_attn"]:

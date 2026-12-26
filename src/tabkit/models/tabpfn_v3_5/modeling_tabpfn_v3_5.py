@@ -37,6 +37,9 @@ class TabPFN35Network(TabPFNV3Forward, TabPFN35RowEncoder):
     states internally. Both checkpoint sizes share the same dual-task network.
     """
 
+    icl_block_class = ICLTransformerBlock
+    head_class = MultiTaskHeads
+
     def __init__(self, *, config: TabPFNV3p5Config, device=None, dtype=None):
         super().__init__(config=config, device=device, dtype=dtype)
         self.ff_factor = config.ff_factor
@@ -59,7 +62,7 @@ class TabPFN35Network(TabPFNV3Forward, TabPFN35RowEncoder):
 
         # ---- ICL transformer ----
         self.icl_blocks = nn.ModuleList(
-            ICLTransformerBlock(
+            self.icl_block_class(
                 emsize=self.icl_emsize,
                 nhead=config.icl_num_heads,
                 dim_feedforward=self.icl_emsize * config.ff_factor,
@@ -87,7 +90,7 @@ class TabPFN35Network(TabPFNV3Forward, TabPFN35RowEncoder):
             if config.decoder_use_softmax_scaling
             else None
         )
-        self.heads = MultiTaskHeads(
+        self.heads = self.head_class(
             input_size=self.icl_emsize,
             max_num_classes=config.max_num_classes,
             num_buckets=config.num_buckets,
@@ -151,6 +154,7 @@ class TabPFN35Backbone(TabPFNV3Backbone):
         "head": "network.heads",
     }
     config_class = TabPFN35Config
+    network_class = TabPFN35Network
 
     def __init__(self, config):
         super().__init__(config)
@@ -162,9 +166,9 @@ class TabPFN35Backbone(TabPFNV3Backbone):
 
         return TabPFN35Member
 
-    @staticmethod
-    def build_network(arch):
-        return TabPFN35Network(config=arch)
+    @classmethod
+    def build_network(cls, arch):
+        return cls.network_class(config=arch)
 
     @classmethod
     def from_native_checkpoint(cls, path, *, size="standard", **options):

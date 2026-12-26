@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from tabkit import (
+    AutoModel,
     FTFMConfig,
     FTFMForTabClassification,
     list_models,
@@ -21,6 +22,28 @@ from tabkit.task import ClassificationPrediction
 
 
 pytestmark = pytest.mark.tabarena_cpu
+
+
+def test_training_export_selects_task_and_keeps_benchmark_policy(arena_runner, tmp_path):
+    from tiny_models import small_kumo_head
+
+    head = small_kumo_head()
+    recipe = AutoModel.from_name("Kumo-Small", num_estimators=3, cache_device="device").recipe
+    head.save_pretrained(tmp_path, inference_recipe=recipe)
+    args = arena_runner.argument_parser().parse_args([
+        "--pretrained-dir", str(tmp_path), "--list-datasets",
+    ])
+    source = arena_runner.prepare_model(args)
+    _, _, splits = arena_runner.select_tasks(args, recipe=source)
+    assert splits and all(task.problem_type != "regression" for task, _ in splits.values())
+    params = arena_runner.benchmark_model(args, recipe=source).manual_configs[0]
+    assert params["pretrained_dir"] == str(tmp_path)
+    assert params["model_name"] == "Kumo-Tabular-Small"
+    assert params["num_estimators"] == 3 and params["cache_device"] == "cpu_members"
+    assert not params["cache_context"] and params["ag.refit_hyperparameters"]["cache_context"]
+    args.model = "Kumo-Large"
+    with pytest.raises(ValueError, match="Expected --model"):
+        arena_runner.prepare_model(args)
 
 
 @pytest.mark.parametrize(("name", "size"), [("Nori", "nori-6m"), ("Nori-30M", "nori-30m")])
@@ -129,6 +152,8 @@ def test_profile_reaches_validation_warmup_and_refit(arena_model, name):
     from tabarena.models.warmup import cheap_hyperparameters
 
     recipe = resolve_inference_profile(name, benchmark=True)
+    for task in model_info(name)["tasks"]:
+        assert AutoModel.from_name(name, task=task).recipe.benchmark_profile() == recipe
     model = arena_model(name)
     params = model.manual_configs[0]
     resolve = model.model_cls._get_model_params_static
