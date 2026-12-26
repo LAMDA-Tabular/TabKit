@@ -278,28 +278,28 @@ class MemberRecipeContext(MemberBatchContext):
 class ProjectedCacheNetwork(torch.nn.Module):
     """Networks whose column and row attention fill a shared projection dictionary."""
 
-    def encode_support(self, support, labels, mask, *, cache_mode):
+    def encode_support(self, support, labels, mask, *, cache_content):
         state = {}
-        self(support, labels, mask, cache=state, cache_mode=cache_mode)
+        self(support, labels, mask, cache=state, cache_content=cache_content)
         return state
 
-    def decode_query(self, query, state, mask, *, cache_mode):
+    def decode_query(self, query, state, mask, *, cache_content):
         # The network uses the label axis to locate the end of the support prefix.
         empty = query.new_empty((*query.shape[:-2], 0))
-        return self(query, empty, mask, cache=state, cache_mode=cache_mode)
+        return self(query, empty, mask, cache=state, cache_content=cache_content)
 
 
 class MaskedSupportMixin:
-    """Keep the fitted column mask and cache mode with a tensor episode."""
+    """Keep the fitted column mask and cache content with a tensor episode."""
 
-    def encode_support(self, support, labels, categorical_mask=None, *, cache_mode="auto"):
+    def encode_support(self, support, labels, categorical_mask=None, *, cache_content="auto"):
         mask = categorical_mask_for(support, categorical_mask)
-        mode = self._cache_mode(cache_mode)
-        return mask, mode, self.network.encode_support(support, labels, mask, cache_mode=mode)
+        mode = self._cache_content(cache_content)
+        return mask, mode, self.network.encode_support(support, labels, mask, cache_content=mode)
 
     def decode_query(self, query, state):
         mask, mode, cache = state
-        return self.network.decode_query(query, cache, mask, cache_mode=mode)
+        return self.network.decode_query(query, cache, mask, cache_content=mode)
 
 
 class MemberwiseKVContext(MemberRecipeContext):
@@ -309,7 +309,7 @@ class MemberwiseKVContext(MemberRecipeContext):
     and column masks. Only a joint forward or prefill needs labels.
     """
 
-    cache_mode = "kv"
+    cache_content = "kv"
     squeeze_single_member = False
 
     pool_in_first_member_order = False
@@ -342,7 +342,7 @@ class MemberwiseKVContext(MemberRecipeContext):
         return cls(
             model.network,
             cls.recipe_class(x, y, categorical_columns, model.config, device),
-            model.config.estimator_batch_size,
+            model.config.member_batch_size,
             stream_from_cpu=stream_from_cpu,
             cache_traversal=model.config.cache_traversal,
             query_batch_size=model.config.query_batch_size,
@@ -353,7 +353,7 @@ class MemberwiseKVContext(MemberRecipeContext):
 
         def encode(group):
             support, labels, mask = self._member_inputs(group, inputs, target)
-            return self.network.encode_support(support, labels, mask, cache_mode=self.cache_mode)
+            return self.network.encode_support(support, labels, mask, cache_content=self.cache_content)
 
         self.fit_groups(self.groups, encode, stream_from_cpu=self.stream_from_cpu)
 
@@ -380,7 +380,7 @@ class MemberwiseKVContext(MemberRecipeContext):
         if state is None:
             scores = self.network(x, labels, mask)
         else:
-            scores = self.network.decode_query(x, state, mask, cache_mode=self.cache_mode)
+            scores = self.network.decode_query(x, state, mask, cache_content=self.cache_content)
         if self.squeeze_single_member and len(group) == 1:
             return (scores,)
         return scores.unbind(0)

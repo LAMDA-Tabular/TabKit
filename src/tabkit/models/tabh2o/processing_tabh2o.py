@@ -56,10 +56,10 @@ class TabH2OTable:
 
 class TabH2OLayers:
     amp = None
-    cache_mode = "kv"
+    cache_content = "kv"
 
     def _replay(self):
-        return TabH2OReplay(self.head.network, self.class_count, self.cache_mode, self.amp)
+        return TabH2OReplay(self.head.network, self.class_count, self.cache_content, self.amp)
 
     def encode_group(self, support, labels):
         return self._replay().encode_support(support, labels)
@@ -95,7 +95,7 @@ class CachedTabH2O(TabH2OLayers, TabH2O):
 
     @torch.inference_mode()
     def __init__(self, head, backend, stream_from_cpu, mode):
-        self.cache_mode = mode
+        self.cache_content = mode
         super().__init__(head.network, recipe=head.config)
         self.head = head
         frame, target = backend.frame, np.asarray(backend.targets)

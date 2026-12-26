@@ -69,6 +69,25 @@ def test_save_reload_and_isolated_support_without_sdk(release, monkeypatch, tmp_
         np.testing.assert_allclose(reloaded, expected, atol=2e-5, rtol=2e-5)
 
 
+@torch.inference_mode()
+def test_context_cache_reuses_support_only_statistics():
+    from tiny_models import small_nori_architecture
+
+    model = AutoModelForTabRegression.from_name(
+        "Nori", interface="native", architecture=small_nori_architecture("Nori"), seed=37
+    ).eval()
+    support, labels, query = (torch.as_tensor(t)[None] for t in tables())
+    state = model.encode_support(support, labels)
+    expected = model.decode_query(query, state)
+    chunks = [model.decode_query(part, state) for part in query.split(2, dim=1)]
+    torch.testing.assert_close(torch.cat(chunks, dim=1), expected, atol=1e-5, rtol=1e-5)
+
+    model.network.preprocess_config_x["normalize_on_train_only"] = False
+    assert not model.can_cache_support()
+    with pytest.raises(ValueError, match="uncached"):
+        model.encode_support(support, labels)
+
+
 def test_dense_evaluation_replays_feature_positions_across_reload(tmp_path):
     from tiny_models import small_nori_architecture
 

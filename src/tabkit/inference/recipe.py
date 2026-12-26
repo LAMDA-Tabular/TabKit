@@ -15,7 +15,7 @@ def portable_options(name, options):
     from ..auto import native_family
 
     excluded = {
-        "model_name", "device", "weights", "weights_dir", "pretrained_dir",
+        "model_name", "device", "weights", "pretrained_dir",
         *native_family(name).inference.weight_resolver_options,
     }
     return {key: value for key, value in options.items() if key not in excluded}
@@ -157,7 +157,12 @@ class InferenceRecipe:
         if backend is None:
             args = model._inference_options()
             args.pop("categorical_indices", None)
+            # Preview selectors without advancing the random state of a future fit.
+            state = args["random_state"]
+            if not isinstance(state, int):
+                args["random_state"] = 0
             backend = table_inference(model.task, **args)
+            backend.recipe["random_state"] = state
         profile = _execution(model, backend)
         if profile.get("offload") is not None:
             options["offload"] = profile["offload"]
@@ -171,14 +176,16 @@ class InferenceRecipe:
         )
         for key in (
             "attention_backend",
-            "kv_cache_dtype",
-            "query_chunk_size",
+            "kv_cache_format",
+            "attention_chunk_size",
             *FUSION_OPTIONS,
             "cache_traversal",
             "forward_numerics",
         ):
             if hasattr(config, key):
                 profile.setdefault(key, getattr(config, key))
+        if hasattr(config, "max_query_rows"):
+            profile["max_query_rows"] = context.get("max_query_rows", config.max_query_rows)
         profile["family_options"] = {
             key: getattr(config, key)
             for key in model.config_keys

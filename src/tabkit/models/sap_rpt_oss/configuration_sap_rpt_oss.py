@@ -3,11 +3,11 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
-from ...configuration import TabProcessingConfig
+from ...configuration import QueryRowLimitMixin, TabProcessingConfig
 
 
 @dataclass(frozen=True, kw_only=True)
-class SAPRPTOSSConfig(TabProcessingConfig):
+class SAPRPTOSSConfig(QueryRowLimitMixin, TabProcessingConfig):
     architecture_fields = (
         "size",
     )
@@ -19,7 +19,7 @@ class SAPRPTOSSConfig(TabProcessingConfig):
     num_estimators: int = 8
     auto_bagging: bool = False
     max_context_size: int = 8192
-    query_chunk_size: int = 1000
+    max_query_rows: int = 1000
     drop_constant_columns: bool = True
     text_encoder_path: str | None = None
 

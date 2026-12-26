@@ -151,6 +151,7 @@ def _finish(reservoirs, size, total):
 
 @dataclass(frozen=True)
 class StreamSelection:
+    seed: int
     indices: tuple[np.ndarray, ...]
     input_rows: int
     classes: np.ndarray | None
@@ -161,11 +162,13 @@ def fit_stream(model, chunks, *, categorical_columns, offload):
     if recipe.get("context_selector") is None:
         raise ValueError("fit_stream requires RandomContext or StratifiedContext")
     policy = resolve_selector(recipe.get("context_selector"))
+    seed = model._fit_seed()
     samples, classes = sample_stream(
-        chunks, policy, recipe["random_state"], count=recipe.get("num_contexts", 1), task=model.task
+        chunks, policy, seed, count=recipe.get("num_contexts", 1), task=model.task
     )
     # Normalize the compact table once. Each context still learns its own transforms.
     stream = StreamSelection(
+        seed,
         tuple(s.indices for s in samples), samples[0].input_rows,
         np.asarray(classes) if classes else None,
     )

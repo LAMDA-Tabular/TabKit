@@ -6,6 +6,7 @@ from torch import Tensor
 from ..nn.cache import BlockCache
 from ..nn.frequency import FrequencyWeights
 from ..nn.prediction import PredictionBlock
+from .cache import prediction_cache_elements
 from .chunks import CacheRunner, ChunkRunner, batch_items
 from .memory import Stage, Workload
 
@@ -55,7 +56,7 @@ class PredictionRunner:
         targets: Tensor,
         *,
         weights: FrequencyWeights | None = None,
-        cache_mode="kv",
+        cache_content="kv",
     ) -> BlockCache:
         """Build prediction inputs or K/V from context rows."""
         leading = tuple(rows.shape[:-2])
@@ -63,14 +64,17 @@ class PredictionRunner:
         def prefill(part, section):
             labels = batch_items(targets, leading, section).to(part.device)
             conditioned = self.block.add_context_targets(part, labels)
-            context = self.block.build_context(conditioned, weights=weights, cache_mode=cache_mode)
+            context = self.block.build_context(conditioned, weights=weights, cache_content=cache_content)
             return part.new_empty((part.shape[0], 0, self.output_width)), context
 
         _, cache = self.caches.build(
             prefill, rows,
             Workload(
                 Stage.PREDICTION, rows.shape[-2], self.block.width, rows.shape[-2],
-                output_elements=0, cache_elements=(1 if cache_mode == "repr" else 2) * rows.shape[-2] * self.block.width * len(self.block.layers),
+                output_elements=0,
+                cache_elements=prediction_cache_elements(
+                    rows.shape[-2], self.block.width, len(self.block.layers), cache_content
+                ),
             ),
         )
         return cache

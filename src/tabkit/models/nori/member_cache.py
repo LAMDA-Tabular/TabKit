@@ -24,7 +24,7 @@ class NoriCacheExecution:
         else:
             staged = self.caches[self.index].iter_on(device)
         self.index += 1
-        chunk = predictor.budget.query_chunk_size(max_elements_budget, budget_n_features, n_samples_train)
+        chunk = predictor.budget.query_batch_size(max_elements_budget, budget_n_features, n_samples_train)
         outputs = []
         for i in range(len(predictor.features.pipelines)):
             train, query = predictor.features.transform_member(
@@ -50,7 +50,7 @@ class NoriCacheExecution:
                     state = ContextCache(**next(staged))
                 x = torch.as_tensor(query, dtype=torch.float32)[None]
                 parts = [predictor.decoder.unwrap(
-                    model.apply_context_cache(q.to(device), state, row_chunk_size=chunk), task_type="reg"
+                    model.apply_context_cache(q.to(device), state, row_chunk_size=chunk)
                 ) for q in x.split(chunk, dim=1)]
                 outputs.append(torch.cat(parts, dim=1)[0])
         if self.building:

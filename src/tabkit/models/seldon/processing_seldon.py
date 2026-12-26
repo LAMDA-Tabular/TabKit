@@ -83,7 +83,7 @@ class SeldonContext(MemberRecipeContext):
                 )
                 support = fitted.take_support()
             self.classes = fitted.classes
-            limit = config.estimator_batch_size
+            limit = config.member_batch_size
             if limit == "auto":
                 limit = member_batch(
                     len(support[0][0]),

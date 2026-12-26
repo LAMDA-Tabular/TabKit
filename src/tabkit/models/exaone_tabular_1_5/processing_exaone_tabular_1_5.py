@@ -38,7 +38,7 @@ class EXAONE15Context(MemberBatchContext):
                 labels=labels if self.count else None, strategy=config.context_sampling,
             )
         size = config.ensemble_group_size
-        self.max_query_group_size = min(config.estimator_batch_size, size)
+        self.max_query_group_size = min(config.member_batch_size, size)
         for index, offset in enumerate(range(0, config.num_estimators, size)):
             ensemble = Ensemble(
                 frame, schema, labels, self.count, config, config.group_views(offset),

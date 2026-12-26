@@ -8,7 +8,7 @@ import torch
 from safetensors.torch import load_file
 from torch import nn
 
-from ...context import PreparedContext, icl_cache_mode
+from ...context import PreparedContext, icl_cache_content
 from ...modeling_outputs import FeatureSite
 from ...nn.attention import ICLRowAttention
 from .._released_table import ReleasedTabBackbone
@@ -71,14 +71,14 @@ class TabH2OBackbone(ReleasedTabBackbone):
         )
         return self.network(x, y, n_classes=n_classes, amp=False)
 
-    def _cache_mode(self, requested):
-        return icl_cache_mode(
+    def _cache_content(self, requested):
+        return icl_cache_content(
             requested, self.network.config.icl_nhead,
-            kv_dtype=self.network.icl_predictor.row_attention.storage,
+            kv_format=self.network.icl_predictor.row_attention.storage,
         )
 
-    def encode_support(self, support, labels, *, cache_mode="auto"):
-        mode = self._cache_mode(cache_mode)
+    def encode_support(self, support, labels, *, cache_content="auto"):
+        mode = self._cache_content(cache_content)
         count = int(labels.max()) + 1 if self.task == "classification" else None
         if count is not None and count > self.network.config.max_classes:
             raise ValueError("Use forward_tables for hierarchical TabH2O classification")
@@ -111,7 +111,7 @@ class TabH2OBackbone(ReleasedTabBackbone):
                 x, y, categorical_columns=categorical_columns
             )
         state = TabH2OSupport(self, x, y, categorical_columns)
-        state.cache_mode = mode
+        state.cache_content = mode
         if cache:
             state.build_cache(stream_from_cpu)
         kind = mode if cache else "support"
@@ -133,9 +133,9 @@ class TabH2OBackbone(ReleasedTabBackbone):
         categorical_columns=None,
         stream_from_cpu=False,
         recipe=None,
-        cache_mode="auto",
+        cache_content="auto",
     ):
-        mode = self._cache_mode(cache_mode)
+        mode = self._cache_content(cache_content)
         if recipe == "official" and self.config.preprocessing is None:
             from .._released_table import ReleasedMemberContext
             from .processing_tabh2o import CachedTabH2O

@@ -25,7 +25,7 @@ def test_tabldm_cached_predictions_and_checkpoint(task, tmp_path):
     with torch.no_grad():
         torch.testing.assert_close(loaded(x, y), head(x, y))
     data = pd.DataFrame(x[0].numpy())
-    for options, kind in [({"cache_mode": "auto"}, "repr"), ({"cache_mode": "kv"}, "kv"),
+    for options, kind in [({"cache_content": "auto"}, "repr"), ({"cache_content": "kv"}, "kv"),
                           ({"cache": "repr"}, "row_representation")]:
         with (
             loaded.prepare_context(data[:12], y[0], **options) as cached,

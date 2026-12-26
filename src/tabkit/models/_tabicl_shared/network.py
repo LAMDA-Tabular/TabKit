@@ -24,7 +24,7 @@ class TabICLNetworkBase(nn.Module):
 
     cache_class = TabICLCache
     inference_config_class = EncoderStages
-    cache_modes = ("kv", "repr", "layer_repr")
+    cache_contents = ("kv", "repr", "layer_repr")
     supports_cache_only = False
 
     def _column_state(self, cache):
@@ -85,23 +85,23 @@ class TabICLNetworkBase(nn.Module):
             mgr_config=self._icl_settings(rows, config),
         )
 
-    def encode_support(self, support, labels, *, cache_mode="kv", inference_config=None, **column_options):
+    def encode_support(self, support, labels, *, cache_content="kv", inference_config=None, **column_options):
         """Return a complete cache owned by the caller, including column statistics."""
-        if cache_mode not in self.cache_modes:
-            raise ValueError(f"Expected one of {self.cache_modes}, got {cache_mode!r}")
+        if cache_content not in self.cache_contents:
+            raise ValueError(f"Expected one of {self.cache_contents}, got {cache_content!r}")
         if support.size(1) != labels.size(1):
             raise ValueError("Every support row needs a label")
         config = inference_config or self.inference_config_class()
         cache = self.cache_class(
             train_shape=support.shape,
             num_classes=len(labels[0].unique()) if self.max_classes else 0,
-            icl_cache=LayerInputCache() if cache_mode == "layer_repr" else None,
+            icl_cache=LayerInputCache() if cache_content == "layer_repr" else None,
         )
         rows = self.encode_rows(
             support, labels, config, column_cache=self._column_state(cache),
             store_cache=True, **column_options,
         )
-        if cache_mode == "repr":
+        if cache_content == "repr":
             cache.row_repr = self.icl_predictor.prepare_repr_cache(rows, labels)
         else:
             self.icl_predictor.forward_with_cache(

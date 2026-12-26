@@ -5,8 +5,8 @@ import torch
 from sklearn.base import RegressorMixin
 
 from ..._tabdpt_shared.ensemble import ensemble_regression
-from ..processing_tabdpt_turbo import TabDPTEstimator
 from ..._tabdpt_shared.utils import generate_random_permutation, pad_x, normalize_data
+from ..._tabdpt_shared.v2_table import TabDPTEstimator
 
 
 class TabDPTRegressor(TabDPTEstimator, RegressorMixin):

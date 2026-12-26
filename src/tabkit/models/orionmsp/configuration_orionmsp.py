@@ -51,15 +51,15 @@ class OrionMSPConfig(ShiftedMemberConfig):
     architecture: dict = field(default_factory=dict)
     num_estimators: int = 64
     seed: int = 42
-    estimator_batch_size: int | None = 4
+    member_batch_size: int | None = 4
     use_amp: bool = True
 
     def __post_init__(self):
         super().__post_init__()
         if self.task != "classification":
             raise ValueError("Orion-MSP v1.5 supports classification")
-        if self.estimator_batch_size is not None and self.estimator_batch_size < 1:
-            raise ValueError("estimator_batch_size must be positive or None")
+        if self.member_batch_size is not None and self.member_batch_size < 1:
+            raise ValueError("member_batch_size must be positive or None")
         self.network_config()
 
     def network_config(self):

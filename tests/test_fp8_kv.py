@@ -57,7 +57,7 @@ def test_packed_backend_can_select_dense_for_unsupported_shapes(monkeypatch):
 
     monkeypatch.setattr(attention, "_BACKENDS", attention._BACKENDS.copy())
     tk.register_attention_backend(
-        "dense_on_this_shape", attention.sdpa, supports=supports, accepts_fp8_kv=True
+        "dense_on_this_shape", attention.sdpa, supports=supports, kv_formats="fp8_per_head"
     )
     options = dict(site="kumo.icl.rows", chunk_size=32)
     actual = attention.attend_heads("dense_on_this_shape", q, packed, packed, **options)
@@ -140,10 +140,10 @@ def test_group_controls_fit_storage_and_replay(config, group, site_suffix, monke
         return attention.sdpa(q, k, v, **options)
 
     monkeypatch.setattr(attention, "_BACKENDS", attention._BACKENDS.copy())
-    tk.register_attention_backend("observe_fp8", backend, accepts_fp8_kv=True)
+    tk.register_attention_backend("observe_fp8", backend, kv_formats="fp8_per_head")
     selection = {group: "fp8_per_head"}
     cfg = replace(
-        config, attention_backend={group: "observe_fp8"}, kv_cache_dtype=selection
+        config, attention_backend={group: "observe_fp8"}, kv_cache_format=selection
     )
     head = tk.AutoModelForTabClassification.from_config(cfg).eval()
     x = np.random.default_rng(71).normal(size=(19, 3))
@@ -169,9 +169,9 @@ def calibration_cases():
         yield pytest.param(config, "fp8_per_head_centered", {}, id=f"{name}-centered")
         # Repr replay reconstructs keys from layer inputs. Kumo covers unquantized KV.
         if name in {"seldon", "tabicl", "tabldm", "inpriora", "lattice"}:
-            yield pytest.param(config, "native", {"cache_mode": "repr"}, id=f"{name}-repr")
+            yield pytest.param(config, "native", {"cache_content": "repr"}, id=f"{name}-repr")
         elif name == "kumo":
-            yield pytest.param(config, "native", {"cache_mode": "kv"}, id="kumo-kv")
+            yield pytest.param(config, "native", {"cache_content": "kv"}, id="kumo-kv")
 
 
 @pytest.mark.parametrize("config,fmt,options", list(calibration_cases()))
@@ -187,10 +187,10 @@ def test_icl_query_calibration_survives_reload_and_different_query_batches(
 
     monkeypatch.setattr(attention, "_BACKENDS", attention._BACKENDS.copy())
     tk.register_attention_backend(
-        "inspect_scale", inspect, fp8_query_scale=lambda *args, **kw: True
+        "inspect_scale", inspect, compute_precision="fp8", query_scale_source="support"
     )
     head = tk.AutoModelForTabClassification.from_config(
-        replace(config, attention_backend={"icl": "inspect_scale"}, kv_cache_dtype=fmt)
+        replace(config, attention_backend={"icl": "inspect_scale"}, kv_cache_format=fmt)
     ).eval()
     x = np.random.default_rng(83).normal(size=(19, 3))
     with (
@@ -214,11 +214,11 @@ def test_icl_query_calibration_survives_reload_and_different_query_batches(
 
 def test_automatic_kv_format_follows_icl_backend_only_when_requested():
     backend = {"icl": "fp8"}
-    assert tk.KumoConfig(attention_backend=backend).kv_cache_dtype == "native"
-    assert tk.KumoConfig(attention_backend="sdpa", kv_cache_dtype="auto").kv_cache_dtype == "native"
-    config = tk.KumoConfig(attention_backend=backend, kv_cache_dtype="auto")
-    assert config.kv_cache_dtype == tk.attention_backend_info("fp8")["preferred_kv_format"]
-    assert config.kv_cache_dtype == "fp8_per_head_centered"
+    assert tk.KumoConfig(attention_backend=backend).kv_cache_format == "native"
+    assert tk.KumoConfig(attention_backend="sdpa", kv_cache_format="auto").kv_cache_format == "native"
+    config = tk.KumoConfig(attention_backend=backend, kv_cache_format="auto")
+    assert config.kv_cache_format == tk.attention_backend_info("fp8")["preferred_kv_format"]
+    assert config.kv_cache_format == "fp8_per_head_centered"
 
 
 @torch.inference_mode()
@@ -296,7 +296,7 @@ def test_shared_format_matches_tabpfn_and_registered_backend(fmt, monkeypatch):
     packed = pack_projection(k, fmt)
     options = pfn_cache.cache_precision_options(fmt, "cpu")
     entry = pfn_cache.KVCacheEntry(k, v).at_storage_dtype(
-        options["kv_cache_dtype"], per_head=options["kv_cache_per_head"]
+        options["kv_storage_dtype"], per_head=options["kv_cache_per_head"]
     )
     assert torch.equal(packed.data.view(torch.uint8), entry.key.view(torch.uint8))
     torch.testing.assert_close(packed.scale, entry.key_scale, rtol=0, atol=0)
@@ -379,10 +379,10 @@ def test_shared_format_matches_tabpfn_and_registered_backend(fmt, monkeypatch):
 def test_member_quantized_cache_can_be_staged_and_reloaded(config, fmt):
     # Cover a partial final member group for the ICL-only implementations.
     sizes = {}
-    if len(config.attention_groups) == 1 and hasattr(config, "estimator_batch_size"):
-        sizes.update(num_estimators=3, estimator_batch_size=2)
+    if len(config.attention_groups) == 1 and hasattr(config, "member_batch_size"):
+        sizes.update(num_estimators=3, member_batch_size=2)
     head = tk.AutoModelForTabClassification.from_config(
-        replace(config, kv_cache_dtype=fmt, **sizes)
+        replace(config, kv_cache_format=fmt, **sizes)
     ).eval()
     x = np.random.default_rng(11).normal(size=(23, 4))
 
@@ -453,7 +453,7 @@ def test_registered_pair_codec_real_context_and_reload(config, mixed_codec):
 
     fmt = mixed_codec
     site = f"{config.model_type}.icl.rows"
-    assert fmt in tk.model_info(config.model_type)["native"]["kv_cache_dtypes"]
+    assert fmt in tk.model_info(config.model_type)["native"]["kv_cache_formats"]
 
     def reader(q, k, v, **options):
         assert isinstance(k, _BlockKey) and isinstance(v, _ChannelValue)
@@ -462,8 +462,8 @@ def test_registered_pair_codec_real_context_and_reload(config, mixed_codec):
         return attention.sdpa(q, *unpack_kv(k, v, dtype=q.dtype, row_dim=-2), **options)
 
     tk.register_attention_backend("test_reader", reader, kv_formats=fmt, preferred_kv_format=fmt)
-    automatic = replace(config, attention_backend="test_reader", kv_cache_dtype="auto")
-    assert automatic.kv_cache_dtype == fmt
+    automatic = replace(config, attention_backend="test_reader", kv_cache_format="auto")
+    assert automatic.kv_cache_format == fmt
     with pytest.raises(ValueError):
         tk.register_attention_backend("bad_codec", reader, preferred_kv_format=fmt)
     tk.register_attention_backend(
@@ -489,7 +489,7 @@ def test_registered_pair_codec_real_context_and_reload(config, mixed_codec):
     assert "test_support" not in tk.attention_backends(include_support_scale=False)
     assert "test_dynamic" not in tk.attention_backends(include_fp8=False)
     head = tk.AutoModelForTabClassification.from_config(
-        replace(config, kv_cache_dtype=fmt, attention_backend="test_dynamic")
+        replace(config, kv_cache_format=fmt, attention_backend="test_dynamic")
     ).eval()
     x = np.random.default_rng(41).normal(size=(21, 3))
     y = np.arange(len(x)) % 3
@@ -507,7 +507,7 @@ def test_registered_pair_codec_real_context_and_reload(config, mixed_codec):
     )
 
     dense = tk.AutoModelForTabClassification.from_config(
-        replace(config, kv_cache_dtype=fmt)
+        replace(config, kv_cache_format=fmt)
     ).eval()
     dense.load_state_dict(head.state_dict())
     with dense.prepare_context(x, y) as ctx, tk.record_inference() as trace:
@@ -530,7 +530,7 @@ def test_tabpfn_mixed_codec_survives_gqa_and_member_storage(version, mixed_codec
     from tabkit.nn.kv_cache import kv_pair_bytes
 
     fmt = mixed_codec
-    cfg = tk.AutoConfig.for_model(version, kv_cache_dtype=fmt)
+    cfg = tk.AutoConfig.for_model(version, kv_cache_format=fmt)
     norm = dict(norm_factory=torch.nn.RMSNorm) if version == "tabpfn_v3_5" else {}
     layer = (
         import_module(f"tabkit.models.{version}.layers")

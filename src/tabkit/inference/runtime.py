@@ -261,7 +261,7 @@ class TabInferenceState:
             sizing=loaded.sizing,
             auto_query_rows=loaded.auto_query_rows,
             fit_phase=fit_phase,
-            auto_members=params.get("estimator_batch_size") == "auto",
+            auto_members=params.get("member_batch_size") == "auto",
             memory_budget_bytes=params.get("memory_budget_bytes"),
         )
 

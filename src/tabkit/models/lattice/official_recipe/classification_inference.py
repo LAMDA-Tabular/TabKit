@@ -9,17 +9,17 @@ import torch
 
 from ....batching import batch_capacity, predict_chunks, query_window_budget
 from ....callbacks import observe_members
-from ....postprocessing import align_class_logits, decode_class_mean, mean_members, normalize_member_probabilities
+from ....postprocessing import (
+    align_class_logits,
+    decode_class_mean,
+    mean_members,
+    normalize_member_probabilities,
+)
 from .adaptive_batching import predict
 
 
-def aggregate_scores(outputs, shuffles, *, average_logits, temperature, return_logits=False, reducer=None):
-    """Align all member class permutations and average on the execution device.
-
-    With ``return_logits`` the pre-softmax ensemble average is returned when
-    members were averaged as logits; otherwise the returned scores are
-    log-probabilities.
-    """
+def aggregate_scores(outputs, shuffles, *, average_logits, temperature, reducer=None):
+    """Align member probabilities or logits and reduce on the execution device."""
     aligned = align_class_logits(outputs, shuffles)
     observe_members(aligned, "logits" if average_logits else "probabilities")
     if reducer is None:
@@ -32,12 +32,11 @@ def aggregate_scores(outputs, shuffles, *, average_logits, temperature, return_l
         pooled,
         average_logits=average_logits,
         temperature=temperature,
-        return_logits=return_logits,
     )
 
 
 @torch.inference_mode()
-def _predict_chunk(estimator, X, *, return_logits=False):
+def _predict_chunk(estimator, X):
     cached = estimator.model_kv_cache_ is not None
     data = estimator._ensemble_data(X, mode="test" if cached else "both")
     for key, values in data:
@@ -50,25 +49,19 @@ def _predict_chunk(estimator, X, *, return_logits=False):
             else estimator.ensemble_generator_.feature_shuffles_[key],
             masks=estimator._ensemble_cat_masks(key),
             cache=estimator.model_kv_cache_[key] if cached else None,
-            return_tensor=True,
         )
         scores = aggregate_scores(
             outputs,
             estimator.ensemble_generator_.class_shuffles_[key],
             average_logits=estimator.average_logits,
-            reducer=getattr(estimator, "member_reducer", None),
+            reducer=estimator.member_reducer,
             temperature=estimator.softmax_temperature_,
-            return_logits=return_logits,
         )
         return scores.cpu().numpy()
     raise RuntimeError("Lattice ensemble is empty")
 
 
-def predict_lattice(estimator, X, feature_mask=None, *, return_logits=False):
-    if feature_mask is not None:
-        raise ValueError(
-            'feature_mask is unsupported by Lattice preprocessing; use preprocessing="legacy"'
-        )
+def predict_lattice(estimator, X):
     rows = len(X)
     if estimator.device_.type == "cuda":
         # Bound member outputs plus transformed feature views. Internal forward
@@ -77,13 +70,19 @@ def predict_lattice(estimator, X, feature_mask=None, *, return_logits=False):
             estimator.n_estimators * estimator.n_classes_ * 4 * 4
             + min(2 * X.shape[1], 500) * (estimator.n_estimators + 8) * 8
         )
-        rows = batch_capacity(rows, bytes_per_row, query_window_budget(estimator.device_))
-    results = list(predict_chunks(
-        lambda part: _predict_chunk(estimator, X[part], return_logits=return_logits),
-        rows=len(X), batch_size=rows, device=estimator.device_,
-        on_retry=lambda size: warnings.warn(
-            f"Lattice probability aggregation OOM: query_rows={size}", RuntimeWarning
-        ),
-    ))
+        rows = batch_capacity(
+            rows, bytes_per_row, query_window_budget(estimator.device_)
+        )
+    results = list(
+        predict_chunks(
+            lambda part: _predict_chunk(estimator, X[part]),
+            rows=len(X),
+            batch_size=rows,
+            device=estimator.device_,
+            on_retry=lambda size: warnings.warn(
+                f"Lattice probability aggregation OOM: query_rows={size}",
+                RuntimeWarning,
+            ),
+        )
+    )
     return results[0] if len(results) == 1 else np.concatenate(results, axis=0)
-

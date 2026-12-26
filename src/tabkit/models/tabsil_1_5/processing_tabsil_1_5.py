@@ -104,7 +104,7 @@ class TabSilTable(MemberBatchContext):
         self.groups = [
             tuple(group)
             for group in member_ranges(
-                features, cfg.estimator_batch_size, group_key=lambda x: x.shape[1]
+                features, cfg.member_batch_size, group_key=lambda x: x.shape[1]
             )
         ]
         self.max_query_group_size = max(map(len, self.groups))

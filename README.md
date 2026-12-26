@@ -121,7 +121,7 @@ Define a [`ProcessingRecipe`](docs/processing.md) once and pass `processing=reci
 
 ### Choose attention backends and KV cache quantization
 
-Set `attention_backend` and `kv_cache_dtype` independently in `tk.AutoModel.from_name`. On [supported models](docs/runtime.md#attention-compute-and-kv-storage), you can keep PyTorch SDPA and quantize only the cached keys and values.
+Set `attention_backend` and `kv_cache_format` independently in `tk.AutoModel.from_name`. On [supported models](docs/runtime.md#attention-compute-and-kv-storage), you can keep PyTorch SDPA and quantize only the cached keys and values.
 
 <details>
 <summary><strong>Attention backends and KV cache formats</strong></summary>

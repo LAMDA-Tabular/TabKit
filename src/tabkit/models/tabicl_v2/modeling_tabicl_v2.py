@@ -13,7 +13,7 @@ class TabICLV2Backbone(TabICLFamilyBackbone):
 
     config_class = TabICLV2Config
     network_class = TabICLV2Network
-    default_cache_mode = "auto"
+    default_cache_content = "auto"
 
 
 class TabICLV2ForTabClassification(TabICLTaskHeadMixin, TabICLV2Backbone):

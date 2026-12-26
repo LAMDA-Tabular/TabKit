@@ -32,7 +32,7 @@ class LightPFN2Config(CacheTraversalMixin, FP8ICLConfigMixin, ReleasedNetworkCon
     model_type = "lightpfn_2"
     num_estimators: int = 8
     fused_backend: str = "torch"
-    estimator_batch_size: int | None = None
+    member_batch_size: int | None = None
     seed: int = 0
 
     def processing_defaults(self, context):

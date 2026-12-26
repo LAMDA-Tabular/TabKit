@@ -1257,9 +1257,8 @@ class FingerprintFeatureEncoder(BasePreprocess):
     For training data: Resolves hash collisions through iterative rehashing.
     """
 
-    def __init__(self, rng_seed: int | np.random.Generator | None = None):
+    def __init__(self):
         super().__init__()
-        # self.rng_seed = rng_seed
         self.salt_value = None
         self.categorical_features = None
 
@@ -1742,13 +1741,10 @@ class PolynomialInteractionGenerator(BasePreprocess):
         self,
         *,
         max_interaction_features: int | None = None,
-        random_generator: int | np.random.Generator | None = None,
         disable_above_n_features: int | None = None,
     ):
         super().__init__()
         self.max_interactions = max_interaction_features
-        # self.rng_config = random_generator
-        # print(f"max_interactions: {self.max_interactions}")
         if self.max_interactions:
             assert max_interaction_features > 0, "max_interaction_features must be greater than 0"
         else:

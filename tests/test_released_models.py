@@ -27,7 +27,7 @@ def test_tababax_both_column_passes_survive_batched_refit():
 
     x, y, query = mixed_table("classification")
     head = tk.AutoModelForTabClassification.from_name(
-        "TabAbax", interface="native", num_estimators=3, estimator_batch_size=2, **small_config("TabAbax")
+        "TabAbax", interface="native", num_estimators=3, member_batch_size=2, **small_config("TabAbax")
     ).eval()
     options = dict(memory_budget_mb=128, norm_methods=["none"])
     with head.prepare_support(x, y, **options) as support:

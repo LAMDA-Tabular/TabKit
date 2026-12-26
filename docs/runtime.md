@@ -47,7 +47,7 @@ Before fitting, `tk.model_info(name)["native"]["inference_profile"]` describes t
 
 ## Cache contents and placement
 
-Choose where to compute (`device`), where to keep state (`cache_device`) and what to store (`cache_mode`). See the [cache example](../examples/cached_inference.py).
+Choose where to compute (`device`), where to keep state (`cache_device`) and what to store (`cache_content`). See the [cache example](../examples/cached_inference.py).
 
 - **Everyday inference** defaults to `cache_device="device"`. On CUDA this keeps the fitted cache on the GPU for repeated predictions. On CPU the cache stays in ordinary RAM.
 - **Benchmarks** default to `cache_device="cpu_members"` for models with movable member caches. Prediction includes transfers from the host to the GPU. Choose this option for everyday inference too if the full cache is too large for GPU memory.
@@ -75,9 +75,9 @@ are unchanged. Errors during copying or synchronization still propagate.
 
 When the first member group is known, TabKit starts its transfer inside the prediction request so it can overlap query preprocessing. Later groups use the same two staging slots. A model that chooses cache slices from the query starts copying after that choice.
 
-For models that support both formats, `cache_mode="auto"` chooses the smaller one. At equal precision, count the elements per support row in each layer.
+For models that support both representations, `cache_content="auto"` chooses the smaller one. At equal precision, count the elements per support row in each layer.
 
-| Mode | Elements stored | Work during prediction |
+| Cache content | Elements stored | Work during prediction |
 |---|---|---|
 | `kv` | 2 × required KV heads × head width | Read projected keys and values |
 | `repr` | Input width | Reconstruct K/V from each layer's saved input |
@@ -104,7 +104,7 @@ model.fit(X, y)
 print(model.inference_info()["largest_fit_buffer_bytes"])
 ```
 
-Kumo, Seldon, TabFM, TabICL, TabICLv2, Lattice and EXAONE-Tabular-1.5 support this option during cached fits. To enable it for a single table, use `model.fit(X, y, offload="cpu")`. Uncached validation folds keep their usual execution. The default `offload=None` leaves each family's workspace policy unchanged. `cache_mode` and `cache_device` still control what prediction reuses and where it lives.
+Kumo, Seldon, TabFM, TabICL, TabICLv2, Lattice and EXAONE-Tabular-1.5 support this option during cached fits. To enable it for a single table, use `model.fit(X, y, offload="cpu")`. Uncached validation folds keep their usual execution. The default `offload=None` leaves each family's workspace policy unchanged. `cache_content` and `cache_device` still control what prediction reuses and where it lives.
 
 The reported size covers the largest single host workspace. Allow extra RAM for the input, staging buffers and any CPU cache. Transfers can slow fitting, and changes in batch shape can affect mixed-precision rounding. Leave the default in place when GPU memory is sufficient.
 
@@ -124,11 +124,11 @@ These families use all eligible training rows up to the limit. Above it, benchma
 - **Shared** draws one subset per fit before feature and target transforms. All TabSil members use the same rows, stratified by class for classification and sampled uniformly for regression.
 - **Native** keeps EXAONE's group-specific pools, with stratified classification sampling and uniform regression sampling.
 
-A fixed `seed` reproduces the draws across member batch sizes and query splits. Choose a strategy with [member options](processing.md#member-options).
+A fixed `random_state` reproduces the draws across member batch sizes and query splits. Choose a strategy with [member options](processing.md#member-options).
 
 ```python
 model = tk.AutoModel.from_name(
-    "Kumo-Large", task="regression", seed=42, max_context=200_000,
+    "Kumo-Large", task="regression", random_state=42, max_context=200_000,
     member_options={"context_sampling": "balanced_permutation"},
     cache_device="cpu_members", cache_traversal="member_first",
 )
@@ -146,8 +146,11 @@ An explicit `context_selector` runs first. `context_indices_` reports the origin
 |---|---|---|
 | `member_batch_size` | `native["member_batching"]` | Limit parallel ensemble members |
 | `query_batch_size` | `native["independent_queries"]` | Limit query rows when independent batching is safe |
+| `attention_chunk_size` | `native["attention_backends_by_group"]` | Limit query positions per attention call with `chunked_sdpa` |
 | `cache_traversal` | `native["cache_traversals"]` | Choose whether to process member groups or query batches first |
 | `memory_budget_bytes` | `model.inference_info()` | Bound the planner's estimate. Actual peak memory depends on tensors and kernels. |
+
+For example, `member_batch_size=2` and `query_batch_size=512` allow two ensemble members to process up to 512 rows together. With `chunked_sdpa`, `attention_chunk_size=128` splits the attention calculation inside that forward pass. Some native configurations also cap rows per model call with `max_query_rows`.
 
 Check `independent_queries` before splitting a request. EXAONE-Tabular, Nori, OrionMSP, SAP-RPT-OSS, TabH2O, TabSwift and Xiaomi-TabLDM manage their own batches. Xiaomi-TabLDM detects missing columns across a batch and some EXAONE transforms depend on its length. Custom steps must also preserve row independence.
 
@@ -158,6 +161,8 @@ With both batch sizes set to `"auto"`, the planner can balance groups to avoid a
 TabICL, TabICLv2, Xiaomi-TabLDM, TabAbax, OrionMSP and Lattice share [stage settings and scheduling](../src/tabkit/stage_batching.py) for column, row and ICL work. Each stage targets the CUDA operation budget (`SDM_CHUNK_MEMORY_FRACTION`, default 5% of the process allowance) or 1,024 MiB on other devices. Set `context_options={"memory_budget_mb": 2048}` to override the target. Temporary activations count toward this estimate. Stage outputs, model weights and fitted caches need additional memory.
 
 Use `context_options["inference_config"]` to override `COL_CONFIG`, `ROW_CONFIG` or `ICL_CONFIG` separately. For example, `{"ROW_CONFIG": {"memory_budget_mb": 512}}` changes only the row encoder. A positive `max_batch_cells` sets an additional limit for independent sequences. Lattice defaults to 2 million cells each for column and row work and splits its interleaved blocks along the independent axis.
+
+The per-stage `offload` setting controls temporary outputs. Use `None` to keep them on the compute device, `"cpu"` for host memory, or `"disk"` with `disk_offload_dir` for a memory-mapped file. Set `cache_device` separately for the fitted context.
 
 When a stage builds a cache in batches, each layer writes its slice directly into the final tensor. This works for dense KV, packed KV with scales, and per-layer inputs. Lattice also writes column groups this way. Smaller batches can reduce temporary memory during fit while keeping the same fitted cache size.
 
@@ -230,7 +235,7 @@ For Lattice and Lattice-tiny, `transfer_group_size` is the largest group allowed
 
 ## Attention compute and KV storage
 
-`attention_backend` selects the computation. `kv_cache_dtype` selects how to store keys and values. Omit both for family defaults. A string such as `"chunked_sdpa"` changes the ICL stack only. Pass a dictionary to select backends for individual groups. Unspecified groups keep their defaults.
+`attention_backend` selects the computation. `kv_cache_format` selects how to store keys and values. Omit both for family defaults. A string such as `"chunked_sdpa"` changes the ICL stack only. Pass a dictionary to select backends for individual groups. Unspecified groups keep their defaults.
 
 For example, use the [Kumo estimator above](#inspect-a-request) to split ICL queries into chunks while keeping the row encoder on SDPA. Calling `set_params` clears the fitted context, so fit the estimator again before prediction.
 
@@ -238,7 +243,7 @@ For example, use the [Kumo estimator above](#inspect-a-request) to split ICL que
 print(tk.model_info("Kumo-Small")["native"]["attention_backends_by_group"])
 reg.set_params(
     attention_backend={"row_embedding": "sdpa", "icl": "chunked_sdpa"},
-    query_chunk_size=4,
+    attention_chunk_size=4,
 )
 reg.fit(X.iloc[:-10], y.iloc[:-10])
 with tk.record_inference() as trace:
@@ -254,12 +259,12 @@ import tabkit as tk
 name = "Seldon-Mini"
 info = tk.model_info(name)["native"]
 print(info["attention_backends_by_group"], info["fp8_attention_groups"])
-print(info["kv_cache_groups"], info["kv_cache_dtypes"], info["kv_cache_requires"])
+print(info["kv_cache_groups"], info["kv_cache_formats"], info["kv_cache_requires"])
 print(tk.attention_backend_info("fp8"))
 
 clf = tk.AutoModel.from_name(
     name, task="classification", device="cuda",
-    attention_backend={"icl": "fp8"}, kv_cache_dtype="auto",
+    attention_backend={"icl": "fp8"}, kv_cache_format="auto",
 )
 print(clf.check_attention(context_rows=len(X_train)))
 with tk.record_inference() as trace:
@@ -269,9 +274,9 @@ print(trace.attention.decisions("predict"))
 print(trace.attention.summary("predict"))
 ```
 
-To isolate these effects, fix `cache_mode="kv"` where supported.
+To isolate these effects, fix `cache_content="kv"` where supported.
 
-| Experiment | `attention_backend` | `kv_cache_dtype` |
+| Experiment | `attention_backend` | `kv_cache_format` |
 |---|---|---|
 | SDPA baseline | `sdpa` | `native` |
 | Compress the cache only | `sdpa` | `fp8_per_head_centered` |

@@ -1,6 +1,5 @@
-"""Publisher estimators used by the native Lattice official table recipe."""
+"""Type-aware Lattice preprocessing and inference."""
 
-from .classifier import LatticeClassifier
-from .regressor import LatticeRegressor
+from .base import LatticeEnsemble
 
-__all__ = ["LatticeClassifier", "LatticeRegressor"]
+__all__ = ["LatticeEnsemble"]

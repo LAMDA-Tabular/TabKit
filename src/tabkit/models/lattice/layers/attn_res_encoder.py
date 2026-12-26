@@ -298,7 +298,7 @@ class AttnResEncoder(nn.Module):
                     key = self.rope.rotate_queries_or_keys(key)
                 if attn.k_norm is not None:
                     key = attn.k_norm(key)
-                fmt = getattr(attn, "kv_cache_dtype", "native")
+                fmt = getattr(attn, "kv_cache_format", "native")
                 if fmt != "native":
                     key, value = cache_projections(
                         (key, value), fmt, row_dim=-2, site="lattice.icl.rows"

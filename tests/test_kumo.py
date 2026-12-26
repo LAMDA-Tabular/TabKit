@@ -120,7 +120,7 @@ def test_fp8_cache_attends_to_the_stored_precision_during_fit(size, monkeypatch)
     from tabkit.nn.kv_cache import FP8PerHeadTensor
 
     config = KumoConfig(
-        size=size, icl_channels=64, num_icl_layers=2, kv_cache_dtype="fp8_per_head"
+        size=size, icl_channels=64, num_icl_layers=2, kv_cache_format="fp8_per_head"
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(706)
@@ -229,8 +229,8 @@ def test_row_block_chunks_projections_and_mlp_in_place(monkeypatch, query_length
     torch.testing.assert_close(workspace[..., query_length:, :], tokens[..., query_length:, :])
 
 
-@pytest.mark.parametrize("kv_dtype", ["native", "fp8_per_head"])
-def test_column_output_chunks_strided_features_with_matching_keys(monkeypatch, kv_dtype):
+@pytest.mark.parametrize("kv_format", ["native", "fp8_per_head"])
+def test_column_output_chunks_strided_features_with_matching_keys(monkeypatch, kv_format):
     from tabkit.models.kumo import layers
     from tabkit.nn.kv_cache import cache_projections
 
@@ -241,7 +241,7 @@ def test_column_output_chunks_strided_features_with_matching_keys(monkeypatch, k
         workspace = torch.randn(2, 9, 6, 32)
         readout = workspace[:, :, :1].clone()
         features = workspace[:, :, 1:].transpose(1, 2)
-        kv = cache_projections(block.projections(features), kv_dtype)
+        kv = cache_projections(block.projections(features), kv_format)
         expected = block(features, kv, inplace=False)
         monkeypatch.setattr(layers, "_block_batch_limit", lambda *_: 3)
         sizes = []

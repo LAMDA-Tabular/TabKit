@@ -99,13 +99,11 @@ class InferencePreset:
                 raise FileNotFoundError(file)
         return path
 
-    def resolve_checkpoint(self, task, *, weights=None, weights_dir=None, **options):
-        """Accept explicit files and hub sources as well as family directory layouts."""
-        if weights is not None:
-            if weights_dir is not None:
-                raise ValueError("Pass only one of weights and weights_dir")
-            return self.resolve_weights(task, weights, **options)
-        return self.checkpoint(task, weights_dir, **options)
+    def resolve_checkpoint(self, task, *, weights=None, **options):
+        """Use the family default unless an explicit file, directory or Hub source was supplied."""
+        if weights is None:
+            return self.checkpoint(task, None, **options)
+        return self.resolve_weights(task, weights, **options)
 
     @property
     def benchmark_cache_device(self):

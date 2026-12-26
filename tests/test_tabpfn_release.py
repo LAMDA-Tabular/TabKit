@@ -228,7 +228,7 @@ def test_native_transform_override_reaches_cached_and_joint_views(table, tiny_ar
     y = targets(x, "classification")
     head = tk.AutoModelForTabClassification.from_name(
         "TabPFN-3.5-Fast", interface="native", architecture=tiny_architecture,
-        num_estimators=3, estimator_batch_size=3, member_transforms=("rank_gaussian", "power"),
+        num_estimators=3, member_batch_size=3, member_transforms=("rank_gaussian", "power"),
         inference_config={"PREPROCESS_TRANSFORMS": [
             {"max_features_per_estimator": width} for width in (2, 3, 3)
         ]},
@@ -259,7 +259,7 @@ def test_cached_member_budget_applies_to_prefill_and_replay(table, tiny_architec
     q = pd.concat([q] * 19, ignore_index=True)
     head = tk.AutoModelForTabClassification.from_name(
         "TabPFN-3.5", interface="native", architecture=tiny_architecture | budget,
-        num_estimators=4, estimator_batch_size=4,
+        num_estimators=4, member_batch_size=4,
     ).eval()
     calls = []
     with head.network.register_forward_pre_hook(lambda _, args: calls.append(args[0].shape[:2])):
@@ -279,7 +279,7 @@ def test_custom_processing_and_both_cache_formats(table, tiny_architecture, task
     factory = task_factory(task)
     head = factory.from_name(
         "TabPFN-3.5-Fast", interface="native", architecture=tiny_architecture,
-        num_estimators=2, estimator_batch_size=2, preprocessing={"transforms": ["identity", "power"]},
+        num_estimators=2, member_batch_size=2, preprocessing={"transforms": ["identity", "power"]},
         postprocessing={"temperature": 1.3},
     ).eval()
     def values(context):
@@ -290,7 +290,7 @@ def test_custom_processing_and_both_cache_formats(table, tiny_architecture, task
         assert tuple(support._state.views) == ("identity", "power")
         expected = values(support)
     for mode in ("kv", "repr"):
-        with head.prepare_context(x, y, cache_mode=mode, stream_from_cpu=True) as cached:
+        with head.prepare_context(x, y, cache_content=mode, stream_from_cpu=True) as cached:
             assert cached.kind == mode
             assert cached.cache_traversal == "query_first"
             actual = values(cached)
@@ -325,7 +325,7 @@ def test_native_model_and_cache_without_sdk(table, tiny_architecture, task, monk
     with pytest.raises(ValueError, match="incompatible"):
         factory.from_native_checkpoint("TabPFN-3.5", ckpt)
     head = factory.from_native_checkpoint(
-        "TabPFN-3.5-Fast", ckpt, estimator_batch_size=2
+        "TabPFN-3.5-Fast", ckpt, member_batch_size=2
     )
     assert head.config.num_estimators == 3
     head.save_pretrained(tmp_path / "model")
@@ -346,7 +346,7 @@ def test_native_model_and_cache_without_sdk(table, tiny_architecture, task, monk
     expected = head.predict(tk.TabTask(x, y, q))
     attr = "mean" if task == "regression" else "probabilities"
     for mode in ("auto", "repr"):
-        with head.prepare_context(x, y, cache_mode=mode) as ctx:
+        with head.prepare_context(x, y, cache_content=mode) as ctx:
             assert ctx.kind == ("kv" if mode == "auto" else "repr") and ctx.cache_bytes > 0
             ctx.offload()
             actual = np.concatenate(
@@ -383,9 +383,9 @@ def test_native_model_and_cache_without_sdk(table, tiny_architecture, task, monk
             assert visits == [2, 1] * 2
     catalog = factory.from_name(
         "TabPFN-3.5-Fast",
-        model_path=ckpt,
+        weights=ckpt,
         device="cpu",
-        estimator_batch_size=2,
+        member_batch_size=2,
     ).fit(x, y)
     actual = (
         catalog.predict_distribution(q)
@@ -434,7 +434,7 @@ def test_official_fold_sharing_and_point_prediction(
             eval_metric="rmse",
             hyperparameters={
                 "model_name": model_name,
-                "weights_dir": path,
+                "weights": path,
                 "cache_context": False,
                 "defer_preprocessing": False,
                 "context_options": tk.resolve_inference_profile(model_name).get("context_options", {}),
@@ -498,7 +498,7 @@ def test_icl_backend_receives_context_only_and_replays_quantized_cache(
         quantized = _unpack(_pack(cache), type(cache)).kv[0]
         expected, _ = layer(x[:, 7:], 0, cached_kv=quantized)
         cfg = tk.AutoConfig.for_model(
-            version, attention_backend={"icl": "test_pfn"}, query_chunk_size=2
+            version, attention_backend={"icl": "test_pfn"}, attention_chunk_size=2
         )
         layer.configure_dispatch(cfg)
         # A custom kernel must still see the stored head count when native SDPA
@@ -528,7 +528,7 @@ def test_tabpfn35_calibrates_post_ssmax_support_and_replays_its_scale(monkeypatc
 
     monkeypatch.setattr(attention, "_BACKENDS", attention._BACKENDS.copy())
     tk.register_attention_backend(
-        "inspect_calibration", inspect, fp8_query_scale=lambda *args, **kwargs: True
+        "inspect_calibration", inspect, compute_precision="fp8", query_scale_source="support"
     )
     torch.manual_seed(42)
     layer = ICLAttention(
@@ -669,7 +669,7 @@ def test_tabpfn_release_quantizes_only_the_retained_heads(release):
     cache, dtype = finish_layer_cache(retained, options, "test.icl.rows")
     assert retained.key.shape == (1, 9, 1, 8) and dtype == retained.value.dtype
     assert cache.key_scale.ndim == cache.value_scale.ndim == 0
-    reference = retained.quantize(options.kv_cache_dtype)
+    reference = retained.quantize(options.kv_storage_dtype)
     for name in ("key", "value", "key_scale", "value_scale"):
         torch.testing.assert_close(
             getattr(cache, name).float(),
@@ -763,8 +763,8 @@ def test_tabpfn_kv_precision_survives_member_staging_and_pickle(table, tiny_arch
         "TabPFN-3.5-Fast",
         interface="native",
         num_estimators=2,
-        estimator_batch_size=2,
-        kv_cache_dtype={"icl": dtype},
+        member_batch_size=2,
+        kv_cache_format={"icl": dtype},
         architecture=tiny_architecture,
     ).eval()
     with model.prepare_context(

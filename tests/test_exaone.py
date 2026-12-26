@@ -38,7 +38,7 @@ def test_exaone_interfaces_and_saved_weights(task, tmp_path):
     with torch.no_grad():
         torch.testing.assert_close(factory.from_pretrained(tmp_path)(x, y), raw)
         swapped = factory.from_pretrained(
-            tmp_path, attention_backend={"icl": "chunked_sdpa"}, query_chunk_size=3
+            tmp_path, attention_backend={"icl": "chunked_sdpa"}, attention_chunk_size=3
         )
         result = swapped.forward_tables(x, y, output_row_embeddings=True)
         torch.testing.assert_close(result.scores, raw, atol=1e-5, rtol=1e-5)

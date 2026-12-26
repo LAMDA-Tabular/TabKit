@@ -4,9 +4,9 @@ import numpy as np
 import torch
 from sklearn.base import ClassifierMixin
 
-from ..processing_tabdpt_turbo import TabDPTEstimator
 from ..._tabdpt_shared.ensemble import ensemble_probabilities
 from ..._tabdpt_shared.utils import generate_random_permutation, pad_x
+from ..._tabdpt_shared.v2_table import TabDPTEstimator
 
 
 class TabDPTClassifier(TabDPTEstimator, ClassifierMixin):

@@ -99,14 +99,12 @@ class LatticeConfig(CacheTraversalMixin, FP8ICLConfigMixin, TabProcessingConfig)
     size: str = "default"
     fused_backend: str = "torch"
     architecture: dict = field(default_factory=dict)
-    estimator_batch_size: int = 8
+    member_batch_size: int = 8
     lattice_views: dict = field(default_factory=dict)
 
     def processing_defaults(self, context):
         if context.get("recipe") != "official":
             return {}
-        if context.get("preprocessing") == "legacy":
-            return {"features": {"transforms": context.get("norm_methods") or ("none", "power")}}
         features = lattice_views(self.task == "classification", self.lattice_views)
         return {
             "transform_option": "lattice_views.transforms",
@@ -121,17 +119,10 @@ class LatticeConfig(CacheTraversalMixin, FP8ICLConfigMixin, TabProcessingConfig)
             },
         }
 
-    @classmethod
-    def estimator_processing_options(cls, options):
-        # Estimators also accept the publisher's named preprocessing modes.
-        if isinstance(options.get("preprocessing"), str):
-            options = {k: v for k, v in options.items() if k != "preprocessing"}
-        return super().estimator_processing_options(options)
-
     def __post_init__(self):
         super().__post_init__()
         lattice_views(self.task == "classification", self.lattice_views)
-        if self.size not in ("default", "tiny") or self.estimator_batch_size < 1:
+        if self.size not in ("default", "tiny") or self.member_batch_size < 1:
             raise ValueError(
                 "Expected a default or tiny Lattice and a positive member batch size"
             )

@@ -2,13 +2,13 @@
 
 from dataclasses import dataclass
 
-from ...configuration import NativeViewConfig
+from ...configuration import QueryRowLimitMixin, NativeViewConfig
 
 NUMERIC_RULES = ("identity", "asinh", "power", "rank_gaussian")
 
 
 @dataclass(frozen=True, kw_only=True)
-class EXAONETabularConfig(NativeViewConfig):
+class EXAONETabularConfig(QueryRowLimitMixin, NativeViewConfig):
     architecture_fields = (
         "width", "head_count", "block_count", "feedforward_widths", "columns_per_group",
         "item_summary_count", "feature_summary_count", "feature_attention_repeats",
@@ -28,7 +28,7 @@ class EXAONETabularConfig(NativeViewConfig):
     class_capacity: int = 10
     quantile_count: int = 999
     decoder_hidden_width: int = 384
-    estimator_batch_size: int = 1
+    member_batch_size: int = 1
     num_estimators: int = 8
 
     row_limit = 100_000
@@ -69,7 +69,7 @@ class EXAONETabularConfig(NativeViewConfig):
                 self.item_summary_count,
                 self.feature_summary_count,
                 self.feature_attention_repeats,
-                self.estimator_batch_size,
+                self.member_batch_size,
                 self.decoder_hidden_width,
             )
             < 1

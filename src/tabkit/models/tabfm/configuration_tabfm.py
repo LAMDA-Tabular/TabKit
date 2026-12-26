@@ -42,7 +42,7 @@ class TabFMConfig(FP8ICLConfigMixin, MemberwiseConfig):
     num_readout_tokens: int = 8
     num_icl_layers: int = 24
     num_icl_heads: int = 8
-    estimator_batch_size: int = 1
+    member_batch_size: int = 1
     rmsnorm_backend: str = "torch"
 
     def processing_defaults(self, context):
@@ -106,7 +106,7 @@ class TabFMConfig(FP8ICLConfigMixin, MemberwiseConfig):
             "num_readout_tokens",
             "num_icl_layers",
             "num_icl_heads",
-            "estimator_batch_size",
+            "member_batch_size",
         ):
             if type(getattr(self, name)) is not int or getattr(self, name) < 1:
                 raise ValueError(f"{name} must be a positive integer")

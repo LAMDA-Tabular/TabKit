@@ -90,8 +90,6 @@ def save_estimator(model, directory):
     # The head contains the exact weights and its full, task-specific configuration.
     options["frozen_profile"] = model.backend_.defaults
     options["num_estimators"] = model.backend_.head.config.num_estimators
-    options.pop("n_estimators", None)
-    options.pop("seed", None)
     options["random_state"] = model.backend_.seed
     # A single snapshot always represents one task head. Its upstream file and
     # optional sidecars need not be present on the machine that loads the bundle.

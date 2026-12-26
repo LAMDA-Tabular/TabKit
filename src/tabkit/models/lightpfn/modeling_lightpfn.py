@@ -34,7 +34,7 @@ class LightPFNBackbone(LightPFNFamilyBackbone):
         network = LightPFN(weights.config(values))
         configure_operators(network, config)
         attention = ICLRowAttention.from_config(config)
-        network.icl.kv_cache_dtype = attention.storage
+        network.icl.kv_cache_format = attention.storage
         for block in network.icl.blocks:
             block.attn.dispatch_heads = attention.dispatch
         if (network.reg is not None) != (config.task == "regression"):

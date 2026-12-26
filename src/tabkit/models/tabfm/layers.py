@@ -186,14 +186,14 @@ class InducedColumnBlock(nn.Module):
             width,
             heads,
             backend=backend,
-            chunk=config.query_chunk_size,
+            chunk=config.attention_chunk_size,
             site="tabfm.columns.rows",
         )
         self.output_block = Block(
             width,
             heads,
             backend=backend,
-            chunk=config.query_chunk_size,
+            chunk=config.attention_chunk_size,
             site="tabfm.columns.inducing_points",
         )
 
@@ -225,12 +225,12 @@ class LabelEncoder(nn.Module):
 
 
 class RowEmbedding(LabelEncoder):
-    kv_cache_dtype = "native"
+    kv_cache_format = "native"
 
     def __init__(self, config):
         width = config.channels
         super().__init__(config, width, hidden=6)
-        self.kv_cache_dtype = group_setting(config.kv_cache_dtype, "row_embedding")
+        self.kv_cache_format = group_setting(config.kv_cache_format, "row_embedding")
         backend = configured_group_backend(
             config, "row_embedding", native="sdpa"
         )
@@ -259,7 +259,7 @@ class RowEmbedding(LabelEncoder):
                         config.num_embedding_row_heads,
                         rotary=rotary,
                         backend=backend,
-                        chunk=config.query_chunk_size,
+                        chunk=config.attention_chunk_size,
                         site="tabfm.rows.features",
                     )
                     for _ in range(config.num_embedding_layers)
@@ -282,7 +282,7 @@ class RowEmbedding(LabelEncoder):
             for j, col in enumerate(columns):
                 name = ("column_attention", i * len(columns) + j)
                 kv, cache[name] = prepare_context_kv(
-                    work.column_projections(col, start), self.kv_cache_dtype, site=col.output_block.site
+                    work.column_projections(col, start), self.kv_cache_format, site=col.output_block.site
                 )
                 for _, dest in work.rows():
                     chunk = dest[..., start:, :]
@@ -334,7 +334,7 @@ class RowEmbedding(LabelEncoder):
                     n,
                     cache,
                     key,
-                    dtype=self.kv_cache_dtype,
+                    storage_format=self.kv_cache_format,
                     site=block.output_block.site,
                 )
                 columns_first = block.output_block(columns_first, kv)
@@ -355,7 +355,7 @@ class RowEmbedding(LabelEncoder):
 
 
 class ICLBlock(LabelEncoder):
-    kv_cache_dtype = "native"
+    kv_cache_format = "native"
     fp8_min_context = DEFAULT_FP8_MIN_CONTEXT
 
     def __init__(self, config):
@@ -363,13 +363,13 @@ class ICLBlock(LabelEncoder):
         super().__init__(config, width, hidden=2 * width)
         backend = configured_group_backend(config, "icl", native="sdpa")
         self.fp8_min_context = config.fp8_min_context
-        self.kv_cache_dtype = group_setting(config.kv_cache_dtype, "icl")
+        self.kv_cache_format = group_setting(config.kv_cache_format, "icl")
         self.layers = nn.ModuleList(
             Block(
                 width,
                 config.num_icl_heads,
                 backend=backend,
-                chunk=config.query_chunk_size,
+                chunk=config.attention_chunk_size,
                 site="tabfm.icl.rows",
             )
             for _ in range(config.num_icl_layers)
@@ -394,7 +394,7 @@ class ICLBlock(LabelEncoder):
                 n,
                 cache,
                 ("row_attention", i),
-                dtype=self.kv_cache_dtype,
+                storage_format=self.kv_cache_format,
                 site=block.site,
             )
             scale_key = ("query_scale", i)

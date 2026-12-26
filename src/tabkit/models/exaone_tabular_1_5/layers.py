@@ -174,7 +174,7 @@ class AttentionBlock(nn.Module):
             self.gate_out = nn.Linear(64, width // self.heads)
         self.site = f"{config.model_type}.{site}"
         self.backend = configured_group_backend(config, "icl" if icl else "row_embedding", native="sdpa")
-        self.chunk_size = config.query_chunk_size
+        self.chunk_size = config.attention_chunk_size
         self.rmsnorm_backend = config.rmsnorm_backend
         self.rotary_backend = config.rotary_backend
 

@@ -396,7 +396,7 @@ class ICLStage(nn.Module):
             for i in range(depth))
         self.norm = RMSNorm(D)
 
-    kv_cache_dtype = "native"
+    kv_cache_format = "native"
 
     def context(self, r, y_slots, label=None):
         B = r.shape[0]
@@ -406,7 +406,7 @@ class ICLStage(nn.Module):
         icl_kv = []
         for blk in self.blocks:
             full, retained = prepare_context_kv(
-                blk.keys_values(x), None if self.training else self.kv_cache_dtype,
+                blk.keys_values(x), None if self.training else self.kv_cache_format,
                 query_heads=None if self.training else self.kv_heads_test,
                 row_dim=-2, site="lightpfn.icl.rows",
             )

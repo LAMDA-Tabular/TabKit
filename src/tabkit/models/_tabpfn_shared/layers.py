@@ -366,7 +366,7 @@ class ICLAttentionBase(nn.Module):
         self.dispatch = (
             backend,
             self.cache_site,
-            config.query_chunk_size,
+            config.attention_chunk_size,
         )
 
     def attend(self, q, k, v, *, quantized_kv=None, query_scale=None):

@@ -72,12 +72,12 @@ class TabPFNV2Model(TabPFNBackbone):
         path,
         *,
         num_estimators=1,
-        estimator_batch_size=1,
+        member_batch_size=1,
         preprocessing=None,
         postprocessing=None,
         seed=0,
         attention_backend="native",
-        query_chunk_size=256,
+        attention_chunk_size=256,
         inference_precision="auto",
     ):
         checkpoint = torch.load(Path(path), map_location="cpu", weights_only=True)
@@ -110,11 +110,11 @@ class TabPFNV2Model(TabPFNBackbone):
             **fields,
             task=task,
             attention_backend=attention_backend,
-            query_chunk_size=query_chunk_size,
+            attention_chunk_size=attention_chunk_size,
             inference_config=recipe,
             inference_precision=str(inference_precision).removeprefix("torch."),
             num_estimators=num_estimators,
-            estimator_batch_size=estimator_batch_size,
+            member_batch_size=member_batch_size,
             preprocessing=preprocessing,
             postprocessing=postprocessing,
             seed=seed,
@@ -193,7 +193,7 @@ class _TabPFNV2Head(TabPFNTaskMixin, TabPFNV2Model):
             x_context,
             y_context,
             categorical_columns,
-            cache_mode="kv",
+            cache_content="kv",
             stream_from_cpu=stream_from_cpu,
         )
         kind = "support" if state.estimator.constant is not None else "kv"

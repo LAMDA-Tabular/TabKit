@@ -14,16 +14,15 @@ class SAPRPTOSSModel(NativeTabEstimator):
         "drop_constant_columns",
         "text_encoder_path",
     )
-    context_keys = ("query_chunk_size",)
-    option_aliases = {"test_chunk_size": "query_chunk_size"}
+    context_keys = ("max_query_rows",)
 
-    def __init__(self, *, bagging=None, **options):
-        if bagging == "auto":
-            options["auto_bagging"] = True
-        elif bagging is not None:
-            options.setdefault("num_estimators", bagging)
-        if options.get("random_state") is not None:
-            options.setdefault("label_seed", options["random_state"])
+    def __init__(self, **options):
         if options.get("text_encoder_path") is not None:
             options["text_encoder_path"] = str(options["text_encoder_path"])
         super().__init__(**options)
+
+    def _inference_options(self, *, fit_seed=None):
+        options = super()._inference_options(fit_seed=fit_seed)
+        if isinstance(options["random_state"], int):
+            options["config_overrides"].setdefault("label_seed", options["random_state"])
+        return options

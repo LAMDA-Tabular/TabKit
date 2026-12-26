@@ -236,7 +236,7 @@ class LatticeBackbone(TabModel):
         super().__init__(config)
         self.network = LatticeNetwork(LatticeArchitecture(**config.architecture))
         backend = group_setting(config.attention_backend, "icl")
-        fmt = group_setting(config.kv_cache_dtype, "icl")
+        fmt = group_setting(config.kv_cache_format, "icl")
         if config.architecture["icl_gated_attn"]:
             for block in self.network.icl_predictor.tf_icl.blocks:
                 configure_attention_layer(block.attn, config)
@@ -273,7 +273,7 @@ class LatticeBackbone(TabModel):
 
 
 class _LatticeHead(QuantileSupportMixin, OptionalCacheMixin, LatticeBackbone):
-    default_cache_mode = "auto"
+    default_cache_content = "auto"
 
     @staticmethod
     def _support_stages(device, shape):

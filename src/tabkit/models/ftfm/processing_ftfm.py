@@ -52,7 +52,7 @@ class TabContext(MemberBatchContext):
         if not len(frame):
             return ClassificationPrediction(np.empty((0, n_classes), np.float32), self.classes.copy())
         if query_batch_size is None:
-            query_batch_size = self.model.config.query_chunk_size
+            query_batch_size = self.model.config.max_query_rows
         if query_batch_size < 1:
             raise ValueError("FTFM query_batch_size must be positive")
         if is_cuda_table(frame):
@@ -65,7 +65,7 @@ class TabContext(MemberBatchContext):
         if self.cache is None:
             raise ValueError("FTFM tensor queries require a cached fit")
         x = self.encoder.transform_tensor(self.schema.tensor_query(x_query))
-        return fitted_tensor_output(self._scores(x, self.model.config.query_chunk_size), self.classes)
+        return fitted_tensor_output(self._scores(x, self.model.config.max_query_rows), self.classes)
 
     def _scores(self, x, query_batch_size):
         tensor = isinstance(x, torch.Tensor)

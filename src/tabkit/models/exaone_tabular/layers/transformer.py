@@ -171,7 +171,7 @@ class CrossAxisSummaryTransformer(nn.Module):
         cache_support_to_cpu: object,
         use_cached_support: object,
         compact_cached_support: object,
-        query_chunk_size: object,
+        decoder_chunk_size: object,
         feedforward_token_chunk: object,
         feature_attention_row_chunk: object,
     ) -> torch.Tensor:
@@ -194,13 +194,13 @@ class CrossAxisSummaryTransformer(nn.Module):
             raise TypeError("output must be a string")
         if output not in {"standard", "all", "embeddings"}:
             raise ValueError("unsupported output mode")
-        if query_chunk_size is not None:
-            if isinstance(query_chunk_size, bool) or not isinstance(
-                query_chunk_size, int
+        if decoder_chunk_size is not None:
+            if isinstance(decoder_chunk_size, bool) or not isinstance(
+                decoder_chunk_size, int
             ):
-                raise TypeError("query_chunk_size must be an integer or None")
-            if query_chunk_size <= 0:
-                raise ValueError("query_chunk_size must be positive")
+                raise TypeError("decoder_chunk_size must be an integer or None")
+            if decoder_chunk_size <= 0:
+                raise ValueError("decoder_chunk_size must be positive")
         if isinstance(feedforward_token_chunk, bool) or not isinstance(
             feedforward_token_chunk, int
         ):
@@ -216,7 +216,7 @@ class CrossAxisSummaryTransformer(nn.Module):
         if isinstance(support_size, bool) or not isinstance(support_size, int):
             raise ValueError("support_size must be an integer")
         if cache_support and use_cached_support:
-            raise ValueError("cache modes are mutually exclusive")
+            raise ValueError("cache operations are mutually exclusive")
         if cache_support_to_cpu and not cache_support:
             raise ValueError("CPU offload requires cache_support")
         if compact_cached_support and not use_cached_support:
@@ -249,7 +249,7 @@ class CrossAxisSummaryTransformer(nn.Module):
         cache_support_to_cpu: bool = False,
         use_cached_support: bool = False,
         compact_cached_support: bool = False,
-        query_chunk_size: int | None = None,
+        decoder_chunk_size: int | None = None,
     ) -> torch.Tensor | dict[str, torch.Tensor]:
         state = self._validate_forward(
             state,
@@ -259,7 +259,7 @@ class CrossAxisSummaryTransformer(nn.Module):
             cache_support_to_cpu,
             use_cached_support,
             compact_cached_support,
-            query_chunk_size,
+            decoder_chunk_size,
             feedforward_token_chunk,
             feature_attention_row_chunk,
         )
@@ -311,11 +311,11 @@ class CrossAxisSummaryTransformer(nn.Module):
             return query_embeddings
 
         head = self.classification_heads["standard"]
-        if query_chunk_size is None:
+        if decoder_chunk_size is None:
             logits = head(query_embeddings)
         else:
             flat = query_embeddings.reshape(-1, self._width)
-            flat_logits = run_in_chunks(head, flat, chunk_size=query_chunk_size)
+            flat_logits = run_in_chunks(head, flat, chunk_size=decoder_chunk_size)
             logits = flat_logits.reshape(
                 batch, query_embeddings.shape[1], self._class_capacity
             )

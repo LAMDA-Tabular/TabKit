@@ -33,7 +33,7 @@ def _version(p):
 
 def _checkpoint_kwargs(options):
     return {
-        key: dict(value) if key == "kv_cache_dtype" and isinstance(value, tuple) else value
+        key: dict(value) if key == "kv_cache_format" and isinstance(value, tuple) else value
         for key, value in options
     }
 
@@ -260,7 +260,7 @@ def frozen_checkpoint_head(
     device,
     seed,
     num_estimators,
-    estimator_batch_size=None,
+    member_batch_size=None,
     share=True,
     reference=False,
     checkpoint_sidecars=(),
@@ -273,12 +273,12 @@ def frozen_checkpoint_head(
     if isinstance(attention_backend, dict):
         attention_backend = attention_backend.copy()
     checkpoint_options = tuple(
-        (k, tuple(sorted(v.items())) if k == "kv_cache_dtype" and isinstance(v, dict) else v)
+        (k, tuple(sorted(v.items())) if k == "kv_cache_format" and isinstance(v, dict) else v)
         for k, v in checkpoint_options
     )
     recipe = {"seed": seed, "num_estimators": num_estimators}
-    if estimator_batch_size is not None:
-        recipe["estimator_batch_size"] = estimator_batch_size
+    if member_batch_size is not None:
+        recipe["member_batch_size"] = member_batch_size
     # Preserve the snapshot filename and its neighboring architecture files across symlinks.
     path = Path(path).absolute()
     paths = (path, *(path.with_name(filename) for filename in checkpoint_sidecars))

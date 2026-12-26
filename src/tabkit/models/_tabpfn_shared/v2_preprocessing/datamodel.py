@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import dataclasses
-from copy import deepcopy
 from enum import Enum
 from typing import TYPE_CHECKING
 
@@ -103,19 +102,6 @@ class FeatureModality(str, Enum):
     CONSTANT = "constant"
 
 
-class GPUTransformType(str, Enum):
-    """GPU transform types that a feature column can be marked for.
-
-    Used to flag columns during CPU preprocessing so the GPU pipeline
-    knows which transforms to apply.
-    """
-
-    QUANTILE = "quantile"
-    SQUASHING_SCALER = "squashing_scaler"
-    SAFE_POWER = "safe_power"
-    ROBUST = "robust"
-
-
 @dataclasses.dataclass
 class Feature:
     """A single feature with its name and modality.
@@ -125,10 +111,6 @@ class Feature:
     Attributes:
         name: The name of the feature. Should be unique inside any given FeatureSchema.
         modality: The modality (type) of the feature.
-        scheduled_gpu_transform: When set, indicates that this column still
-            needs the specified GPU transform.  Set by CPU preprocessing
-            steps (e.g. :class:`ReshapeFeatureDistributionsStep`) and
-            cleared by the GPU pipeline after the transform has been applied.
         ancestor: Name of the feature that this feature is derived from, if applicable.
         non_constant_with_inf: When True, the column must not be treated as constant
             even if it looks constant during preprocessing. Set for
@@ -141,7 +123,6 @@ class Feature:
 
     name: str
     modality: FeatureModality
-    scheduled_gpu_transform: GPUTransformType | None = None
     ancestor: str | None = None
     non_constant_with_inf: bool = False
     is_group_id: bool = False
@@ -178,9 +159,7 @@ class FeatureSchema:
     ) -> FeatureSchema:
         """Create FeatureSchema from only categorical indices.
 
-        This is used for backwards compatibility with the old preprocessing pipeline
-        that only tracked categorical indices. All columns that are not categorical
-        are assumed to be numerical.
+        Other columns are numerical.
 
         Args:
             categorical_indices: Output column indices that are categorical.
@@ -224,63 +203,6 @@ class FeatureSchema:
     def indices_for(self, modality: FeatureModality) -> list[int]:
         """Get column indices for a single modality."""
         return [i for i, f in enumerate(self.features) if f.modality == modality]
-
-    def get_indices_marked_for_gpu_quantile_transform(self) -> list[int]:
-        """Get column indices marked for GPU quantile transform."""
-        return [
-            i
-            for i, f in enumerate(self.features)
-            if f.scheduled_gpu_transform == GPUTransformType.QUANTILE
-        ]
-
-    def get_indices_marked_for_gpu_squashing_scaler_transform(self) -> list[int]:
-        """Get column indices marked for GPU squashing scaler transform."""
-        return [
-            i
-            for i, f in enumerate(self.features)
-            if f.scheduled_gpu_transform == GPUTransformType.SQUASHING_SCALER
-        ]
-
-    def get_indices_marked_for_gpu_safe_power_transform(self) -> list[int]:
-        """Get column indices marked for GPU safe power transform."""
-        return [
-            i
-            for i, f in enumerate(self.features)
-            if f.scheduled_gpu_transform == GPUTransformType.SAFE_POWER
-        ]
-
-    def get_indices_marked_for_gpu_robust_transform(self) -> list[int]:
-        """Get column indices marked for GPU robust scaling."""
-        return [
-            i
-            for i, f in enumerate(self.features)
-            if f.scheduled_gpu_transform == GPUTransformType.ROBUST
-        ]
-
-    def clear_gpu_transform_marks(self) -> FeatureSchema:
-        """Return a new schema with all GPU transform marks cleared.
-
-        Called by the GPU pipeline after transforms have been applied.
-        """
-        if not any(f.scheduled_gpu_transform for f in self.features):
-            return self
-        return FeatureSchema(
-            features=[
-                dataclasses.replace(f, scheduled_gpu_transform=None)
-                if f.scheduled_gpu_transform
-                else f
-                for f in self.features
-            ],
-        )
-
-    def indices_for_modalities(
-        self, modalities: Iterable[FeatureModality]
-    ) -> list[int]:
-        """Get combined column indices for multiple modalities (sorted)."""
-        modality_set = set(modalities)
-        return sorted(
-            i for i, f in enumerate(self.features) if f.modality in modality_set
-        )
 
     def append_columns(
         self,
@@ -334,31 +256,6 @@ class FeatureSchema:
             New FeatureSchema with features at the selected indices.
         """
         return FeatureSchema(features=[self.features[i] for i in indices])
-
-    def update_from_preprocessing_step_result(
-        self,
-        original_indices: list[int],
-        new_schema: FeatureSchema,
-    ) -> FeatureSchema:
-        """Update schema after a step has transformed selected columns.
-
-        This method merges the step's output schema back into the full schema.
-        The new_schema contains features for the columns it processed (0-based),
-        which are mapped back to the original column positions.
-
-        Args:
-            original_indices: The column indices that were passed to the step.
-            new_schema: The schema returned by the step (0-based indices).
-
-        Returns:
-            New FeatureSchema with updated modalities for the processed columns.
-        """
-        # Copy features and update the processed ones
-        new_features = list(self.features)
-        for step_idx, original_idx in enumerate(original_indices):
-            step_feature = new_schema.features[step_idx]
-            new_features[original_idx] = deepcopy(step_feature)
-        return FeatureSchema(features=new_features)
 
     def remove_columns(self, indices_to_remove: list[int]) -> FeatureSchema:
         """Return new schema with specified columns removed."""

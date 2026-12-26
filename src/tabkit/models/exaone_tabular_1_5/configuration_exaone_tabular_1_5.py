@@ -33,7 +33,7 @@ class EXAONETabular15Config(MemberSamplingMixin, MemberwiseConfig, NativeViewCon
     max_features: int = 500
     max_context: int = 100_000
     num_estimators: int = 32
-    estimator_batch_size: int = 1
+    member_batch_size: int = 1
     rmsnorm_backend: str = "torch"
     rotary_backend: str = "torch"
     fused_backend: str = "torch"
@@ -70,6 +70,6 @@ class EXAONETabular15Config(MemberSamplingMixin, MemberwiseConfig, NativeViewCon
     def __post_init__(self):
         super().__post_init__()
         sizes = [getattr(self, key) for key in self.architecture_fields]
-        if (min(*sizes, self.max_context, self.max_features, self.estimator_batch_size) < 1
+        if (min(*sizes, self.max_context, self.max_features, self.member_batch_size) < 1
                 or self.width % (2 * self.heads) or self.context_width % self.context_heads):
             raise ValueError("Invalid EXAONE-Tabular-1.5 dimensions or batch limits")

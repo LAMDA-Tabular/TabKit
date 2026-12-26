@@ -109,6 +109,10 @@ def test_stage_budget_and_explicit_output_placement(tmp_path):
     assert calls == [2, 2, 1]
     torch.testing.assert_close(result, values.half())
     assert next(tmp_path.glob("*.mmap")).stat().st_size == result.nbytes
+    with pytest.raises(ValueError, match="offload"):
+        manager.configure(device="cpu", offload="auto")
+    with pytest.raises(TypeError, match="safety_factor"):
+        config.update_from_dict({"ROW_CONFIG": {"safety_factor": 0.5}})
     with pytest.raises(ValueError, match="disk_offload_dir"):
         manager.configure(device="cpu", offload="disk")
     with pytest.raises(ValueError, match="memory_budget_mb"):

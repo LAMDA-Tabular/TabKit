@@ -24,7 +24,7 @@ def main():
     labeled, unlabeled, labels, _ = train_test_split(
         pool, targets, train_size=24, stratify=targets, random_state=7
     )
-    model = tk.AutoModel.from_name(args.model, task="classification", seed=42, device=args.device)
+    model = tk.AutoModel.from_name(args.model, task="classification", random_state=42, device=args.device)
     model.fit(labeled, labels)
     probabilities = model.predict_proba(unlabeled)
     keep = probabilities.max(axis=1) >= args.threshold

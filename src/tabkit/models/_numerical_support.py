@@ -65,7 +65,7 @@ class NumericalEnsembleSupport(MemberBatchContext):
         return self.head.config.max_classes
 
     def _groups(self):
-        return member_ranges(self.members, self.head.config.estimator_batch_size)
+        return member_ranges(self.members, self.head.config.member_batch_size)
 
     def cache_blocks(self):
         return ()
@@ -234,7 +234,7 @@ class NumericalEnsembleSupport(MemberBatchContext):
         return self._predict_array(x, ())[:, 0]
 
     def _chunks(self, query):
-        size = self.head.config.query_chunk_size
+        size = self.head.config.max_query_rows
         for start in range(0, len(query), size):
             yield query[start : start + size]
 

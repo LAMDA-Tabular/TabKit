@@ -81,15 +81,10 @@ def partial_dependence_plots(
     grid_resolution=20,
     kind="average",
     class_label=None,
-    target_class=None,
     ax=None,
     **options,
 ):
     """Plot partial dependence or ICE using the fitted prediction interface."""
-    if target_class is not None:
-        if class_label is not None:
-            raise ValueError("Supply only one of class_label and target_class.")
-        class_label = target_class
     labels = fitted_classes(estimator)
     column = class_column(labels, class_label)
     if labels is not None and len(labels) == 2 and column != 1:

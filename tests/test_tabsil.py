@@ -55,7 +55,7 @@ def test_table_roundtrip(task, limit, tmp_path, monkeypatch):
     torch.manual_seed(23)
     write_checkpoint(tmp_path)
     x, y, q = data(task)
-    options = dict(task=task, device="cpu", weights_dir=tmp_path, n_estimators=4, max_context=limit)
+    options = dict(task=task, device="cpu", weights=tmp_path, n_estimators=4, max_context=limit)
     support = tk.AutoModel.from_name(
         MODEL, cache_context=False, member_batch_size=1, **options
     ).fit(x, y)
@@ -115,7 +115,7 @@ def test_shared_context_matches_fitting_one_subset(task, tmp_path):
     else:
         keep = rng.choice(len(y), 73, replace=False)
     keep.sort()
-    options = dict(task=task, device="cpu", weights_dir=tmp_path, n_estimators=4, seed=9)
+    options = dict(task=task, device="cpu", weights=tmp_path, n_estimators=4, seed=9)
     trial = tk.AutoModel.from_name(
         MODEL, max_context=73, member_options={"context_sampling": "shared"}, **options
     ).fit(x, y)
@@ -132,7 +132,7 @@ def test_tensor_checkpoint_and_overrides(tmp_path):
         MODEL,
         tmp_path,
         attention_backend="sdpa",
-        kv_cache_dtype="fp8_per_head",
+        kv_cache_format="fp8_per_head",
         rmsnorm_backend="auto",
         layernorm_backend="auto",
         rotary_backend="auto",

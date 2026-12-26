@@ -5,7 +5,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from ...context import PreparedContext, icl_cache_mode
+from ...context import PreparedContext, icl_cache_content
 from ...modeling_outputs import FeatureSite
 from ...modeling_utils import TabModel, categorical_mask_for
 from ...nn import GatedRowReadout, MLPReadout
@@ -33,16 +33,16 @@ class KumoNetwork(ProjectedCacheNetwork):
         self.icl_block = ICLBlock(config)
         self.head = MLPReadout(width, 10 if config.task == "classification" else 999)
 
-    def query_embeddings(self, x, y, categorical_mask, *, cache=None, cache_mode="kv"):
+    def query_embeddings(self, x, y, categorical_mask, *, cache=None, cache_content="kv"):
         """Return the query-row states consumed by the task head."""
         rows = self.row_embedding(x, y, categorical_mask, cache=cache)
         return self.icl_block(
-            x=self.row_project(rows), y=y, cache=cache, cache_mode=cache_mode
+            x=self.row_project(rows), y=y, cache=cache, cache_content=cache_content
         )
 
-    def forward(self, x, y, categorical_mask, *, cache=None, cache_mode="kv"):
+    def forward(self, x, y, categorical_mask, *, cache=None, cache_content="kv"):
         hidden = self.query_embeddings(
-            x, y, categorical_mask, cache=cache, cache_mode=cache_mode
+            x, y, categorical_mask, cache=cache, cache_content=cache_content
         )
         return self.head(hidden)
 
@@ -106,10 +106,10 @@ class _KumoHead(MaskedSupportMixin, KumoModel):
         }
         return cls._from_network_state(config, weights, assign=True)
 
-    def _cache_mode(self, requested):
-        return icl_cache_mode(
+    def _cache_content(self, requested):
+        return icl_cache_content(
             requested, self.config.num_icl_heads, self.config.preset.query_kv_heads,
-            kv_dtype=self.network.icl_block.kv_cache_dtype,
+            kv_format=self.network.icl_block.kv_cache_format,
         )
 
     @torch.no_grad()
@@ -120,7 +120,7 @@ class _KumoHead(MaskedSupportMixin, KumoModel):
         *,
         categorical_columns=None,
         stream_from_cpu=False,
-        cache_mode="auto",
+        cache_content="auto",
     ):
         state = KumoContext.create(
             self,
@@ -129,10 +129,10 @@ class _KumoHead(MaskedSupportMixin, KumoModel):
             categorical_columns,
             stream_from_cpu=stream_from_cpu,
         )
-        state.cache_mode = self._cache_mode(cache_mode)
+        state.cache_content = self._cache_content(cache_content)
         state.fit()
         return PreparedContext(
-            state, kind=state.cache_mode, rows=len(x_context), owner=self
+            state, kind=state.cache_content, rows=len(x_context), owner=self
         )
 
     @torch.no_grad()

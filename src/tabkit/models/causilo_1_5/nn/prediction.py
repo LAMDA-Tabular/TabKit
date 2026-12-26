@@ -47,10 +47,10 @@ class PredictionBlock(nn.Module):
         return self.layers[-1](rows[..., context_rows:, :], context, weights=weights)
 
     def build_context(
-        self, rows: Tensor, *, weights: FrequencyWeights | None = None, cache_mode="kv",
+        self, rows: Tensor, *, weights: FrequencyWeights | None = None, cache_content="kv",
     ) -> BlockCache:
         """Prepare the target-enriched context at every prediction layer."""
-        if cache_mode == "repr":
+        if cache_content == "repr":
             return BlockCache(dict(enumerate(prediction_inputs(self.layers, rows, weights))))
         cache = BlockCache()
         for index in range(len(self.layers) - 1):

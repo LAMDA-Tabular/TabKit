@@ -54,7 +54,7 @@ def choose_batch(estimator, members, support, query, columns, phase):
     amp, _ = estimator._resolve_amp_fa3()
     element_bytes = 2 if amp else 4
     work, cache, fixed = memory_terms(estimator.model_, columns, element_bytes)
-    mode = getattr(estimator, "cache_mode_", "kv")
+    mode = getattr(estimator, "cache_content_", "kv")
     if mode == "layer_repr":
         model = estimator.model_
         layer_bytes = model.embed_dim * model.row_num_cls * element_bytes
@@ -182,7 +182,7 @@ def _cache_call(estimator, X, y, masks, start, end, writer, members):
         source = estimator.model_.encode_support(
             torch.as_tensor(X, device=estimator.device_, dtype=torch.float32),
             torch.as_tensor(y, device=estimator.device_, dtype=torch.float32),
-            cache_mode=estimator.cache_mode_,
+            cache_content=estimator.cache_content_,
             inference_config=estimator.inference_config_,
             **estimator._cat_kwargs(masks, start, end),
         )
@@ -211,7 +211,6 @@ def _predict_members(
     cache,
     *,
     staged_cache=None,
-    return_tensor=False,
 ):
     """A function boundary releases device tensors before the OOM retry."""
     support = 0 if y is None else y.shape[1]
@@ -245,11 +244,7 @@ def _predict_members(
             values = X
         elif cache is None:
             blocks = (X[:, :support], values)
-            values = (
-                torch.cat(blocks, dim=1)
-                if isinstance(X, torch.Tensor)
-                else np.concatenate(blocks, axis=1)
-            )
+            values = torch.cat(blocks, dim=1)
         features = torch.as_tensor(
             values, device=estimator.device_, dtype=torch.float32
         )
@@ -264,50 +259,17 @@ def _predict_members(
                 softmax_temperature=estimator.softmax_temperature_,
             )
         with estimator._amp_context():
-            if regression:
-                if return_tensor and staged is None:
-                    output = estimator.model_(
-                        X=features, y_train=target, **kwargs
-                    )
-                elif return_tensor:
-                    output = estimator.model_.decode_query(
-                        features, staged,
-                        **kwargs,
-                    )
-                elif staged is None:
-                    output = estimator.model_.predict_stats(
-                        X=features,
-                        y_train=target,
-                        output_type="raw_quantiles",
-                        **kwargs,
-                    )
-                else:
-                    output = estimator.model_.decode_statistics(
-                        features, staged,
-                        output_type="raw_quantiles",
-                        **kwargs,
-                    )
-            elif staged is None:
-                output = estimator.model_(
-                    X=features, y_train=target, feature_shuffles=shuffles, **kwargs
-                )
+            if staged is None:
+                if not regression:
+                    kwargs["feature_shuffles"] = shuffles
+                output = estimator.model_(X=features, y_train=target, **kwargs)
             else:
-                output = estimator.model_.decode_query(
-                    features, staged, **kwargs
-                )
-        outputs.append(
-            output.float() if return_tensor else output.float().cpu().numpy()
-        )
-    if len(outputs) == 1:
-        return outputs[0]
-    return (
-        torch.cat(outputs, dim=1) if return_tensor else np.concatenate(outputs, axis=1)
-    )
+                output = estimator.model_.decode_query(features, staged, **kwargs)
+        outputs.append(output.float())
+    return outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=1)
 
 
-def predict(
-    estimator, X, y=None, shuffles=None, masks=None, cache=None, *, return_tensor=False
-):
+def predict(estimator, X, y=None, shuffles=None, masks=None, cache=None):
     support = y.shape[1] if y is not None else cache.train_shape[1]
     query = X.shape[1] - (support if cache is None else 0)
     # Query slicing and allocation recovery are shared with the outer aggregation.
@@ -330,7 +292,7 @@ def predict(
             for start, end, staged in staged_members(cache, offset, len(X), width, estimator.device_):
                 outputs.append(_predict_members(
                     estimator, X[start:end], None, None, masks, start, end, rows,
-                    cache, staged_cache=staged, return_tensor=return_tensor,
+                    cache, staged_cache=staged,
                 ))
                 offset = end
                 del staged
@@ -340,7 +302,7 @@ def predict(
             permutations = None if shuffles is None else np.asarray(shuffles[offset:end]).tolist()
             outputs.append(_predict_members(
                 estimator, X[offset:end], None if y is None else y[offset:end],
-                permutations, masks, offset, end, rows, cache, return_tensor=return_tensor,
+                permutations, masks, offset, end, rows, cache,
             ))
             offset = end
 
@@ -363,8 +325,4 @@ def predict(
     estimator.batching_info_[-1]["cache_resident"] = cache is not None and on_cuda(
         cache
     )
-    if len(outputs) == 1:
-        return outputs[0]
-    return (
-        torch.cat(outputs, dim=0) if return_tensor else np.concatenate(outputs, axis=0)
-    )
+    return outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=0)

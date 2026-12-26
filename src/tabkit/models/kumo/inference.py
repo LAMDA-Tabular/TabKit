@@ -65,14 +65,14 @@ def estimate_memory(config, rows, columns, classes, dtype):
     fit_work = rows * workspace + (full_row_kv if query_heads < heads else 0)
     reduction = config.num_estimators * 8 * (8 * width + 4 * (classes or 999))
     decode_work = 0
-    icl_format = group_setting(config.kv_cache_dtype, "icl")
+    icl_format = group_setting(config.kv_cache_format, "icl")
     if icl_format != "native":
         decode_work = row_kv // config.num_icl_layers
         fit_work += 2 * full_row_kv
         head_dim = config.icl_channels // heads
         pair_count = row_kv // kv_pair_bytes("native", rows, query_heads, head_dim, dtype)
         row_kv = pair_count * kv_pair_bytes(icl_format, rows, query_heads, head_dim, dtype)
-    column_format = group_setting(config.kv_cache_dtype, "row_embedding")
+    column_format = group_setting(config.kv_cache_format, "row_embedding")
     if column_format != "native":
         column_work = column_kv // config.num_embedding_layers
         fit_work += 2 * column_work

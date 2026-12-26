@@ -8,7 +8,6 @@ from __future__ import annotations
 import contextvars
 import dataclasses
 import functools
-import time
 from abc import abstractmethod
 from collections.abc import Callable
 from typing import Any, TypeAlias
@@ -52,8 +51,6 @@ def permute_columns_in_place(X: np.ndarray, order: list[int]) -> np.ndarray:
         block.copy_(block.index_select(1, index))
     return X
 
-
-StepWithModalities: TypeAlias = tuple["PreprocessingStep", set[FeatureModality]]
 
 InfMasks: TypeAlias = dict[str, np.ndarray | torch.Tensor]
 """Mapping from an *input* feature name to a 1d array recording that feature's
@@ -312,24 +309,9 @@ def _coerce_like(
 
 @dataclasses.dataclass
 class PreprocessingStepResult:
-    """Result of a feature preprocessing step.
+    """A transformed table and its schema, with optional new columns to append."""
 
-    Attributes:
-        X: Transformed array. For steps registered with specific modalities,
-            this is only the transformed columns (not the full array).
-            The shape should match the input shape unless columns are removed.
-        feature_schema: Feature schema for the columns this step processed.
-            Contains 0-based indices relative to the step's input.
-            Should NOT include added_columns - the pipeline handles that.
-        X_added: Optional new features to append (e.g., fingerprint features).
-            These are handled by the pipeline, which concatenates them and
-            updates the schema accordingly. Steps should NOT concatenate
-            these internally.
-        modality_added: Modality for the added features. Required if X_added
-            is provided.
-    """
-
-    X: np.ndarray | torch.Tensor
+    X: np.ndarray | torch.Tensor | SharedColumnsTable
     feature_schema: FeatureSchema
     X_added: np.ndarray | torch.Tensor | None = None
     modality_added: FeatureModality | None = None
@@ -354,41 +336,14 @@ class PreprocessingPipelineResult:
 
 
 class PreprocessingStep:
-    """Base class for feature preprocessing steps.
+    """Fit a schema and transform the full member table.
 
-    Steps can be registered with specific feature modalities, and the pipeline
-    will handle slicing the data to only pass the relevant columns to the step.
-
-    Subclasses should implement `_fit` and `_transform` methods. The `_fit` method
-    receives the sliced data and schema, and should return the schema after
-    transformation (for the transformed columns only, NOT including added_columns).
-
-    The `_transform` method receives the sliced data and returns the transformed
-    array plus new columns and new modality separately. The pipeline handles
-    concatenation.
-
-    Design principle: Steps should NOT internally handle passthrough of columns
-    they don't transform. The pipeline handles column slicing and reassembly.
+    Steps select the columns they operate on. The schema describes the main
+    output after reordering or dropping columns. The pipeline appends any
+    extra features and records their modality.
     """
 
     feature_schema_updated_: FeatureSchema
-    """Schema describing this step's *main* transformed output.
-
-    This schema corresponds to the `X` returned by `_transform(...)` (i.e. the
-    transformed columns for this step) and **must not** include any features
-    produced via the optional `X_added` / `modality_added` return values.
-
-    Expected usage patterns (for backwards compatibility):
-    - If the step adds features via `X_added` (e.g. fingerprint features), then
-      `_fit(...)` should describe only the main output `X` with potentially permuted
-      features. The pipeline will append `X_added` and update the overall
-      feature schema itself.
-    - If the step changes the column semantics/shape of its main output `X`
-      (e.g. encoding, reordering, dropping columns) and does **not** rely on the
-      `X_added` pathway, then `_fit(...)` should update this schema to match that
-      main output.
-    """
-
     n_added_columns_: int | None
     """Number of added columns from `_transform`. Set during first transform call."""
 
@@ -414,8 +369,7 @@ class PreprocessingStep:
         """Underlying method of the preprocessor to implement by subclasses.
 
         Args:
-            X: 2d array of shape (n_samples, n_features). For steps registered
-                with specific modalities, this is only the relevant columns.
+            X: 2d array of shape (n_samples, n_features).
             feature_schema: feature schema for the input columns.
 
         Returns:
@@ -430,8 +384,7 @@ class PreprocessingStep:
         """Underlying method of the preprocessor to implement by subclasses.
 
         Args:
-            X: array of shape (n_samples, n_features). For steps registered
-                with specific modalities, this is only the relevant columns.
+            X: array of shape (n_samples, n_features).
             is_test: Whether this is test data (used for AddFingerPrint step).
 
         Returns:
@@ -471,8 +424,7 @@ class PreprocessingStep:
         """Transforms the data.
 
         Args:
-            X: array of shape (n_samples, n_features). For steps registered
-                with specific modalities, this is only the relevant columns.
+            X: array of shape (n_samples, n_features).
             is_test: Whether this is test data (used for AddFingerPrint step).
 
         Returns:
@@ -505,15 +457,6 @@ class PreprocessingStep:
         """
         return self.__class__.__name__
 
-    def has_data_dependent_feature_expansion(self) -> bool:
-        """Return True if this step's feature expansion depends on data values.
-
-        Override to return True for steps where ``num_added_features()`` is an
-        approximation because the true count depends on fitting data (e.g.
-        one-hot encoding cardinality).
-        """
-        return False
-
     def _validate_added_data(
         self,
         X_added: np.ndarray | None,
@@ -540,42 +483,15 @@ class PreprocessingStep:
 
 
 class PreprocessingPipeline:
-    """Modality-aware preprocessing pipeline that handles column slicing.
-
-    This pipeline applies a sequence of preprocessing steps to data,
-    where each step can be registered to target specific feature modalities.
-    The pipeline handles slicing columns based on registered modalities,
-    passing only relevant columns to each step, reassembling data after each
-    step, and tracking feature schema updates.
-
-    For backwards compatibility, steps can be registered as (step, modalities)
-    tuples where the step receives only columns matching the specified modalities,
-    or as bare steps that receive all columns. In the latter case, the column modalities
-    need to be tracked by the step itself. Going forward, only the former format will be
-    supported.
-    """
+    """Fit the member's transforms on support rows and replay them in order."""
 
     initial_feature_schema_: FeatureSchema | None = None
-    """The feature schema before the pipeline has been fit."""
-
     final_feature_schema_: FeatureSchema | None = None
-    """The feature schema after the pipeline has been fit."""
 
-    def __init__(
-        self,
-        steps: list[PreprocessingStep | StepWithModalities],
-    ) -> None:
-        """Initialize the pipeline with preprocessing steps.
-
-        Args:
-            steps: List of preprocessing steps. Each can be a PreprocessingStep
-                (receives all columns) or a tuple of (PreprocessingStep,
-                set[FeatureModality]) where the step receives only columns
-                matching the specified modalities.
-        """
-        super().__init__()
-        self._raw_steps = steps
-        self.steps = self._validate_steps(steps)
+    def __init__(self, steps: list[PreprocessingStep]) -> None:
+        if not steps:
+            raise ValueError("The pipeline must have at least one step.")
+        self._raw_steps = tuple(steps)
 
     @property
     def keep_float32(self) -> bool:
@@ -586,15 +502,7 @@ class PreprocessingPipeline:
         True when every step only selects, reorders, compares and encodes values:
         their float32 results equal the float64 ones cast back.
         """
-        return all(step.no_arithmetic for step, _ in self.steps)
-
-    step_timings_: dict[str, float] | None
-    """Per-step wall-clock time (seconds) from the last ``fit_transform`` or
-    ``transform`` call.  Keyed by ``<index>_<ClassName>``.
-    Only populated when ``record_timings=True``."""
-
-    record_timings: bool = False
-    """Set to ``True`` to collect per-step wall-clock timings."""
+        return all(step.no_arithmetic for step in self._raw_steps)
 
     def fit_transform(
         self,
@@ -671,7 +579,7 @@ class PreprocessingPipeline:
         """
         total_added = 0
         current_schema = feature_schema
-        for step, _ in self.steps:
+        for step in self._raw_steps:
             added = step.num_added_features(n_samples, current_schema)
             total_added += added
             if added > 0:
@@ -679,12 +587,6 @@ class PreprocessingPipeline:
                     FeatureModality.NUMERICAL, added
                 )
         return total_added
-
-    def has_data_dependent_feature_expansion(self) -> bool:
-        """Return True if any step has data-dependent feature expansion."""
-        return any(
-            step.has_data_dependent_feature_expansion() for step, _ in self.steps
-        )
 
     def _working_copy(
         self,
@@ -725,16 +627,7 @@ class PreprocessingPipeline:
     def _writes_only_owned_input(
         self, X: np.ndarray, feature_indices: np.ndarray | None
     ) -> bool:
-        """Whether the steps can run on `X`'s `feature_indices` columns, or all of
-        them, without anything writing into `X`.
-
-        That is not the case when a step has modalities, because the pipeline writes
-        that step's output back into its array, or when the columns hold infinities,
-        which are replaced in place. The steps themselves only write into arrays they
-        own.
-        """
-        if any(modalities for _, modalities in self.steps):
-            return False
+        """Only infinity replacement must write to the input before the first step."""
         (has_inf,) = any_per_column(X, [np.isinf])
         if feature_indices is not None:
             has_inf = has_inf[feature_indices]
@@ -748,7 +641,7 @@ class PreprocessingPipeline:
         is_fitting: bool,
         may_keep_input: bool,
         feature_indices: np.ndarray | None,
-    ) -> tuple[np.ndarray | torch.Tensor, FeatureSchema]:
+    ) -> tuple[np.ndarray | torch.Tensor | SharedColumnsTable, FeatureSchema]:
         """Process all pipeline steps.
 
         Args:
@@ -774,68 +667,20 @@ class PreprocessingPipeline:
         if is_fitting:
             feature_schema = _flag_non_constant_with_infs(feature_schema, inf_masks)
 
-        self.step_timings_ = {} if self.record_timings else None
-        for step_idx, (step, modalities) in enumerate(self.steps):
-            if self.record_timings:
-                t0 = time.perf_counter()
+        for step in self._raw_steps:
+            owned = _STEP_OWNS_INPUT.set(owns_input)
+            try:
+                result = step.fit_transform(X, feature_schema) if is_fitting else step.transform(X)
+            finally:
+                _STEP_OWNS_INPUT.reset(owned)
 
-            if modalities:
-                indices = feature_schema.indices_for_modalities(modalities)
-                if not indices:
-                    continue
-
-                X_slice = X[:, indices]
-                result = (
-                    step.fit_transform(
-                        X_slice, feature_schema.slice_for_indices(indices)
-                    )
-                    if is_fitting
-                    else step.transform(X_slice)
-                )
-                if result.X.shape[1] != len(indices):
-                    raise ValueError(
-                        f"Step {step.__class__.__name__} registered with modalities "
-                        f"{modalities} received {len(indices)} columns but returned "
-                        f"{result.X.shape[1]} columns. Steps registered with "
-                        f"modalities must return the same number of columns."
-                    )
-
-                self._validate_expected_dtype(pre_x=X, post_x=result.X, step=step)
-
-                X[:, indices] = result.X
-
-                X, feature_schema = self._maybe_append_added_columns(
-                    X, feature_schema, result, step.added_feature_prefix()
-                )
-                feature_schema = feature_schema.update_from_preprocessing_step_result(
-                    indices, result.feature_schema
-                )
-            else:
-                # We still have preprocessing steps that don't change the columns
-                # internally (will be deprecated going forward). For backwards
-                # compatibility, we still handle these here.
-                owned = _STEP_OWNS_INPUT.set(owns_input)
-                try:
-                    result = (
-                        step.fit_transform(X, feature_schema)
-                        if is_fitting
-                        else step.transform(X)
-                    )
-                finally:
-                    _STEP_OWNS_INPUT.reset(owned)
-                X = result.X
-                feature_schema = result.feature_schema
-                X, feature_schema = self._maybe_append_added_columns(
-                    X, feature_schema, result, step.added_feature_prefix()
-                )
-                # A new array from a step is the pipeline's to hand on.
-                owns_input = owns_input or (
-                    isinstance(X, np.ndarray) and not np.may_share_memory(X, given)
-                )
-
-            if self.record_timings:
-                step_key = f"{step_idx}_{step.__class__.__name__}"
-                self.step_timings_[step_key] = time.perf_counter() - t0
+            X, feature_schema = self._maybe_append_added_columns(
+                result, step.added_feature_prefix()
+            )
+            # Steps may write to a newly allocated array, never the caller's view.
+            owns_input = owns_input or (
+                isinstance(X, np.ndarray) and not np.may_share_memory(X, given)
+            )
 
         if inf_masks:
             _restore_inf_masks(X, feature_schema, inf_masks)
@@ -844,29 +689,16 @@ class PreprocessingPipeline:
             X = X.base
         return X, feature_schema
 
-    def _validate_expected_dtype(
-        self, pre_x: np.ndarray, post_x: np.ndarray, step: PreprocessingStep
-    ) -> None:
-        """Validate that the input and output dtypes are as expected."""
-        is_dtype_preserving_step = step.__class__.__name__ != "TokenizeTextStep"
-        if is_dtype_preserving_step:
-            assert pre_x.dtype == post_x.dtype
-        else:
-            assert pre_x.dtype != post_x.dtype
-            assert pre_x.dtype in ("U", "O")
-            assert post_x.dtype in ("float", "int")
-
+    @staticmethod
     def _maybe_append_added_columns(
-        self,
-        X: np.ndarray | torch.Tensor,
-        feature_schema: FeatureSchema,
         result: PreprocessingStepResult,
         name_prefix: str,
-    ) -> tuple[np.ndarray | torch.Tensor, FeatureSchema]:
+    ) -> tuple[np.ndarray | torch.Tensor | SharedColumnsTable, FeatureSchema]:
         """Append added columns from a step result and update schema."""
+        X, feature_schema = result.X, result.feature_schema
         if result.X_added is not None:
-            if isinstance(X, np.ndarray):
-                X = np.concatenate([X, result.X_added], axis=1)
+            if isinstance(X, (np.ndarray, SharedColumnsTable)):
+                X = np.concatenate([np.asarray(X), result.X_added], axis=1)
             else:
                 assert isinstance(result.X_added, torch.Tensor)
                 X = torch.cat([X, result.X_added], dim=1)
@@ -877,25 +709,6 @@ class PreprocessingPipeline:
             )
         return X, feature_schema
 
-    def _validate_steps(
-        self,
-        steps: list[PreprocessingStep | StepWithModalities],
-    ) -> list[StepWithModalities]:
-        """Convert steps to normalized (step, modalities) format."""
-        normalized: list[StepWithModalities] = []
-        if len(steps) == 0:
-            raise ValueError("The pipeline must have at least one step.")
-        for step in steps:
-            if isinstance(step, tuple):
-                if len(step) != 2:
-                    raise ValueError(
-                        f"Step tuple must be (step, modalities), got {step}"
-                    )
-                normalized.append(step)
-            else:
-                normalized.append((step, set()))
-        return normalized
-
     def __len__(self) -> int:
         """Return the number of steps in the pipeline."""
-        return len(self.steps)
+        return len(self._raw_steps)

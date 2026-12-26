@@ -3,19 +3,16 @@
 
 from __future__ import annotations
 
-import contextlib
 import importlib.util
 import logging
 import os
 import types
 import warnings
-from typing import Literal
 
 import numpy as np
 import torch
 
 from ....processing_config import PostprocessingConfig
-from ..layers.layer import RMSNorm
 from .budget import NoriBudget
 from .context_cache import NoriContextCache
 from .decoding import NoriDecoder
@@ -25,7 +22,6 @@ from .degradation import (
 )
 from .features import NoriFeatures
 from .grouped import try_grouped
-from .inference_method import DistributedInference
 from .memory_policy import (
     ContextTooLargeError,
     MemoryPolicy,
@@ -52,61 +48,26 @@ class NoriPredictor:
         device: torch.device,
         model: torch.nn.Module,
         inference_config: list,
-        mix_precision: bool = True,
-        mask_prediction: bool = False,
-        inference_with_DDP: bool = False,
         seed: int = 0,
         augmentations: tuple | list | None = None,
         yj_skew_threshold: float = 10.0,
         quantile_collapse: str = "mean",
-        bar_temperature: float = 1.0,
-        bar_point_estimator: str = "mean",
-        discrete_y_snap_max_unique: int = 0,
         memory_policy: "MemoryPolicy | dict | str | None" = None,
-        skip_unused_feature_decoder: bool = True,
-        native_rms_norm: bool | None = None,
         postprocessing: PostprocessingConfig | None = None,
     ):
         """Execute an already resolved recipe on the fitted head's network."""
         self.model = model
         self.device = device
-        self.mix_precision = mix_precision
+        self.mix_precision = device.type == "cuda"
         self.seed = seed
-        self.mask_prediction = mask_prediction
-        self.skip_unused_feature_decoder = bool(skip_unused_feature_decoder)
-        self.native_rms_norm = None if native_rms_norm is None else bool(native_rms_norm)
-        self.inference_with_DDP = inference_with_DDP
-        if self.inference_with_DDP and self.mask_prediction:
-            raise ValueError("inference_with_DDP does not support mask_prediction")
-        if self.inference_with_DDP and memory_policy is not None:
-            raise ValueError("inference_with_DDP does not support memory_policy")
         self.augmentations = tuple(augmentations) if augmentations else ()
         self.yj_skew_threshold = float(yj_skew_threshold)
 
-        device_type = device.type if isinstance(device, torch.device) else str(device).split(":")[0]
-        if device_type == "cpu":
-            self.mix_precision = False
-            print("Mixed precision is not supported for CPU inference, so it has been automatically disabled")
-        elif device_type == "mps" and self.mix_precision:
-            # MPS autocast uses float16, while Nori's CPU path and checkpoint
-            # weights use float32. The reduced precision can materially change
-            # regression quality even when every output remains finite.
-            self.mix_precision = False
-            logger.info("Mixed precision is disabled on MPS to preserve inference quality")
-
-        if self.mask_prediction and getattr(self._bare_model(), "feature_decoder", None) is None:
-            raise ValueError(
-                "mask_prediction=True requires a model with feature_decoder; "
-                "the supplied model explicitly omits that head"
-            )
-
-        self.features = NoriFeatures(inference_config, seed, mask_prediction)
+        self.features = NoriFeatures(inference_config, seed)
         self.budget = NoriBudget(device, inference_config, memory_policy, self._bare_model(), self.mix_precision)
         self.cache = NoriContextCache(device, seed)
         self.decoder = NoriDecoder(
-            self._bare_model(), device, self.mix_precision, postprocessing,
-            quantile_collapse=quantile_collapse, bar_temperature=bar_temperature,
-            bar_point_estimator=bar_point_estimator, discrete_y_snap_max_unique=discrete_y_snap_max_unique,
+            self._bare_model(), self.mix_precision, postprocessing, quantile_collapse=quantile_collapse,
         )
         self.member_cache_execution = None
 
@@ -162,24 +123,7 @@ class NoriPredictor:
     def predict(
         self, x_train: np.ndarray, y_train: np.ndarray, x_test: np.ndarray, return_distribution: bool = False
     ) -> np.ndarray:
-        """
-        Perform regression inference using the Nori model
-
-        Args:
-        x_train: Training data x
-        y_train: Training data y
-        x_test:  Testing data x
-        return_distribution: when True, return the full per-row quantile bank
-            (shape [n_test, num_reg_quantiles] for a pinball head, or the
-            ensemble-averaged bar-distribution logits [n_test, num_bars] for a
-            bar_distribution head) WITHOUT collapsing to a point estimate. The
-            point-estimate post-processing (quantile collapse, discrete-y snap)
-            and the Yeo-Johnson point ensemble are skipped — the raw decoder
-            output is the predictive distribution callers want for scoring.
-        """
-        # Reset the per-call de-duplication sets. The runtime warnings and logs
-        # below are raised once per inference pipeline (16 on the default
-        # config); these make them once per user-visible predict instead.
+        """Predict points or the ensemble distribution on the original target scale."""
         self._warned_this_call = set()
         self._logged_this_call = set()
         self._exact_cudagraph_step_marked = False
@@ -188,235 +132,18 @@ class NoriPredictor:
             bare_model = self._bare_model()
             if getattr(bare_model, "_exact_cudagraphs_enabled", False):
                 self._disable_exact_cached_cudagraphs(bare_model)
-        with self._execution_overrides():
-            if return_distribution:
-                return self._predict_reg(x_train, y_train, x_test, return_distribution=True)
-            preds = self._predict_reg(x_train, y_train, x_test)
-        if self.decoder.discrete_y_snap_max_unique > 0:
-            preds = self.decoder.snap_discrete(y_train, preds)
-        return preds
+        # The encoder can also train a feature decoder. Skip it only during prediction.
+        model = self._bare_model()
+        previous = getattr(model, "_skip_feature_decoder", False)
+        model._skip_feature_decoder = True
+        try:
+            return self._predict_reg(x_train, y_train, x_test, return_distribution=return_distribution)
+        finally:
+            model._skip_feature_decoder = previous
 
     def _bare_model(self):
-        """Unwrap DDP / torch.compile wrappers to reach the backbone module."""
-        model_ref = self.model
-        if hasattr(model_ref, "module"):
-            model_ref = model_ref.module
-        # torch.compile wraps in an OptimizedModule; attributes set on the
-        # wrapper never reach the module whose forward actually reads them, so
-        # _skip_feature_decoder would silently do nothing.
-        model_ref = getattr(model_ref, "_orig_mod", model_ref)
-        return model_ref
-
-    @contextlib.contextmanager
-    def _execution_overrides(self):
-        """Apply the execution-only speedups for the duration of one call.
-
-        Both settings live on the model object, and ``model=`` may hand us a
-        module the caller also trains with or uses for imputation elsewhere.
-        Mutating it permanently would be a silent action at a distance — a
-        leaked ``_skip_feature_decoder`` would zero the feature-reconstruction
-        loss of a subsequent training step. So every change is undone on exit,
-        including on exception.
-        """
-        model = self._bare_model()
-        undo = []
-
-        # Gate on mask_prediction at call time, not construction time: callers
-        # do flip the attribute on an existing predictor.
-        if self.skip_unused_feature_decoder and not self.mask_prediction:
-            previous = getattr(model, "_skip_feature_decoder", False)
-            if not previous:
-                model._skip_feature_decoder = True
-                undo.append(lambda: setattr(model, "_skip_feature_decoder", previous))
-
-        # None = inherit the model's current setting and touch nothing.
-        if self.native_rms_norm is not None:
-            want = self.native_rms_norm
-            for module in model.modules():
-                if isinstance(module, RMSNorm) and module.use_native != want:
-                    had = module.use_native
-                    module.use_native = want
-                    undo.append(lambda m=module, v=had: setattr(m, "use_native", v))
-
-        try:
-            yield
-        finally:
-            for revert in reversed(undo):
-                revert()
-
-    def get_embeddings(
-        self,
-        x_train: np.ndarray,
-        y_train: np.ndarray,
-        x_test: np.ndarray | None = None,
-        data_source: Literal["test", "train"] = "test",
-    ) -> np.ndarray:
-        """Thin wrapper applying the execution overrides once for the call.
-
-        Entering the context manager per query chunk would walk model.modules()
-        on every chunk. Note the feature-decoder skip is inert here: the
-        embedding forwards pass return_embeddings=True and return before the
-        decode branch, so only native_rms_norm has any effect.
-        """
-        with self._execution_overrides():
-            return self._get_embeddings_impl(x_train, y_train, x_test, data_source)
-
-    def _get_embeddings_impl(
-        self,
-        x_train: np.ndarray,
-        y_train: np.ndarray,
-        x_test: np.ndarray | None = None,
-        data_source: Literal["test", "train"] = "test",
-    ) -> np.ndarray:
-        """Extract per-row Nori embeddings for a context/query split.
-
-        Runs each preprocessing pipeline (the inference ensemble) through the
-        backbone with ``return_embeddings=True`` and collects the final-layer
-        target-token representation for the requested rows.
-
-        Args:
-            x_train, y_train: context rows the model conditions on.
-            x_test: query rows to embed. Required for ``data_source="test"``;
-                genuinely ignored for ``data_source="train"`` (may be ``None``) —
-                the context embeddings depend only on ``x_train``.
-            data_source: ``"test"`` returns one embedding per query row,
-                ``"train"`` returns one embedding per context row.
-
-        Returns:
-            ``np.ndarray`` of shape ``(n_estimators, n_samples, embed_dim)`` —
-            one slice per preprocessing pipeline, never averaged. ``n_samples``
-            is ``len(x_test)`` for ``data_source="test"`` and ``len(x_train)``
-            for ``data_source="train"``.
-        """
-        if data_source not in ("test", "train"):
-            raise ValueError(f"data_source must be 'test' or 'train', got {data_source!r}.")
-
-        x_train, y_train = self.features.validate_data(
-            x_train,
-            y_train,
-            reset=True,
-            validate_separately=False,
-            accept_sparse=False,
-            dtype=None,
-            ensure_all_finite=False,
-        )
-        if data_source == "train":
-            # Context embeddings ignore the query rows entirely (the train branch
-            # below uses a dummy query drawn from the context). Replace whatever
-            # the caller passed with a single context row so no feature-count
-            # check or full-size query preprocessing applies to unused input —
-            # this is what lets x_test be omitted / mismatched for "train".
-            x_test = x_train[:1]
-        else:
-            if x_test is None:
-                raise ValueError("get_embeddings requires x_test for data_source='test'.")
-            x_test = self.features.validate_data(
-                x_test, reset=False, validate_separately=False, accept_sparse=False, dtype=None, ensure_all_finite=False
-            )
-
-        x_train_base, x_test_base, categorical_idx = self.features.prepare(
-            x_train,
-            x_test,
-        )
-
-        n_train = len(y_train)
-        n_test = len(x_test)
-        # Chunk the query rows along the same element budget the predictor uses,
-        # so wide/large tables don't OOM while embedding.
-        budget_n_features = self.budget.effective_features(x_train.shape[1] if x_train.ndim > 1 else 1, x_train)
-        max_elements = self.budget.max_elements()
-
-        # Context-size guard. Chunking below only splits the QUERY rows; every
-        # forward still concatenates the full train context (and data_source=
-        # "train" runs one unchunked forward over it). So when the context alone
-        # is over budget, chunking cannot prevent an OOM. Unlike predict(), we do
-        # NOT subsample the context here: it would silently change which rows
-        # condition each embedding (breaking the NoriEmbedding OOF leakage
-        # guarantee), and for data_source="train" it would return fewer rows than
-        # requested. Raise a clear error instead — anything but OOM. This also
-        # honors SYNTHEFY_FORBID_SUBSAMPLE by construction (we never subsample).
-        base_elements = (n_train + 1) * budget_n_features
-        if base_elements > max_elements:
-            raise RuntimeError(
-                f"get_embeddings: train context too large for the element budget "
-                f"(n_train={n_train}, eff_features={budget_n_features}, "
-                f"base_elements={base_elements} > budget={max_elements}). "
-                f"Unlike predict(), embedding does not subsample the context "
-                f"(it would change embedding semantics). Raise "
-                f"SYNTHEFY_MAX_ELEMENTS_BUDGET or reduce the context size to run."
-            )
-        chunk_size = self.budget.query_chunk_size(max_elements, budget_n_features, n_train)
-
-        # Run embeddings through the UNWRAPPED backbone (skip torch.compile). The
-        # compiled graph is specialized for predict() and guards on the
-        # return_embeddings bool (a dynamo constant); calling it with
-        # return_embeddings=True fails those guards and triggers a second
-        # multi-minute cold compile of a structurally different graph (early
-        # return before the decoder) — a stall the predict-only warmup cannot
-        # hide. The embedding path early-returns before the decoder, so it gains
-        # nothing from the compiled decoder graph; eager is the right default for
-        # this offline/OOF path.
-        bare_model = self._bare_model()
-
-        per_pipeline = []
-        for id_pipe, pipe in enumerate(self.features.pipelines):
-            y_ = y_train.copy()
-            x_train_, x_test_ = self.features.transform_member(
-                id_pipe, x_train_base, x_test_base, categorical_idx, y_
-            )
-
-            y_dev = torch.from_numpy(y_).float().to(self.device)
-            train_t = torch.from_numpy(x_train_).float().to(self.device)
-            # Feature positional embeddings are regenerated randomly on EVERY
-            # forward pass (add_embeddings -> randn + orthogonal_). Reseed
-            # immediately before each forward (below) so every query chunk — and
-            # the data_source="train" forward — is embedded under the SAME random
-            # basis. Seeding once here would leave chunks 2+ in an incomparable
-            # subspace, adding a spurious chunk-boundary artifact and making
-            # transform(X) depend on len(X). Mirrors _predict_reg_single.
-
-            if data_source == "train":
-                # Context embeddings are independent of the query rows, so one
-                # forward with a single dummy query row suffices.
-                x_all = torch.cat([train_t, train_t[:1]], dim=0).unsqueeze(0)
-                y_all = torch.cat([y_dev, y_dev[:1]], dim=0).unsqueeze(0)
-                bare_model.to(self.device)
-                torch.manual_seed(self.seed)
-                torch.cuda.manual_seed_all(self.seed)
-                with (
-                    torch.autocast(
-                        device_type=self.device.type if isinstance(self.device, torch.device) else self.device,
-                        enabled=self.mix_precision,
-                    ),
-                    torch.inference_mode(),
-                ):
-                    emb = bare_model(x=x_all, y=y_all, eval_pos=n_train, task_type="reg", return_embeddings=True)
-                per_pipeline.append(emb[0, :n_train].float().cpu().numpy())
-                continue
-
-            # data_source == "test": embed every query row, chunked.
-            test_t = torch.from_numpy(x_test_).float().to(self.device)
-            chunks = []
-            for i in range(0, n_test, chunk_size):
-                end = min(i + chunk_size, n_test)
-                x_all = torch.cat([train_t, test_t[i:end]], dim=0).unsqueeze(0)
-                y_pad = torch.zeros(end - i, dtype=y_dev.dtype, device=y_dev.device)
-                y_all = torch.cat([y_dev, y_pad], dim=0).unsqueeze(0)
-                bare_model.to(self.device)
-                torch.manual_seed(self.seed)
-                torch.cuda.manual_seed_all(self.seed)
-                with (
-                    torch.autocast(
-                        device_type=self.device.type if isinstance(self.device, torch.device) else self.device,
-                        enabled=self.mix_precision,
-                    ),
-                    torch.inference_mode(),
-                ):
-                    emb = bare_model(x=x_all, y=y_all, eval_pos=n_train, task_type="reg", return_embeddings=True)
-                chunks.append(emb[0, n_train:].float().cpu().numpy())
-            per_pipeline.append(np.concatenate(chunks, axis=0))
-
-        return np.stack(per_pipeline, axis=0)
+        """Reach the underlying network when torch.compile wraps the model."""
+        return getattr(self.model, "_orig_mod", self.model)
 
     def _predict_reg(
         self,
@@ -425,78 +152,15 @@ class NoriPredictor:
         x_test: np.ndarray,
         return_distribution: bool = False,
     ) -> np.ndarray:
-        if not getattr(self, "inference_with_DDP", False):
-            return self._predict_reg_impl(
-                x_train,
-                y_train,
-                x_test,
-                return_distribution=return_distribution,
-            )
-
-        with DistributedInference(
-            model=self.model,
-            device=self.device,
-            mix_precision=self.mix_precision,
-        ) as inference:
-            return self._predict_reg_impl(
-                x_train,
-                y_train,
-                x_test,
-                return_distribution=return_distribution,
-                distributed_inference=inference,
-            )
-
-    def _predict_reg_impl(
-        self,
-        x_train: np.ndarray,
-        y_train: np.ndarray,
-        x_test: np.ndarray,
-        return_distribution: bool = False,
-        distributed_inference: DistributedInference | None = None,
-    ) -> np.ndarray:
-        """Regression predict with optional inference-time augmentations.
-
-        Default: single pass on raw y_train.
-        If 'yj' in self.augmentations AND |skew(y_train)| > yj_skew_threshold:
-            ensemble [identity, Yeo-Johnson] passes.
-        Otherwise (skew below threshold): return identity pass only.
-
-        Ablation (96 datasets) showed unconditional YJ was net negative despite
-        winning stock_fardamento02 (skew 17.7, +0.077 R²). The skew threshold
-        default (10.0) preserves the wins on extreme-skew datasets while
-        skipping moderately-skewed ones where YJ harms predictions.
-
-        When return_distribution=True the YJ point ensemble is bypassed: it
-        averages point predictions in original-y space and has no
-        distribution-level analogue, so the distribution path returns the raw
-        single-pass quantile bank.
-        """
-        if distributed_inference is None:
-            predict_single = self._predict_reg_single
-        else:
-
-            def predict_single(
-                x_train_single,
-                y_train_single,
-                x_test_single,
-                return_distribution=False,
-            ):
-                return self._predict_reg_single_impl(
-                    x_train_single,
-                    y_train_single,
-                    x_test_single,
-                    return_distribution=return_distribution,
-                    distributed_inference=distributed_inference,
-                )
-
+        """Apply the optional Yeo-Johnson ensemble only to point predictions."""
         if return_distribution:
-            return predict_single(
+            return self._predict_reg_single(
                 x_train,
                 y_train,
                 x_test,
                 return_distribution=True,
             )
-        base_pred = predict_single(
+        base_pred = self._predict_reg_single(
             x_train,
             y_train,
             x_test,
@@ -533,7 +197,7 @@ class NoriPredictor:
                 y_train_yj = pt.fit_transform(y_train_arr).ravel()
 
             # Predict in YJ-transformed target space
-            pred_yj_space = predict_single(
+            pred_yj_space = self._predict_reg_single(
                 x_train,
                 y_train_yj,
                 x_test,
@@ -676,52 +340,11 @@ class NoriPredictor:
         x_test: np.ndarray,
         return_distribution: bool = False,
     ) -> np.ndarray:
-        if not getattr(self, "inference_with_DDP", False):
-            return self._predict_reg_single_impl(
-                x_train,
-                y_train,
-                x_test,
-                return_distribution=return_distribution,
-            )
-
-        with DistributedInference(
-            model=self.model,
-            device=self.device,
-            mix_precision=self.mix_precision,
-        ) as inference:
-            return self._predict_reg_single_impl(
-                x_train,
-                y_train,
-                x_test,
-                return_distribution=return_distribution,
-                distributed_inference=inference,
-            )
-
-    def _predict_reg_single_impl(
-        self,
-        x_train: np.ndarray,
-        y_train: np.ndarray,
-        x_test: np.ndarray,
-        return_distribution: bool = False,
-        distributed_inference: DistributedInference | None = None,
-    ) -> np.ndarray:
         # Check size constraints to avoid OOM
         n_features = x_train.shape[1] if x_train.ndim > 1 else 1
         n_samples_train = x_train.shape[0]
         n_samples_test = x_test.shape[0]
         requested_policy = self.budget.policy()
-        if requested_policy.stream_context and self.inference_with_DDP:
-            raise NotImplementedError(
-                "stream_context is not supported by distributed_inference; run one "
-                "streamed context per model replica instead"
-            )
-
-        # If the number of elements is too large, we must chunk the test set to avoid OOM.
-        # The default is VRAM-aware: anchored at 2M elements for a ~24GB GPU (the
-        # historical conservative value) and scaled linearly with total VRAM, so a
-        # large GPU (A100/H100/H200) uses big tables' full context instead of
-        # silently subsampling, without manual tuning. SYNTHEFY_MAX_ELEMENTS_BUDGET
-        # still overrides explicitly when set.
         MAX_ELEMENTS_BUDGET = self.budget.max_elements()
 
         # Calculate elements for one full forward pass (train + 1 test row at
@@ -731,31 +354,14 @@ class NoriPredictor:
         base_elements = (n_samples_train + 1) * budget_n_features
         dropped_context_rows = 0
         if base_elements > MAX_ELEMENTS_BUDGET and not requested_policy.stream_context:
-            # Guard: SYNTHEFY_FORBID_SUBSAMPLE=1 makes context subsampling FAIL LOUDLY
-            # instead of silently shrinking the training set. Use for full-context
-            # evaluation where any subsampling must be visible, never silent.
-            _forbid_env = os.environ.get("SYNTHEFY_FORBID_SUBSAMPLE") == "1"
-            if not requested_policy.allow_subsample or _forbid_env:
-                # Name whichever setting actually forbade it. Reporting the env var to
-                # someone who set memory_policy={"allow_subsample": False} sends them hunting
-                # a variable they never set.
-                _source = "SYNTHEFY_FORBID_SUBSAMPLE=1" if _forbid_env else "memory_policy={'allow_subsample': False}"
-                _remedy = "Raise memory_policy={'elements_budget': N} for full context, or allow subsampling."
+            if not requested_policy.allow_subsample:
                 raise ContextTooLargeError(
-                    f"{_source}: context subsampling required but forbidden "
+                    "memory_policy={'allow_subsample': False} forbids reducing context "
                     f"(n_train={n_samples_train}, eff_features={budget_n_features}, "
                     f"base_elements={base_elements} > budget={MAX_ELEMENTS_BUDGET}). "
-                    f"{_remedy}"
+                    "Increase memory_policy['elements_budget'] to use the full context."
                 )
-            # If even the train set + 1 row is too big, we must subsample the training set
             max_train_samples = max(10, MAX_ELEMENTS_BUDGET // (2 * budget_n_features))
-            # Not forbidden, so we proceed — but never SILENTLY: warn so a trimmed
-            # context is always visible. Raise SYNTHEFY_MAX_ELEMENTS_BUDGET to keep
-            # full context, or set SYNTHEFY_FORBID_SUBSAMPLE=1 to make this an error.
-            # Never SILENTLY: both warn and log, with the exact row counts, so a
-            # trimmed context is visible whichever channel the caller watches. The
-            # count is also carried into memory_report_["dropped_context_rows"]
-            # below, so it survives past the warning.
             dropped_context_rows = n_samples_train - max_train_samples
             _subsample_msg = (
                 f"Nori: context subsampled {n_samples_train} -> {max_train_samples} rows "
@@ -801,29 +407,11 @@ class NoriPredictor:
             budget_n_features=budget_n_features, max_elements_budget=MAX_ELEMENTS_BUDGET,
             dropped_context_rows=dropped_context_rows,
         )
-        outputs = None
-        mask_predictions = []
-        if distributed_inference is None:
-            if self.member_cache_execution is not None:
-                outputs = self.member_cache_execution.run(self, self._bare_model(), **inputs)
-            else:
-                outputs = try_grouped(self, self._bare_model(), **inputs)
-        if outputs is None:
-            outputs, mask_predictions = run_members(
-                self, **inputs, requested_policy=requested_policy, distributed_inference=distributed_inference
-            )
-        members = torch.stack(outputs)
-        output = self.decoder.combine(members)
-        if return_distribution:
-            # Return the ensemble-averaged decoder output BEFORE collapse: the
-            # per-row quantile bank [n_test, num_reg_quantiles] (pinball head) or
-            # bar-distribution logits [n_test, num_bars]. mask_prediction is not
-            # combined with the distribution path.
-            return output
-        output = self.decoder.collapse(output)
-        mask_prediction = np.stack(mask_predictions).mean(axis=0) if mask_predictions != [] else None
-
-        if self.mask_prediction:
-            return output, mask_prediction
+        if self.member_cache_execution is not None:
+            outputs = self.member_cache_execution.run(self, self._bare_model(), **inputs)
         else:
-            return output
+            outputs = try_grouped(self, self._bare_model(), **inputs)
+        if outputs is None:
+            outputs = run_members(self, **inputs, requested_policy=requested_policy)
+        output = self.decoder.combine(torch.stack(outputs))
+        return output if return_distribution else self.decoder.collapse(output)

@@ -798,7 +798,7 @@ def test_dynamic_compile_report_counts_the_whole_request(table):
 
 def test_attention_checks_distinguish_planned_and_observed_compiled_routes(table):
     make, x, q = table
-    model = make("classification", attention_backend={"icl": "fp8"}, kv_cache_dtype="auto")
+    model = make("classification", attention_backend={"icl": "fp8"}, kv_cache_format="auto")
     assert model.check_attention()["icl"]["reason"] == "requires_cuda"
     y = np.arange(len(x)) % 3
     with tk.record_inference(strict=True), pytest.raises(RuntimeError, match="requires_cuda"):
@@ -875,7 +875,9 @@ def test_recompile_guard_rejects_an_unwarmed_shape():
 def test_query_dependent_context_groups_and_aligns(table):
     make, x, q = table
     y = np.array(["blue", "red", "green"] * 6)
-    model = make("classification").fit(x, y)
+    rng = np.random.RandomState(13)
+    _, selection_seed, next_seed = np.random.RandomState(13).randint(np.iinfo(np.int32).max, size=3)
+    model = make("classification", random_state=rng).fit(x, y)
     before = model.predict_proba(q)
     chosen = tuple(np.flatnonzero(y != "green"))
     constant = (2, 5, 8)
@@ -883,6 +885,7 @@ def test_query_dependent_context_groups_and_aligns(table):
     calls = []
 
     def select(support, labels, query, *, task, seed):
+        assert seed == selection_seed
         assert query.columns.equals(x.columns) and task == "classification"
         np.testing.assert_array_equal(labels, y)
         return selections
@@ -891,9 +894,12 @@ def test_query_dependent_context_groups_and_aligns(table):
     with tk.inference_callback(calls.append, stages="context"):
         result, rows = model.predict_with_context(task, selector=select, return_indices=True)
     assert len(calls) == 1 and rows == tuple(selections)
+    assert rng.randint(np.iinfo(np.int32).max) == next_seed
     np.testing.assert_array_equal(result.classes, model.classes_)
     ids = [0, 2, 3, 5]
-    reference = make("classification", context_selector=tk.IndexContext(chosen)).fit(x, y)
+    reference = make(
+        "classification", random_state=selection_seed, context_selector=tk.IndexContext(chosen)
+    ).fit(x, y)
     np.testing.assert_allclose(result.probabilities[ids], reference.predict_proba(q.iloc[ids]))
     np.testing.assert_array_equal(result.probabilities[[1, 4]], [[0, 1, 0], [0, 1, 0]])
     np.testing.assert_array_equal(model.predict_proba(q), before)

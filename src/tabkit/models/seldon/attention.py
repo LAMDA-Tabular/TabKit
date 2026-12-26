@@ -64,9 +64,9 @@ class MultiheadAttention(nn.MultiheadAttention):
 
     rmsnorm_backend = "torch"
     backend = "native"
-    kv_cache_dtype = "native"
+    kv_cache_format = "native"
     fp8_min_context = DEFAULT_FP8_MIN_CONTEXT
-    query_chunk_size = 256
+    attention_chunk_size = 256
     site = "seldon.icl.rows"
 
     def __init__(
@@ -177,7 +177,7 @@ class MultiheadAttention(nn.MultiheadAttention):
                     k, v = k.repeat_interleave(repeats, -3), v.repeat_interleave(repeats, -3)
         record_attention_heads(self, q, k, backend=backend)
         out = attend_context_heads(
-            backend, q, k, v, site=self.site, chunk_size=self.query_chunk_size,
+            backend, q, k, v, site=self.site, chunk_size=self.attention_chunk_size,
             fp8_min_context=self.fp8_min_context, calibration_rows=calibration_rows,
             scale_cache=scale_cache,
         )

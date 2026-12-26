@@ -150,7 +150,7 @@ class ModelRunner:
         return (feature_counts + size - 1) // size
 
     def build_cache(
-        self, table: Tensor, targets: Tensor, *, weights: FrequencyWeights | None = None, cache_mode="kv",
+        self, table: Tensor, targets: Tensor, *, weights: FrequencyWeights | None = None, cache_content="kv",
     ) -> ModelCache:
         """Process training rows once and retain each layer's reusable state.
 
@@ -172,7 +172,8 @@ class ModelRunner:
         del second, features, context_input
         with stage_autocast(model.config.task, Stage.PREDICTION, table.device):
             rows = inject_targets(rows, model.row_target(targets))
-            return ModelCache((first_state, second_state), model.prediction.build_context(rows, weights=weights, cache_mode=cache_mode))
+            prediction = model.prediction.build_context(rows, weights=weights, cache_content=cache_content)
+            return ModelCache((first_state, second_state), prediction)
 
     def predict_cached(
         self, table: Tensor, state: ModelCache, *, weights: FrequencyWeights | None = None,

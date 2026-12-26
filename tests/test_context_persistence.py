@@ -14,34 +14,6 @@ from tiny_models import small_kumo_architecture
 from tabkit import AutoModelForTabClassification, KumoConfig
 
 
-def test_fitted_members_from_before_shared_feature_processing():
-    from tabkit.models.kumo.recipe import Member as KumoMember
-    from tabkit.models.seldon.recipe import Member as SeldonMember
-    from tabkit.models.tabfm.processing_tabfm import Member as TabFMMember
-
-    # Recreate the small fitted objects without bundling a pickle or a checkpoint.
-    kumo = KumoMember(0, "identity")
-    seldon = SeldonMember(0, 0)
-    tabfm = TabFMMember(0, "identity")
-    mask = torch.tensor([False, True])
-    for member in (seldon, tabfm):
-        member.register_buffer("mask", mask)
-    for member in (kumo, seldon):
-        member.categorical = torch.nn.Identity()
-        member.register_buffer("order", torch.tensor([1, 0]))
-        member.register_buffer("sign", torch.tensor([-1.0]))
-    kumo.numeric = seldon.numerical = torch.nn.Identity()
-    seldon.permutations = []
-    seldon.register_buffer("num_index", torch.tensor([0]))
-    seldon.register_buffer("cat_index", torch.tensor([0]))
-    kumo, seldon, tabfm = pickle.loads(pickle.dumps((kumo, seldon, tabfm)))
-    for member in (seldon, tabfm):
-        torch.testing.assert_close(member.categorical_mask, mask)
-    for member in (kumo, seldon):
-        values = member.features(torch.tensor([[3.0]]), torch.tensor([[2.0]]))
-        torch.testing.assert_close(values, torch.tensor([[2.0, -3.0]]))
-
-
 def test_tabpfn_execution_weights_roundtrip_as_independently_movable_aliases():
     from tabkit.member_cache import dump_with_member_buffers
     from tabkit.models._tabpfn_shared.official import OfficialContext
@@ -106,7 +78,7 @@ def _fit_tiny_kumo(
 
     def tiny_head(self, params, target):
         return AutoModelForTabClassification.from_config(
-            KumoConfig(num_estimators=3, estimator_batch_size=2, **small_kumo_architecture())
+            KumoConfig(num_estimators=3, member_batch_size=2, **small_kumo_architecture())
         ).to(target)
 
     monkeypatch.setattr(NativeTabArenaModel, "load_head", tiny_head)

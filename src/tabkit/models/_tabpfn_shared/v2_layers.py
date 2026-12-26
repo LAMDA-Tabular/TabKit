@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.utils.checkpoint import checkpoint
 
-from .runtime import EstimatorBatchBudget, PerformanceOptions, TabPFNCacheMixin
+from .runtime import MemberBatchBudget, PerformanceOptions, TabPFNCacheMixin
 
 
 @dataclass
@@ -24,7 +24,7 @@ class TabPFNV2Network(TabPFNCacheMixin, nn.Module):
     build) fitted feature and target statistics. Only the task path projects rows.
     """
 
-    estimator_batch_budget = EstimatorBatchBudget(rows=0, cells=0)
+    member_batch_budget = MemberBatchBudget(rows=0, cells=0)
 
     def forward(
         self,

@@ -121,11 +121,11 @@ class _SAPRPTTaskHead(OptionalCacheMixin, SAPRPTOSSBackbone):
     @with_table_views
     def prepare_context(
         self, x, y, *, categorical_columns=None, recipe="official",
-        query_chunk_size=None, cache=True, stream_from_cpu=False,
+        max_query_rows=None, cache=True, stream_from_cpu=False,
     ):
         from .processing_sap_rpt_oss import prepare_support
 
-        fitted = prepare_support(self, x, y, categorical_columns, recipe, query_chunk_size)
+        fitted = prepare_support(self, x, y, categorical_columns, recipe, max_query_rows)
         if cache:
             fitted.kind = fitted._state.build_cache(stream_from_cpu)
         return fitted

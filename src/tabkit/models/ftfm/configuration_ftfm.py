@@ -3,12 +3,12 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
-from ...configuration import TabProcessingConfig
+from ...configuration import QueryRowLimitMixin, TabProcessingConfig
 from ...nn.attention import FP8ICLConfigMixin
 
 
 @dataclass(frozen=True, kw_only=True)
-class FTFMConfig(FP8ICLConfigMixin, TabProcessingConfig):
+class FTFMConfig(QueryRowLimitMixin, FP8ICLConfigMixin, TabProcessingConfig):
     architecture_fields = (
         "dim", "num_heads", "num_layers", "feature_group_size", "max_classes",
     )

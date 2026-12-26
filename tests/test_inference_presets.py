@@ -151,10 +151,15 @@ def test_registered_recipe_capabilities(name):
         with pytest.raises(ValueError, match="cache_traversal"):
             tk.resolve_inference_profile(name, cache_traversal="typo")
     members = profile.get("benchmark_member_options", {})
-    expected = tk.resolve_inference_profile(name, cache_device="cpu_members", member_options=members)
-    assert benchmark == expected | automatic
-    on_device = tk.resolve_inference_profile(name, member_options=members)
-    assert tk.resolve_inference_profile(name, benchmark=True, cache_device="device") == on_device | automatic
+    for device in ("cpu_members", "device"):
+        expected = tk.resolve_inference_profile(name, cache_device=device, member_options=members)
+        actual = tk.resolve_inference_profile(name, benchmark=True, cache_device=device)
+        assert expected.pop("random_state") == 0
+        # Omitted benchmark seeds are supplied by the suite.
+        assert actual.pop("random_state", None) == {
+            "Causilo": 42, "TabSil-1.5": 0, "TabPFN-2.6": 0,
+        }.get(name)
+        assert actual == expected | automatic
     if operators:
         assert native["inference_profile"]["benchmark_operators"] == automatic
         assert tk.resolve_inference_profile(name, **automatic) == daily | automatic
@@ -198,11 +203,11 @@ def test_registered_recipe_capabilities(name):
             assert shared.with_members(**flags).processing["members"] == flags
         if "sdpa" in native["attention_backends"]:
             assert base.replace(attention_backend="sdpa").execution["attention_backend"] == "sdpa"
-        if "fp8_per_head" in native["kv_cache_dtypes"]:
+        if "fp8_per_head" in native["kv_cache_formats"]:
             quantized = tk.AutoModel.from_name(
-                name, task=task, kv_cache_dtype="fp8_per_head", **native["kv_cache_requires"]
+                name, task=task, kv_cache_format="fp8_per_head", **native["kv_cache_requires"]
             )
-            assert quantized.recipe.execution["kv_cache_dtype"] == "fp8_per_head"
+            assert quantized.recipe.execution["kv_cache_format"] == "fp8_per_head"
 
 
 def test_query_budget_preserves_family_limits_and_accounts_for_wide_inputs():
@@ -463,8 +468,9 @@ def test_profile_overrides_are_isolated_and_preserve_refit_options():
     default = tk.resolve_inference_profile("Kumo-Small")
     assert default["num_estimators"] == 8
     assert "preprocessing" not in default and "postprocessing" not in default
+    assert tk.resolve_inference_profile("Kumo-Small", random_state=None)["random_state"] is None
     canonical = tk.resolve_inference_profile("Kumo-Small", num_estimators=8, member_batch_size=2, seed=17)
-    assert canonical == tk.resolve_inference_profile("Kumo-Small", n_estimators=8, estimator_batch_size=2, random_state=17)
+    assert canonical == tk.resolve_inference_profile("Kumo-Small", n_estimators=8, member_batch_size=2, random_state=17)
     assert (canonical["num_estimators"], canonical["member_batch_size"], canonical["random_state"]) == (8, 2, 17)
     with pytest.raises(ValueError, match="only one of seed and random_state"):
         tk.resolve_inference_profile("Kumo-Small", seed=17, random_state=0)

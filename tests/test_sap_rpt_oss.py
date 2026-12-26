@@ -129,7 +129,7 @@ def test_initialized_structure_and_reload_without_sdk(task, monkeypatch, tmp_pat
     episode = TabTask(train, targets, query)
     result = model.predict(episode)
     numeric = train.select_dtypes(include="number")
-    with model.prepare_context(numeric, targets, stream_from_cpu=True, query_chunk_size=2) as context:
+    with model.prepare_context(numeric, targets, stream_from_cpu=True, max_query_rows=2) as context:
         features = query[numeric.columns].copy()
         expected = context.predict(features)
         if task == "classification":

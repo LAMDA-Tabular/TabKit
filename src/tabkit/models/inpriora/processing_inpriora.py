@@ -74,7 +74,7 @@ class InprioraContext(ManagedCache):
         self.owner, self.amp = owner, amp
         self.schema, frame = TabSchema.fit_array(x, categorical, preserve_mixed=True)
         cfg = owner.config
-        self.quantized_kv = group_setting(cfg.kv_cache_dtype, "icl") != "native"
+        self.quantized_kv = group_setting(cfg.kv_cache_format, "icl") != "native"
         if self.quantized_kv and cache == "repr":
             raise ValueError("ICL KV quantization requires cache='kv'")
         self.policy = cfg.postprocessing or PostprocessingConfig(
@@ -205,7 +205,7 @@ class InprioraContext(ManagedCache):
 
     def _build_groups(self, groups, features, labels, ranks, mode, modes):
         runner = InferenceRunner(self.device, self.amp)
-        size = self.owner.config.estimator_batch_size or len(features)
+        size = self.owner.config.member_batch_size or len(features)
         start = 0
         while start < len(features):
             part = slice(start, start + size)
@@ -214,7 +214,7 @@ class InprioraContext(ManagedCache):
                     cache = self.owner.encode_support(
                         self._tensor(features[part]),
                         self._tensor(labels[part]),
-                        cache_mode=mode,
+                        cache_content=mode,
                         ranks=self._tensor(ranks[0][part]) if ranks else None,
                     )
                 if groups.stream_from_cpu and isinstance(cache.icl, StackCache):
@@ -302,7 +302,7 @@ class InprioraContext(ManagedCache):
         features, *args = view
         labels = None if cache is not None else self._labels(method, args.pop(0))
         ranks = args[0] if args else None
-        size = min(self.owner.config.estimator_batch_size or count, count)
+        size = min(self.owner.config.member_batch_size or count, count)
         start = 0
         while start < count:
             stop = min(count, start + size)

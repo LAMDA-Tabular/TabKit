@@ -42,7 +42,6 @@ class TabInference:
         profile,
         declared_categories=None,
         weights=None,
-        weights_dir=None,
         pretrained_dir=None,
         device="auto",
         n_jobs=None,
@@ -86,7 +85,6 @@ class TabInference:
             **profile_context(recipe, "refit" if cache_context else "validation"),
             "config_overrides": config_overrides,
             "weights": weights,
-            "weights_dir": weights_dir,
             "pretrained_dir": pretrained_dir,
             "memory_budget_bytes": memory_budget_bytes,
         }

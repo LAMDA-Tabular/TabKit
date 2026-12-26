@@ -37,7 +37,7 @@ class TabAbax(TabICLNetworkBase):
     """Encode Fourier cells with two column and row passes before the ICL decoder."""
 
     cache_class = TabAbaxCache
-    cache_modes = ("kv", "repr")
+    cache_contents = ("kv", "repr")
 
     def __init__(
         self,

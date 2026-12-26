@@ -11,7 +11,7 @@ import torch
 from safetensors import safe_open
 from torch import nn
 
-from ...context import icl_cache_mode
+from ...context import icl_cache_content
 from ...modeling_outputs import FeatureSite
 from ...nn._backends import configure_operators
 from ...nn.attention import group_setting
@@ -19,7 +19,7 @@ from ...nn.layernorm import LayerNorm
 from .._tabpfn_shared.encoding import embed_targets
 from .._tabpfn_shared.layers import SoftmaxScalingMLP, TrainableOrthogonalEmbedding
 from .._tabpfn_shared.modeling import TabPFNTaskMixin, TabPFNV3Backbone
-from .._tabpfn_shared.runtime import EstimatorBatchBudget
+from .._tabpfn_shared.runtime import MemberBatchBudget
 from .._tabpfn_shared.v3_backbone import TabPFNV3Forward
 from .configuration_tabpfn_v3_5 import TabPFN35Config, TabPFNV3p5Config
 from .heads import MultiTaskHeads
@@ -99,7 +99,7 @@ class TabPFN35Network(TabPFNV3Forward, TabPFN35RowEncoder):
             device=device,
             dtype=dtype,
         )
-        self.estimator_batch_budget = EstimatorBatchBudget(
+        self.member_batch_budget = MemberBatchBudget(
             rows=config.max_batched_estimator_rows,
             cells=config.max_batched_estimator_cells,
         )
@@ -203,13 +203,13 @@ class _TabPFN35Task(TabPFNTaskMixin):
 
     default_table_recipe = "official"
 
-    def _cache_mode(self, cache_mode):
+    def _cache_content(self, cache_content):
         attn = self.network.icl_blocks[0].icl_attention
-        return icl_cache_mode(
-            cache_mode,
+        return icl_cache_content(
+            cache_content,
             attn.num_heads,
             attn.num_kv_heads_test or attn.num_kv_heads,
-            kv_dtype=group_setting(self.config.kv_cache_dtype, "icl"),
+            kv_format=group_setting(self.config.kv_cache_format, "icl"),
         )
 
     def prepare_context(
@@ -219,12 +219,12 @@ class _TabPFN35Task(TabPFNTaskMixin):
         *,
         categorical_columns=None,
         stream_from_cpu=False,
-        cache_mode="auto",
+        cache_content="auto",
         recipe=None,
     ):
-        mode = self._cache_mode(cache_mode)
+        mode = self._cache_content(cache_content)
         return self._prepare_table(
-            x, y, categorical_columns, recipe, cache_mode=mode, stream_from_cpu=stream_from_cpu
+            x, y, categorical_columns, recipe, cache_content=mode, stream_from_cpu=stream_from_cpu
         )
 
 

@@ -197,7 +197,7 @@ def test_v1_common_feature_order_and_checkpoint(tmp_path, block_model_sdks, nume
     config = tk.TabICLConfig(
         architecture=small_icl_architecture(embed_dim=16, icl_num_blocks=1),
         num_estimators=8,
-        estimator_batch_size=4,
+        member_batch_size=4,
         seed=42,
         forward_numerics=numerics,
         preprocessing=tk.PreprocessingConfig(
@@ -209,7 +209,7 @@ def test_v1_common_feature_order_and_checkpoint(tmp_path, block_model_sdks, nume
     head.save_pretrained(tmp_path)
     restored = factory.from_pretrained(tmp_path).eval()
     x, y, q = table(3)
-    with head.prepare_support(x, y) as support, restored.prepare_context(x, y, cache_mode="auto") as cache:
+    with head.prepare_support(x, y) as support, restored.prepare_context(x, y, cache_content="auto") as cache:
         assert cache.kind == "repr" and cache.cache_bytes > 0
         np.testing.assert_allclose(
             cache.predict(q).probabilities,
@@ -224,15 +224,15 @@ def test_v1_common_feature_order_and_checkpoint(tmp_path, block_model_sdks, nume
     )
     estimator = factory.from_name(
         "TabICL",
-        model_path=weights,
+        weights=weights,
         device="cpu",
         seed=42,
         num_estimators=8,
-        estimator_batch_size=4,
+        member_batch_size=4,
         preprocessing=config.preprocessing,
         forward_numerics=numerics,
         attention_backend="chunked_sdpa",
-        query_chunk_size=5,
+        attention_chunk_size=5,
     ).fit(x, y)
     np.testing.assert_allclose(
         estimator.predict_proba(q),
@@ -293,10 +293,10 @@ def test_v2_tabarena_network_ownership_and_numerics(tmp_path, task, cached):
         problem_type="binary" if classification else "regression",
         eval_metric="roc_auc" if classification else "root_mean_squared_error",
         hyperparameters={
-            "model_name": "TabICLv2", "weights_dir": str(_v2_checkpoint(tmp_path, task)),
+            "model_name": "TabICLv2", "weights": str(_v2_checkpoint(tmp_path, task)),
             "forward_numerics": "sdm" if cached else "tabicl",
             "cache_device": "cpu_members", "cache_context": cached,
-            "num_estimators": 2, "estimator_batch_size": 1,
+            "num_estimators": 2, "member_batch_size": 1,
         },
     )
     x = pd.DataFrame({"value": np.arange(24, dtype=float), "kind": pd.Categorical(["a", "b"] * 12)})
@@ -392,7 +392,7 @@ def test_v2_reuses_only_released_folds_and_batches_cached_views(tmp_path):
     def load(seed, cached=False, batch=8):
         return tk.load_inference_head(
             "TabICLv2", task="classification", shape=x.shape, num_classes=3,
-            weights_dir=path, num_estimators=8, member_batch_size=batch, seed=seed,
+            weights=path, num_estimators=8, member_batch_size=batch, seed=seed,
             reuse_validation_network=True, cached=cached,
         )[0]
 

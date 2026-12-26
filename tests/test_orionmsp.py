@@ -47,16 +47,16 @@ def checkpoint(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "classes,width,members,named,source",
-    [(2, 1, 1, False, "weights"), (3, 5, 7, False, "model_path"), (12, 7, 9, True, "weights")],
+    "classes,width,members,named",
+    [(2, 1, 1, False), (3, 5, 7, False), (12, 7, 9, True)],
 )
-def test_native_classifier(checkpoint, classes, width, members, named, source):
+def test_native_classifier(checkpoint, classes, width, members, named):
     from tabkit import AutoModelForTabClassification
 
     x, y, q = table(classes, width, named)
     model = AutoModelForTabClassification.from_name(
         "OrionMSP",
-        **{source: checkpoint},
+        weights=checkpoint,
         device="cpu",
         n_estimators=members,
         norm_methods=["none", "power"],

@@ -132,7 +132,7 @@ See [weights and inputs](inference.md#weights-and-inputs) for local files and Hu
 
 ### TabPFN
 
-- **v2, 2.5 and 2.6** use `tfmkit[tabpfn-v2-native]`. Set `TABPFN_MODEL_CACHE_DIR` or pass `model_path` to `from_name` with a file or directory. `from_native_checkpoint` accepts one file.
+- **v2, 2.5 and 2.6** use `tfmkit[tabpfn-v2-native]`. Set `TABPFN_MODEL_CACHE_DIR` or pass `weights` to `from_name` with a file or directory. `from_native_checkpoint` accepts one file.
 - **3** loads separate classification and regression checkpoints.
 - **3.5 and 3.5-Fast** each use a multitask checkpoint with its own inference recipe. Install `tfmkit[tabpfn-3-5]` for either model. Add `tfmkit[tabpfn]` for the optional authenticated downloader.
 
@@ -140,7 +140,7 @@ See [weights and inputs](inference.md#weights-and-inputs) for local files and Hu
 
 - **TabFM** reads `classification/model.safetensors` and `regression/model.safetensors`. Pass `weights` locally. For downloads install `tfmkit[tabfm]` and pass `accept_license=True` after accepting the [publisher's terms](https://huggingface.co/google/tabfm-1.0.0-pytorch/blob/main/LICENSE). The default is Google's 32-member recipe. Use `forward_numerics="sdm", num_estimators=1` for a single-member forward with SDM numerics.
 - **TabICL** and **TabICLv2** share column encoding, row aggregation and ICL code. The v1.1 weights support classification only. The two 2026-02-12 v2 checkpoints support classification and quantile regression.
-- **TabSil-1.5** uses one multitask checkpoint. Point `weights_dir` at the directory containing `config.json` and `model.safetensors`. Its [eight members](../src/tabkit/models/tabsil_1_5/inference.py) rotate four numerical views with counts for high-cardinality categories.
+- **TabSil-1.5** uses one multitask checkpoint. Point `weights` at the directory containing `config.json` and `model.safetensors`. Its [eight members](../src/tabkit/models/tabsil_1_5/inference.py) rotate four numerical views with counts for high-cardinality categories.
 
 ### Additional models
 

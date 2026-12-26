@@ -24,7 +24,7 @@ class TabKitMethod(SklearnFoundationMethod):
         if "member_options" in defaults:
             options = expand_processing(options)
             options["member_options"] = defaults["member_options"] | (options.get("member_options") or {})
-        if options.get("cache_context", True) and "stream_from_cpu" not in options:
+        if options.get("cache_context", True):
             options.setdefault("cache_device", defaults["cache_device"])
         if "n_estimators" in general:
             options["num_estimators"] = general["n_estimators"]

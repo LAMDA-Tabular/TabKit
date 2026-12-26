@@ -22,7 +22,7 @@ class TabICLFamilyBackbone(TabModel):
     component_paths = TABICL_COMPONENTS
     network_class = TabICLNetwork
     supports_input_grad = True
-    default_cache_mode = None
+    default_cache_content = None
     icl_layer_path = "network.icl_predictor.tf_icl.blocks"
     attention_readouts = {"last_icl": icl_layer_path + ".-1.attn"}
 
@@ -57,7 +57,7 @@ class TabICLFamilyBackbone(TabModel):
         raw = torch.load(path, map_location="cpu", weights_only=True)
         architecture = raw["config"]
         task = "classification" if architecture["max_classes"] else "regression"
-        for name in ("fp8_query_scaling", "fp8_min_context", "kv_cache_dtype"):
+        for name in ("fp8_query_scaling", "fp8_min_context", "kv_cache_format"):
             if options.get(name) is None:
                 options.pop(name, None)
         options.setdefault("task", getattr(cls, "task", task))
@@ -95,16 +95,16 @@ class TabICLTaskHeadMixin(QuantileSupportMixin, OptionalCacheMixin):
         categorical_columns=None,
         stream_from_cpu=False,
         cache=True,
-        cache_mode=None,
+        cache_content=None,
         **stage_options,
     ):
-        if self.default_cache_mode is not None and cache:
+        if self.default_cache_content is not None and cache:
             if isinstance(cache, str):
-                raise ValueError("Select the ICL cache representation with cache_mode.")
-            if cache_mode is None:
-                cache_mode = self.default_cache_mode
-        if cache and cache_mode is not None:
-            cache = self._cache_mode(cache_mode)
+                raise ValueError("Select the ICL cache representation with cache_content.")
+            if cache_content is None:
+                cache_content = self.default_cache_content
+        if cache and cache_content is not None:
+            cache = self._cache_content(cache_content)
         state = self.context_class.create(
             self,
             x_context,

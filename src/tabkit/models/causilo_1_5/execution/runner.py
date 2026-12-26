@@ -99,27 +99,27 @@ class ModelRunner:
         *,
         num_classes: int,
         weights: FrequencyWeights | None = None,
-        cache_mode="kv",
+        cache_content="kv",
     ) -> ContextCache:
         """Encode training rows and return their reusable context."""
         bounded = self.device.type == "cuda" and table.shape[0] == 1
         replay = RecomputeRunner(self.model) if bounded else None
         if replay is not None and replay.needed(tuple(table.shape)):
-            return replay.build_cache(table, targets, num_classes=num_classes, weights=weights, cache_mode=cache_mode)
+            return replay.build_cache(table, targets, num_classes=num_classes, weights=weights, cache_content=cache_content)
         try:
             return self._build_cache_direct(
                 table.to(self.device), targets.to(self.device),
-                num_classes=num_classes, weights=weights, cache_mode=cache_mode,
+                num_classes=num_classes, weights=weights, cache_content=cache_content,
             )
         except torch.cuda.OutOfMemoryError:
             if replay is None:
                 raise
         with torch.cuda.device(self.device):
             torch.cuda.empty_cache()
-        return replay.build_cache(table, targets, num_classes=num_classes, weights=weights, cache_mode=cache_mode)
+        return replay.build_cache(table, targets, num_classes=num_classes, weights=weights, cache_content=cache_content)
 
     def _build_cache_direct(
-        self, table: Tensor, targets: Tensor, *, num_classes: int, weights: FrequencyWeights | None, cache_mode,
+        self, table: Tensor, targets: Tensor, *, num_classes: int, weights: FrequencyWeights | None, cache_content,
     ) -> ContextCache:
         features = column_features(table)
         context = fit_column_context(features, targets.shape[1], weights)
@@ -133,7 +133,7 @@ class ModelRunner:
         rows = self.model.encode_rows(
             features, targets, stages=self, context=context, cache=cache.columns, weights=weights,
         )
-        cache.prediction = self.prediction.build_cache(rows, targets, weights=weights, cache_mode=cache_mode)
+        cache.prediction = self.prediction.build_cache(rows, targets, weights=weights, cache_content=cache_content)
         return cache
 
     def predict_cached(

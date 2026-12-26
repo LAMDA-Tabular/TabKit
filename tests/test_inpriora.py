@@ -124,7 +124,7 @@ def test_table_estimator_routes_ensemble_options_to_the_head(weights):
     predictions = []
     for options in (
         dict(num_estimators=2, seed=17, member_batch_size=1),
-        dict(n_estimators=2, random_seed=17, batch_size=1),
+        dict(n_estimators=2, random_state=17, member_batch_size=1),
     ):
         model = tk.AutoModelForTabClassification.from_name(
             "Inpriora", weights=weights, device="cpu", cache_device="device", **options
@@ -135,7 +135,7 @@ def test_table_estimator_routes_ensemble_options_to_the_head(weights):
         predictions.append(model.predict_proba(x.iloc[:3]))
     np.testing.assert_array_equal(*predictions)
     with pytest.raises(ValueError, match="only one of .*seed"):
-        tk.AutoModel.from_name("Inpriora", seed=1, random_seed=2, weights="missing").fit(x, y)
+        tk.AutoModel.from_name("Inpriora", seed=1, random_state=2, weights="missing").fit(x, y)
 
 
 def test_observed_power_retains_missing_columns_and_matches_columnwise_scaling(monkeypatch):
@@ -177,7 +177,7 @@ def test_processing_and_cache_policies(task, weights):
         "Inpriora",
         task=task,
         shape=x.shape,
-        weights_dir=weights,
+        weights=weights,
         member_batch_size=2,
         cache_traversal="member_first",
         preprocessing={
@@ -194,7 +194,7 @@ def test_processing_and_cache_policies(task, weights):
             np.testing.assert_allclose(ctx.predict_point(q), ref[:, 0], atol=1e-5)
         assert ctx.kind == "support"
     for mode in ("kv", "repr"):
-        with head.prepare_context(x, y, cache_mode=mode, stream_from_cpu=True) as ctx:
+        with head.prepare_context(x, y, cache_content=mode, stream_from_cpu=True) as ctx:
             assert ctx.kind == mode and ctx.cache_bytes > 0
             if mode == "kv":
                 kv_bytes = ctx.cache_bytes
@@ -230,7 +230,7 @@ def test_cached_query_batches_stage_each_member_once(task, weights, monkeypatch)
         "Inpriora",
         task=task,
         shape=x.shape,
-        weights_dir=weights,
+        weights=weights,
         num_estimators=4,
         member_batch_size=1,
         cache_traversal="member_first",
@@ -297,7 +297,7 @@ def test_frozen_parameter_references_and_embedded_export(weights, changed_file):
     from tabkit.frozen_weights import checkpoint_reductions
     from tabkit.member_cache import dump_with_member_buffers
 
-    options = dict(task="classification", shape=(16, 3), weights_dir=weights)
+    options = dict(task="classification", shape=(16, 3), weights=weights)
     head, _ = tk.load_inference_head("Inpriora", reference_weights=True, **options)
     embedded, _ = tk.load_inference_head("Inpriora", **options)
     assert checkpoint_reductions(embedded) is None
@@ -367,7 +367,7 @@ def test_tabarena_adapter(weights, cached, task):
         hp["cache_context"] is False
         and hp["ag.refit_hyperparameters"]["cache_context"] is True
     )
-    assert (hp["cache_device"], hp["num_estimators"], hp["estimator_batch_size"]) == (
+    assert (hp["cache_device"], hp["num_estimators"], hp["member_batch_size"]) == (
         "cpu_members",
         8,
         "auto",
@@ -379,11 +379,11 @@ def test_tabarena_adapter(weights, cached, task):
         eval_metric="roc_auc" if task == "binary" else "rmse",
         hyperparameters=dict(
             model_name="Inpriora",
-            weights_dir=str(weights),
+            weights=str(weights),
             cache_context=cached,
             cache_device="cpu_members",
             num_estimators=4,
-            estimator_batch_size=2,
+            member_batch_size=2,
         ),
     )
     x = pd.DataFrame({"a": np.arange(12), "c": pd.Categorical(["p", "q"] * 6)})
@@ -464,7 +464,7 @@ def test_release_recipe_streamed_members_and_repr_fallback(task, weights, monkey
     x = pd.DataFrame(np.random.default_rng(8).normal(size=(16, 8)))
     y = np.arange(len(x)) % 3 if task == "classification" else x[0].to_numpy()
     head, _ = tk.load_inference_head(
-        "Inpriora", task=task, shape=x.shape, weights_dir=weights, member_batch_size=2
+        "Inpriora", task=task, shape=x.shape, weights=weights, member_batch_size=2
     )
     query = x.iloc[:3]
 
@@ -502,7 +502,7 @@ def test_fusion_backends_are_per_head_and_survive_reload(weights, tmp_path, monk
 
     monkeypatch.setattr(swiglu, "triton_swiglu", unavailable)
 
-    options = dict(task="regression", shape=(16, 3), weights_dir=weights)
+    options = dict(task="regression", shape=(16, 3), weights=weights)
     automatic, _ = tk.load_inference_head(
         "Inpriora", swiglu_backend="auto", layernorm_backend="auto", **options
     )

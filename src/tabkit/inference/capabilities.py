@@ -48,7 +48,7 @@ def _restrictions(recipe, native, requested):
     ):
         blocked["last_icl_readout"] = "requires SDPA for ICL attention"
     elif (
-        group_setting(execution.get("kv_cache_dtype") or "native", "icl") not in ("native", "auto")
+        group_setting(execution.get("kv_cache_format") or "native", "icl") not in ("native", "auto")
         and not native["quantized_key_readout"]
     ):
         blocked["last_icl_readout"] = "requires unquantized keys"

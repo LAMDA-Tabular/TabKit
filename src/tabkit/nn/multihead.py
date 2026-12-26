@@ -77,9 +77,9 @@ class TabMultiheadAttention(nn.MultiheadAttention):
 
     backend = "native"
     site = None
-    kv_cache_dtype = "native"
+    kv_cache_format = "native"
     fp8_min_context = DEFAULT_FP8_MIN_CONTEXT
-    query_chunk_size = 256
+    attention_chunk_size = 256
 
     def __init__(self, embed_dim, num_heads, dropout=0.0, ssmax=False, *, bias=True):
         super().__init__(embed_dim, num_heads, dropout, bias=bias, batch_first=True)
@@ -125,7 +125,7 @@ class TabMultiheadAttention(nn.MultiheadAttention):
             if not replay:
                 k = rope.rotate_queries_or_keys(k)
         if need_kv and not replay:
-            (k, v), _ = prepare_context_kv((k, v), self.kv_cache_dtype, row_dim=-2, site=self.site)
+            (k, v), _ = prepare_context_kv((k, v), self.kv_cache_format, row_dim=-2, site=self.site)
 
         rows = k.shape[-2]
         mask = attention_mask(query, self.num_heads, rows, attn_mask, key_padding_mask)
@@ -140,7 +140,7 @@ class TabMultiheadAttention(nn.MultiheadAttention):
             need_weights=need_weights,
             backend=self.backend,
             site=self.site,
-            query_chunk_size=self.query_chunk_size,
+            attention_chunk_size=self.attention_chunk_size,
             fp8_min_context=self.fp8_min_context,
             scale_cache=cached_kv,
             calibration_rows=0 if replay or isinstance(cached_kv, ReplayedQueryScale) else rows,

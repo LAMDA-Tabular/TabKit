@@ -15,7 +15,7 @@ def serving_batch_sizing(head, shape, classes, device):
         cfg.num_estimators,
         elements_per_row=(groups + 1) * cfg.dim,
         outputs=classes,
-        max_query_rows=cfg.query_chunk_size,
+        max_query_rows=cfg.max_query_rows,
     )
 
 

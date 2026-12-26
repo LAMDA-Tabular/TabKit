@@ -72,12 +72,12 @@ class ICLearning(nn.Module):
             # Project once. Only the retained KV heads are needed during GQA replay.
             full, retained = prepare_context_kv(
                 block.key_value(context),
-                block.attn.kv_cache_dtype if project_kv else None,
+                block.attn.kv_cache_format if project_kv else None,
                 query_heads=self.kv_heads if project_kv else None,
                 row_dim=-2,
                 site=block.attn.site,
             )
-            if project_kv and block.attn.kv_cache_dtype == "native":
+            if project_kv and block.attn.kv_cache_format == "native":
                 retained = tuple(t.contiguous() for t in retained)
             state: LayerContext = {"kv": retained} if project_kv else {"rows": context}
             scale = KVCacheEntry()

@@ -51,8 +51,8 @@ class ICLRowConfigMixin:
     """For families exposing only context-row attention and the registered KV codecs."""
 
     attention_groups = {"icl": ("icl.rows",)}
-    kv_cache_dtypes = RegisteredKVFormats()
-    kv_cache_dtype: str | dict[str, str] = "native"
+    kv_cache_formats = RegisteredKVFormats()
+    kv_cache_format: str | dict[str, str] = "native"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -148,8 +148,8 @@ def configure_attention_layer(layer, config, group="icl", site="icl.rows"):
     layer.site = f"{config.model_type}.{site}"
     layer.backend = configured_group_backend(config, group, native="native")
     layer.fp8_min_context = getattr(config, "fp8_min_context", DEFAULT_FP8_MIN_CONTEXT)
-    layer.query_chunk_size = config.query_chunk_size
-    layer.kv_cache_dtype = group_setting(getattr(config, "kv_cache_dtype", "native"), group)
+    layer.attention_chunk_size = config.attention_chunk_size
+    layer.kv_cache_format = group_setting(getattr(config, "kv_cache_format", "native"), group)
 
 
 @dataclass(frozen=True)
@@ -170,7 +170,7 @@ class ICLRowAttention:
     @classmethod
     def from_config(cls, config, *, native=None):
         site = f"{config.model_type}.icl.rows"
-        storage = group_setting(getattr(config, "kv_cache_dtype", "native"), "icl")
+        storage = group_setting(getattr(config, "kv_cache_format", "native"), "icl")
         backend = configured_group_backend(
             config, "icl", native="sdpa" if storage != "native" else native
         )
@@ -179,7 +179,7 @@ class ICLRowAttention:
         if backend is not None:
             threshold = getattr(config, "fp8_min_context", DEFAULT_FP8_MIN_CONTEXT)
             dispatch = partial(
-                attend_context_heads, backend, site=site, chunk_size=config.query_chunk_size,
+                attend_context_heads, backend, site=site, chunk_size=config.attention_chunk_size,
                 fp8_min_context=threshold,
             )
             if isinstance(backend, FP8Execution) or uses_support_query_scale(backend):
@@ -321,37 +321,23 @@ def register_attention_backend(
     function,
     *,
     supports=None,
-    accepts_fp8_kv=False,
     kv_formats=(),
     preferred_kv_format="native",
-    fp8_query_scale=None,
     fallback=None,
-    compute_precision=None,
-    query_scale_source=None,
+    compute_precision="input",
+    query_scale_source="none",
     calibration_eligible=None,
 ):
     """Register an attention implementation.
 
     kv_formats selects which quantized projections the kernel reads directly.
     preferred_kv_format selects the storage for an explicit auto policy.
-    accepts_fp8_kv is the per-head E4M3 shorthand. Calibrated kernels also
-    receive query_scale from the support rows. calibration_eligible accepts
-    the same arguments as fp8_eligible. Its legacy spelling fp8_query_scale
-    implies fp8/support unless specified. Dynamic scales are computed by the
-    backend itself. supports may return False or a rejection reason string.
-    A fallback must already exist.
+    Set query_scale_source to "support" to receive the calibrated query_scale.
+    calibration_eligible accepts the same arguments as fp8_eligible. Dynamic
+    scales are computed by the backend itself. supports may return False or a
+    rejection reason string. A fallback must already exist.
     """
-    if calibration_eligible is not None and fp8_query_scale is not None:
-        raise ValueError("Specify only one calibration eligibility predicate")
-    if compute_precision is None:
-        compute_precision = "fp8" if fp8_query_scale is not None else "input"
-    if query_scale_source is None:
-        query_scale_source = "support" if fp8_query_scale is not None else "none"
-    if fp8_query_scale is not None:
-        calibration_eligible = fp8_query_scale
     formats = (kv_formats,) if isinstance(kv_formats, str) else tuple(kv_formats)
-    if accepts_fp8_kv and "fp8_per_head" not in formats:
-        formats += ("fp8_per_head",)
     if (
         not isinstance(name, str)
         or not name.strip()
@@ -593,7 +579,7 @@ def _fa3_kernel():
 # Adapted from TabICL v2 (Soda team @ Inria, BSD-3-Clause) and Lattice.
 def sdpa_with_flattened_batch(
     q, k, v, attn_mask=None, dropout_p=0.0, ssmax_layer=None, *,
-    backend="native", site=None, query_chunk_size=256,
+    backend="native", site=None, attention_chunk_size=256,
     scale_cache=None, calibration_rows=0, fp8_min_context=DEFAULT_FP8_MIN_CONTEXT,
     need_weights=False, readout=None,
 ):
@@ -650,7 +636,7 @@ def sdpa_with_flattened_batch(
                 record_kv_read(site, executed, fmt, "dequantized")
     else:
         out = attend_context_heads(
-            backend, q, k, v, site=site, chunk_size=query_chunk_size,
+            backend, q, k, v, site=site, chunk_size=attention_chunk_size,
             mask=attn_mask, dropout=dropout_p, fp8_min_context=fp8_min_context,
             calibration_rows=calibration_rows, scale_cache=scale_cache, batch_shape=shape[:-3],
         )

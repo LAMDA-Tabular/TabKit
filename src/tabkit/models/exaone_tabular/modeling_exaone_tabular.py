@@ -69,7 +69,7 @@ class _CASTNetwork(nn.Module):
         *,
         feedforward_token_chunk: int,
         feature_attention_row_chunk: int = FULL_FEATURE_ATTENTION_ROWS,
-        query_chunk_size: int | None = None,
+        decoder_chunk_size: int | None = None,
         cache_support: bool = False,
         cache_support_to_cpu: bool = False,
         use_cached_support: bool = False,
@@ -86,7 +86,7 @@ class _CASTNetwork(nn.Module):
                 x_query,
                 feedforward_token_chunk=feedforward_token_chunk,
                 feature_attention_row_chunk=feature_attention_row_chunk,
-                query_chunk_size=query_chunk_size,
+                decoder_chunk_size=decoder_chunk_size,
                 cache_support=cache_support,
                 cache_support_to_cpu=cache_support_to_cpu,
                 use_cached_support=use_cached_support,
@@ -136,7 +136,7 @@ class _CASTNetwork(nn.Module):
             cache_support_to_cpu=cache_support_to_cpu,
             use_cached_support=use_cached_support,
             compact_cached_support=compact_cached_support,
-            query_chunk_size=query_chunk_size,
+            decoder_chunk_size=decoder_chunk_size,
         )
 
     def for_replay(self):
@@ -301,7 +301,7 @@ class _CASTNetwork(nn.Module):
         x_query: object,
         *,
         feedforward_token_chunk: object,
-        query_chunk_size: object,
+        decoder_chunk_size: object,
         feature_attention_row_chunk: object = FULL_FEATURE_ATTENTION_ROWS,
         cache_support: object = False,
         cache_support_to_cpu: object = False,
@@ -338,12 +338,12 @@ class _CASTNetwork(nn.Module):
             raise ValueError("support labels must be integral")
         if not bool((y_support >= 0).all()):
             raise ValueError("support labels must be non-negative")
-        if query_chunk_size is not None and (
-            isinstance(query_chunk_size, bool)
-            or not isinstance(query_chunk_size, int)
-            or query_chunk_size <= 0
+        if decoder_chunk_size is not None and (
+            isinstance(decoder_chunk_size, bool)
+            or not isinstance(decoder_chunk_size, int)
+            or decoder_chunk_size <= 0
         ):
-            raise ValueError("query_chunk_size must be a positive integer or None")
+            raise ValueError("decoder_chunk_size must be a positive integer or None")
         if (
             isinstance(feedforward_token_chunk, bool)
             or not isinstance(feedforward_token_chunk, int)

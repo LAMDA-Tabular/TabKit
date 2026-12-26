@@ -63,7 +63,7 @@ def test_talent_binary_threshold_and_regression_scale(tmp_path, tiny_weights):
             str(tmp_path),
             config={
                 "general": {"model_name": "Kumo-Small", "n_estimators": 1},
-                "model": {"weights_dir": str(tiny_weights), "n_jobs": 1},
+                "model": {"weights": str(tiny_weights), "n_jobs": 1},
             },
             save_path=str(tmp_path / "out"),
             device="cpu",

@@ -81,7 +81,7 @@ print(interactions.explain(x=query.iloc[0].to_numpy(), budget=16)[(2, 3)])
 |---|---|
 | Feature selection | The same folds select features and report scores. Use a separate holdout or nested cross-validation to estimate performance. For custom folds, use disjoint nonnegative positions or full-length Boolean masks. |
 | Partial dependence | The sklearn plotting helper uses the second fitted binary label. Use `tabkit.explain.partial_dependence` for numerical results or either binary label. |
-| Shapley values | Keep finite numerical columns in fitted order. Use `class_label` even for integer labels. The lower-level shapiq helper also accepts `class_index` as a position in `classes_`. |
+| Shapley values | Keep finite numerical columns in fitted order. Pass a label from `model.classes_` as `class_label`, including for integer labels. |
 
 Feature selection fits many clones on column subsets. Start with one ensemble member. Exact Shapley enumeration costs 2ⁿ evaluations for n features. Use the SHAP bridge for first-order values and shapiq for higher-order interactions.
 

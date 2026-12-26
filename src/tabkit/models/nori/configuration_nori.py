@@ -3,16 +3,16 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
-from ...configuration import TabProcessingConfig
+from ...configuration import QueryRowLimitMixin, TabProcessingConfig
 
 
 @dataclass(frozen=True, kw_only=True)
-class NoriConfig(TabProcessingConfig):
+class NoriConfig(QueryRowLimitMixin, TabProcessingConfig):
     model_type: ClassVar[str] = "nori"
     task: str = "regression"
     size: str = "6m"
     num_estimators: int = 8
-    estimator_batch_size: int = 1
+    member_batch_size: int = 1
     architecture: dict | None = None
     stored_inference: dict | None = None
     inference_members: list | None = None

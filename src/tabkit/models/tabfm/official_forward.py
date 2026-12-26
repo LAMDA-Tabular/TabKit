@@ -26,7 +26,7 @@ def _cells(layer, x, mask):
     ).sum(-2)
 
 
-def release_embeddings(network, x, y, categorical, *, store=None, cache=None, cache_mode="kv"):
+def release_embeddings(network, x, y, categorical, *, store=None, cache=None, cache_content="kv"):
     enc, icl = network.row_embedding, network.icl_block
     x = x.nan_to_num(nan=-100.0).to(enc.readout_token.dtype)
     n = 0 if cache is not None else y.size(1)
@@ -85,7 +85,7 @@ def release_embeddings(network, x, y, categorical, *, store=None, cache=None, ca
                     kv = block.output_block.projections(hidden)
                     if store is not None:
                         kv, store[key] = prepare_context_kv(
-                            kv, enc.kv_cache_dtype, site=block.output_block.site
+                            kv, enc.kv_cache_format, site=block.output_block.site
                         )
                     part = block.output_block(part, kv)
                 if workspace:
@@ -131,16 +131,16 @@ def release_embeddings(network, x, y, categorical, *, store=None, cache=None, ca
         key = ("icl", i)
         if cache is not None:
             state, scale = cache[key]
-            kv = project_once(block, state, block.projections) if cache_mode == "repr" else state
+            kv = project_once(block, state, block.projections) if cache_content == "repr" else state
             reps = block(reps, kv, query_scale=scale)
             continue
         kv = block.projections(reps)
         q, scale = block.calibrated_queries(reps, n, icl.fp8_min_context)
         if store is not None:
-            if cache_mode == "repr":
+            if cache_content == "repr":
                 saved = reps[:, :n]
             else:
-                kv, saved = prepare_context_kv(kv, icl.kv_cache_dtype, site=block.site)
+                kv, saved = prepare_context_kv(kv, icl.kv_cache_format, site=block.site)
             store[key] = (saved, scale)
         if scale is None:
             reps = block(reps, kv, support_mask.expand(batch, -1, -1, -1))

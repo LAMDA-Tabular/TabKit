@@ -122,11 +122,11 @@ class Causilo15Backbone(CausiloTaskHead):
             _refresh_projections(self)
         return super().train(mode)
 
-    def encode_support(self, support, labels, *, cache_mode="auto"):
+    def encode_support(self, support, labels, *, cache_content="auto"):
         with fused_kernels(self.config.fused_backend):
             return ModelRunner(self.network, self.device).build_cache(
                 support.float(), labels.float(), num_classes=self.network.config.max_classes,
-                cache_mode=self._cache_mode(cache_mode),
+                cache_content=self._cache_content(cache_content),
             )
 
     def decode_query(self, query, state):

@@ -554,10 +554,6 @@ class BatchedYeoJohnson:
         return self.scaler_.transform(yeo_johnson_array(X, self.lambdas_, self._block_cells))
 
 
-# Saved TabICLv2 contexts may reference the earlier private class name.
-_BatchedYeoJohnson = BatchedYeoJohnson
-
-
 class StandardizedArrayView(_ColumnTransform):
     """Views of the same support can share the scaler, never their fitted output."""
 

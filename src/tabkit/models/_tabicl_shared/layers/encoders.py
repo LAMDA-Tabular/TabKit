@@ -6,7 +6,7 @@ from torch.utils.checkpoint import checkpoint
 
 from ....nn.kv_cache import KVCache, KVCacheEntry, LayerInputCache
 from ....nn.rotary import RotaryEmbedding
-from ....nn.set_transformer import validate_cache_mode
+from ....nn.set_transformer import validate_cache_usage
 from .blocks import MultiheadAttentionBlock
 
 
@@ -96,7 +96,7 @@ class Encoder(nn.Module):
     ) -> Tensor:
         """Process input through the stacked blocks with KV caching support."""
 
-        validate_cache_mode(train_size, use_cache, store_cache)
+        validate_cache_usage(train_size, use_cache, store_cache)
         out = src
         for layer_idx, block in enumerate(self.blocks):
             if isinstance(icl_cache, LayerInputCache):

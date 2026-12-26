@@ -92,7 +92,7 @@ python -m examples.bayesian_optimization --model Kumo-Small --kind ei
 |---|---|
 | [`python -m examples.regression --model TabICLv2`](regression.py) | MAE in original units after a `log1p` transform and interval coverage when available. |
 | [`python -m examples.conditional --model Kumo-Small`](conditional.py) | Predict different Wine columns, combine distributions and sample values. |
-| [`python -m examples.cached_inference --model Kumo-Small --cache-mode repr`](cached_inference.py) | Fit once, predict three batches and verify [snapshot](../docs/checkpoints.md) reload. Repeat with `--cache-mode kv` to compare memory use. |
+| [`python -m examples.cached_inference --model Kumo-Small --cache-content repr`](cached_inference.py) | Fit once, predict three batches and verify [snapshot](../docs/checkpoints.md) reload. Repeat with `--cache-content kv` to compare memory use. |
 | [`python -m examples.batched_forward --model Kumo-Small`](batched_forward.py) | Raw scores, embeddings and hidden states for Iris and Wine in one batch. |
 | [`python -m examples.input_gradients --model TabICLv2`](input_gradients.py) | The five largest absolute input gradients and their signs for one query. |
 

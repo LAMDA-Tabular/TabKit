@@ -18,14 +18,13 @@ from ....task import RegressionPrediction
 from ..cache import cache_precision_options
 from ..processing import _pack, _unpack
 from ..runtime import PerformanceOptions
+from ..scaling import SafePowerTransformer, wrap_with_safe_standard_scaler
 from .members import TabEncoder
 from .numerics import _generate_class_permutations
 from .targets import (
-    SafePowerTransformer,
     StandardizeTarget,
     transform_borders_one,
     translate_probs_across_borders,
-    wrap_with_safe_standard_scaler,
 )
 
 
@@ -48,7 +47,7 @@ class ReleaseEnsemble:
         ignore_pretraining_limits=False,
         fit_mode="fit_preprocessors",
         kv_cache_on_host=None,
-        cache_mode="kv",
+        cache_content="kv",
         member_batch_size=1,
         memory_saving_mode="auto",
         enable_torch_compile=False,
@@ -57,9 +56,9 @@ class ReleaseEnsemble:
         self.fit_mode = fit_mode
         self.member_caches = None
         if fit_mode == "fit_with_cache" and getattr(
-            heads[0].config, "kv_cache_dtypes", ()
+            heads[0].config, "kv_cache_formats", ()
         ):
-            self.cache_precision = heads[0].config.kv_cache_dtype
+            self.cache_precision = heads[0].config.kv_cache_format
         elif fit_mode != "fit_preprocessors":
             raise ValueError(
                 f"Unsupported TabPFN fit_mode {fit_mode!r} for this family"
@@ -81,7 +80,7 @@ class ReleaseEnsemble:
             not isinstance(self.member_count, int) or self.member_count < 1
         ):
             raise ValueError("n_estimators must be positive")
-        self.cache_mode = cache_mode
+        self.cache_content = cache_content
         self.member_batch_size = member_batch_size
         self.kv_cache_on_host = kv_cache_on_host
         self.memory_saving_mode = memory_saving_mode
@@ -267,7 +266,7 @@ class ReleaseEnsemble:
         limit = self.member_batch_size
         if len(self.models_) != 1 or self.device.type == "mps" or not hasattr(self.member_class, "cache_inputs"):
             limit = 1
-        budget = self.models_[0].estimator_batch_budget
+        budget = self.models_[0].member_batch_budget
         for run in member_ranges(self.members, None, group_key=lambda m: m.x.shape):
             rows, width = self.members[run.start].x.shape
             width += int(self.network_config.get("FINGERPRINT_FEATURE", False))
@@ -419,7 +418,7 @@ class ReleaseEnsemble:
         return PerformanceOptions(
             save_peak_memory_factor=8 if save_memory else None,
             enable_torch_compile=self.enable_compile,
-            store_icl_repr=self.cache_mode == "repr",
+            store_icl_repr=self.cache_content == "repr",
             **(
                 cache_precision_options(self.cache_precision, self.device)
                 if self.fit_mode == "fit_with_cache"
@@ -440,7 +439,7 @@ class ReleaseEnsemble:
         while i < len(self.members):
             member = self.members[i]
             model = self.models_[i % len(self.models_)]
-            budget = model.estimator_batch_budget
+            budget = model.member_batch_budget
             rows, columns = member.x.shape
             rows += len(query)
             count = (

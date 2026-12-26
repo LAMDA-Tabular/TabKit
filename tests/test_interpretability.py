@@ -70,7 +70,7 @@ def test_partial_dependence(data, clf):
     plt.close(display.figure_)
     if clf:
         with pytest.raises(ValueError, match="Binary"):
-            partial_dependence_plots(model, data, [1], target_class=False)
+            partial_dependence_plots(model, data, [1], class_label=False)
 
 
 def test_votes_and_class_order():
@@ -153,10 +153,10 @@ def test_real_decoder_and_hook_cleanup(data, tmp_path, monkeypatch):
     y = np.arange(len(data)) % 3
     m = factory.from_name(
         "TabPFN-3.5-Fast",
-        model_path=path,
+        weights=path,
         device="cpu",
         num_estimators=2,
-        estimator_batch_size=2,
+        member_batch_size=2,
         query_batch_size=2,
     ).fit(data, y)
     q = data[:4]
@@ -236,13 +236,13 @@ def test_pairwise_and_infinity_mask(data):
 
 def test_multiclass_and_invalid_class(data):
     pytest.importorskip("shapiq")
-    model = LogisticRegression().fit(data, np.arange(len(data)) % 3)
-    for i in (None, False, 3, -1):
-        with pytest.raises(ValueError, match="class_index"):
-            get_shapiq_explainer(model, data, class_index=i)
+    model = LogisticRegression().fit(data, 10 + np.arange(len(data)) % 3)
+    for label in (None, 0, 3, -1):
+        with pytest.raises(ValueError, match="class_label"):
+            get_shapiq_explainer(model, data, class_label=label)
     with pytest.raises(ValueError, match="aligned labels"):
-        get_shapiq_explainer(model, data, imputer="refit", class_index=1)
-    e = get_shapiq_explainer(model, data, class_index=0)
+        get_shapiq_explainer(model, data, imputer="refit", class_label=11)
+    e = get_shapiq_explainer(model, data, class_label=10)
     result = e.explain(x=data.iloc[0].values, budget=8)
     assert result.get_n_order_values(1).sum() + result.baseline_value == pytest.approx(
         model.predict_proba(data[:1])[0, 0], abs=1e-5
@@ -314,7 +314,7 @@ def test_invalid_explainer_options(data):
     ]:
         with pytest.raises(ValueError):
             get_shapiq_explainer(model, invalid)
-    for options in [{"class_index": 0}, {"imputer": "unknown"}]:
+    for options in [{"class_label": 0}, {"imputer": "unknown"}]:
         with pytest.raises(ValueError):
             get_shapiq_explainer(model, data, **options)
 
@@ -381,7 +381,7 @@ def test_named_multiclass_plot_and_bad_projection(data):
     labels = np.array(["amber", "blue", "red"])[np.arange(len(data)) % 3]
     model = LogisticRegression().fit(data, labels)
     view = partial_dependence_plots(
-        model, data, [1], target_class="red", grid_resolution=3
+        model, data, [1], class_label="red", grid_resolution=3
     )
     assert view.target_idx == 2
     plt.close(view.figure_)

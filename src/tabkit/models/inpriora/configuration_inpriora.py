@@ -150,7 +150,7 @@ class InprioraConfig(FP8ICLConfigMixin, MemberwiseConfig):
     layernorm_backend: str = "torch"
     swiglu_backend: str = "torch"
     architecture: dict = field(default_factory=dict)
-    estimator_batch_size: int | None = 8
+    member_batch_size: int | None = 8
 
     def processing_defaults(self, context):
         classification = self.task == "classification"
@@ -168,8 +168,8 @@ class InprioraConfig(FP8ICLConfigMixin, MemberwiseConfig):
 
     def __post_init__(self):
         super().__post_init__()
-        if self.estimator_batch_size is not None and self.estimator_batch_size < 1:
-            raise ValueError("estimator_batch_size must be positive or None")
+        if self.member_batch_size is not None and self.member_batch_size < 1:
+            raise ValueError("member_batch_size must be positive or None")
         classification = self.task == "classification"
         kind = "classifier" if classification else "regressor"
         defaults = (

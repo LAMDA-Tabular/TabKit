@@ -7,11 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
-from .pipeline_interface import (
-    PreprocessingPipeline,
-    PreprocessingStep,
-    StepWithModalities,
-)
+from .pipeline_interface import PreprocessingPipeline, PreprocessingStep
 from .steps import (
     AddFingerprintFeaturesStep,
     AddSVDFeaturesStep,
@@ -46,7 +42,6 @@ def create_preprocessing_pipeline(
     config: EnsembleConfig,
     *,
     random_state: int | np.random.Generator | None,
-
 ) -> PreprocessingPipeline:
     """Convert the ensemble configuration to a preprocessing pipeline.
 
@@ -54,7 +49,7 @@ def create_preprocessing_pipeline(
         config: Ensemble configuration.
         random_state: Random state for reproducibility.
     """
-    steps: list[PreprocessingStep | StepWithModalities] = []
+    steps: list[PreprocessingStep] = []
 
     pconfig = config.preprocess_config
     use_poly_features, max_poly_features = _polynomial_feature_settings(
@@ -105,12 +100,9 @@ def create_preprocessing_pipeline(
                 )
             )
 
-    # Fingerprint moves to the GPU pipeline when GPU preprocessing is enabled
-    # (quantile and/or SVD will run on GPU and change the data the hash sees).
     if config.add_fingerprint_feature:
         steps.append(AddFingerprintFeaturesStep())
 
-    # Shuffle moves to GPU when enable_gpu_preprocessing is on.
     steps.append(
         ShuffleFeaturesStep(
             shuffle_method=config.feature_shift_decoder,

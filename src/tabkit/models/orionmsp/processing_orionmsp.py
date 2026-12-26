@@ -83,7 +83,7 @@ class OrionMSPSupport(ShiftedMemberContext):
         self.fit_shifted_members(
             fitted * self.scale, self.targets, orders, methods,
             class_shift=class_shift, preprocessing=pre,
-            batch_size=1 if frame.shape[1] > 500 else config.estimator_batch_size,
+            batch_size=1 if frame.shape[1] > 500 else config.member_batch_size,
             temperature=softmax_temperature, average_logits=average_logits,
             release_pipeline=lambda method: PreprocessingPipeline(method, threshold, config.seed),
         )

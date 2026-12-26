@@ -542,8 +542,9 @@ class FittedQueryContext:
             raise ValueError("Expected one context per query row")
 
     def predict(self, model, X_query, *, return_indices=False):
-        from sklearn.base import clone
+        return self._predict(model, X_query, return_indices=return_indices)
 
+    def _predict(self, model, X_query, *, return_indices, fit_seed=None):
         from .task import ClassificationPrediction
 
         if model.task != self.task:
@@ -560,6 +561,9 @@ class FittedQueryContext:
             else np.zeros((len(query), len(self.classes)))
         )
         positions = [None] * len(query) if return_indices else None
+        # One seed per request, shared by the selector and every temporary fit.
+        if fit_seed is None:
+            fit_seed = model._fit_seed()
         for rows, ids in groups.items():
             if return_indices:
                 for i in ids:
@@ -575,10 +579,12 @@ class FittedQueryContext:
             part = getattr(query, "iloc", query)[ids]
             if self.target_name is not None:
                 labels = pd.Series(labels, index=support.index, name=self.target_name)
-            local = clone(model).set_params(context_selector=IndexContext(range(len(rows))))
-            with local.prepare_context(
-                support, labels, categorical_columns=self.categorical_columns
-            ) as context:
+            options = {
+                **model.options,
+                "random_state": fit_seed,
+                "context_selector": IndexContext(range(len(rows))),
+            }
+            with model._prepare_context(support, labels, self.categorical_columns, options) as context:
                 if self.classes is None:
                     values[ids] = context.predict_point(part)
                 else:
@@ -601,8 +607,8 @@ def predict_with_context(model, task, selector, *, return_indices):
         return selector.predict(model, task, return_indices=return_indices)
     if not isinstance(task, TabTask):
         raise TypeError("Pass a TabTask or fit the selector before passing X_query")
+    seed = model._fit_seed()
     fitted = FittedQueryContext(
-        selector, task.x_context, task.y_context, model.task,
-        model.options.get("seed", model.options.get("random_state", 0)), task.categorical_columns,
+        selector, task.x_context, task.y_context, model.task, seed, task.categorical_columns,
     )
-    return fitted.predict(model, task.x_query, return_indices=return_indices)
+    return fitted._predict(model, task.x_query, return_indices=return_indices, fit_seed=seed)

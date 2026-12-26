@@ -3,7 +3,7 @@
 import torch
 from safetensors.torch import load_file
 
-from ...context import PreparedContext, icl_cache_mode
+from ...context import PreparedContext, icl_cache_content
 from ...modeling_outputs import FeatureSite
 from ...modeling_utils import TabModel, categorical_mask_for
 from ...nn._backends import configure_operators
@@ -36,24 +36,24 @@ class TabFMNetwork(ProjectedCacheNetwork):
         rows = self.row_embedding(x, y, categorical, cache)
         return self.icl_block(rows, y, cache)
 
-    def encode_support(self, support, labels, mask, *, cache_mode):
+    def encode_support(self, support, labels, mask, *, cache_content):
         if not self.google_forward:
-            return super().encode_support(support, labels, mask, cache_mode=cache_mode)
+            return super().encode_support(support, labels, mask, cache_content=cache_content)
         from .official_forward import release_embeddings
 
         state = {}
-        release_embeddings(self, support, labels, mask, store=state, cache_mode=cache_mode)
+        release_embeddings(self, support, labels, mask, store=state, cache_content=cache_content)
         return state
 
-    def decode_query(self, query, state, mask, *, cache_mode):
+    def decode_query(self, query, state, mask, *, cache_content):
         if not self.google_forward:
-            return super().decode_query(query, state, mask, cache_mode=cache_mode)
+            return super().decode_query(query, state, mask, cache_content=cache_content)
         from .official_forward import release_embeddings
 
-        hidden = release_embeddings(self, query, None, mask, cache=state, cache_mode=cache_mode)
+        hidden = release_embeddings(self, query, None, mask, cache=state, cache_content=cache_content)
         return self.icl_block.head(hidden)
 
-    def forward(self, x, y, categorical, *, cache=None, cache_mode="kv"):
+    def forward(self, x, y, categorical, *, cache=None, cache_content="kv"):
         if self.google_forward:
             from .official_forward import release_embeddings
 
@@ -144,10 +144,10 @@ class _TabFMHead(MaskedSupportMixin, TabFMBackbone):
             owner=self,
         )
 
-    def _cache_mode(self, requested):
+    def _cache_content(self, requested):
         if self.network.google_forward:
-            return icl_cache_mode(
-                requested, self.config.num_icl_heads, kv_dtype=self.network.icl_block.kv_cache_dtype
+            return icl_cache_content(
+                requested, self.config.num_icl_heads, kv_format=self.network.icl_block.kv_cache_format
             )
         if requested not in ("kv", "auto"):
             raise ValueError("TabFM layer representations require Google forward numerics")
@@ -162,9 +162,9 @@ class _TabFMHead(MaskedSupportMixin, TabFMBackbone):
         categorical_columns=None,
         stream_from_cpu=False,
         recipe=None,
-        cache_mode=None,
+        cache_content=None,
     ):
-        mode = self._cache_mode(cache_mode or "auto")
+        mode = self._cache_content(cache_content or "auto")
         if self.config.forward_numerics == "google":
             from .official import GoogleTabFMSupport
 

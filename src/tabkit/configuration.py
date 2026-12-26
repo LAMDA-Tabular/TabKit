@@ -17,17 +17,25 @@ from .processing_config import (
 )
 
 
-def rename_options(options, aliases):
-    """Translate caller spellings without silently discarding a duplicate option."""
-    normalized = {}
-    sources = {}
-    for key, value in options.items():
-        target = aliases.get(key, key)
-        if target in normalized:
-            raise ValueError(f"Pass only one of {sources[target]} and {key}")
-        normalized[target] = value
-        sources[target] = key
-    return normalized
+def normalize_inference_options(options):
+    """Store one spelling per option across estimators, recipes and profiles."""
+    options = dict(options)
+    for key, target in (("n_estimators", "num_estimators"), ("seed", "random_state")):
+        if key in options:
+            if target in options:
+                raise ValueError(f"Pass only one of {key} and {target}")
+            options[target] = options.pop(key)
+    if "random_state" in options:
+        import numpy as np
+
+        state = options["random_state"]
+        if isinstance(state, (int, np.integer)) and not isinstance(state, bool):
+            if not 0 <= state < 2**32:
+                raise ValueError("random_state must be between 0 and 2**32 - 1")
+            options["random_state"] = int(state)
+        elif state is not None and not isinstance(state, np.random.RandomState):
+            raise ValueError("random_state must be an integer, a NumPy RandomState or None")
+    return options
 
 
 def _save_config(directory, model_type, config):
@@ -50,7 +58,7 @@ class TabConfig:
     num_estimators: int = 1
     seed: int = 0
     fp8_attention_groups: ClassVar[tuple[str, ...]] = ()
-    kv_cache_dtypes: ClassVar[tuple[str, ...]] = ()
+    kv_cache_formats: ClassVar[tuple[str, ...]] = ()
     kv_cache_requires: ClassVar[dict[str, str]] = {}
     cache_traversals: ClassVar[tuple[str, ...]] = ()
     attention_groups: ClassVar[dict[str, tuple[str, ...]]] = {}
@@ -58,7 +66,7 @@ class TabConfig:
     member_fields: ClassVar[dict[str, str]] = {}
     member_choices: ClassVar[dict[str, dict]] = {}
     attention_backend: str | dict[str, str] = "native"
-    query_chunk_size: int = 256
+    attention_chunk_size: int = 256
 
     @classmethod
     def members_with_preprocessing(cls):
@@ -91,7 +99,7 @@ class TabConfig:
             raise ValueError(f"cache_traversal must be one of {cls.cache_traversals}, got {value!r}")
 
     @classmethod
-    def validate_kv_cache_dtype(cls, selection):
+    def validate_kv_cache_format(cls, selection):
         if isinstance(selection, dict):
             unknown = selection.keys() - cls.attention_groups.keys()
             if unknown:
@@ -102,9 +110,9 @@ class TabConfig:
         else:
             names = (selection,)
         for name in names:
-            if name not in cls.kv_cache_dtypes:
+            if name not in cls.kv_cache_formats:
                 raise ValueError(
-                    f"Unknown KV cache dtype {name!r}. Expected {cls.kv_cache_dtypes}"
+                    f"Unknown KV cache format {name!r}. Expected {cls.kv_cache_formats}"
                 )
 
     @classmethod
@@ -142,13 +150,13 @@ class TabConfig:
         )
         if isinstance(self.attention_backend, dict):
             object.__setattr__(self, "attention_backend", self.attention_backend.copy())
-        if self.kv_cache_dtypes:
-            self.validate_kv_cache_dtype(self.kv_cache_dtype)
-            storage = resolve_kv_policy(self.kv_cache_dtype, self.attention_backend)
+        if self.kv_cache_formats:
+            self.validate_kv_cache_format(self.kv_cache_format)
+            storage = resolve_kv_policy(self.kv_cache_format, self.attention_backend)
             self.check_kv_recipe(storage, vars(self))
-            object.__setattr__(self, "kv_cache_dtype", storage)
-        if self.query_chunk_size < 1:
-            raise ValueError("query_chunk_size must be positive")
+            object.__setattr__(self, "kv_cache_format", storage)
+        if type(self.attention_chunk_size) is not int or self.attention_chunk_size < 1:
+            raise ValueError("attention_chunk_size must be a positive integer")
         if self.task not in ("classification", "regression"):
             raise ValueError("Expected classification or regression")
         if self.format_version != 1:
@@ -221,18 +229,30 @@ class TabProcessingConfig(TabConfig):
 
 
 @dataclass(frozen=True, kw_only=True)
-class NumericalICLConfig(TabProcessingConfig):
+class QueryRowLimitMixin:
+    """Cap rows per native model call independently of attention tiling."""
+
+    max_query_rows: int = 256
+
+    def __post_init__(self):
+        super().__post_init__()
+        if type(self.max_query_rows) is not int or self.max_query_rows < 1:
+            raise ValueError("max_query_rows must be a positive integer")
+
+
+@dataclass(frozen=True, kw_only=True)
+class NumericalICLConfig(QueryRowLimitMixin, TabProcessingConfig):
     """Configuration for a numerical network using the shared table recipe."""
 
     member_fields = {"transforms": "preprocessing.transforms"}
     max_classes: int = 10
-    estimator_batch_size: int = 1
+    member_batch_size: int = 1
     preprocessing: PreprocessingConfig = field(default_factory=PreprocessingConfig)
 
     def __post_init__(self):
         super().__post_init__()
-        if self.max_classes < 2 or self.estimator_batch_size < 1:
-            raise ValueError("Expected max_classes >= 2 and a positive estimator_batch_size")
+        if self.max_classes < 2 or self.member_batch_size < 1:
+            raise ValueError("Expected max_classes >= 2 and a positive member_batch_size")
 
     def processing_defaults(self, context):
         return {

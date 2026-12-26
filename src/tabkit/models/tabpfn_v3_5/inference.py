@@ -33,7 +33,7 @@ def readonly_support_modules(options):
 def serving_batch_sizing(head, shape, classes, device):
     cost = row_encoder_sizing(head, shape, classes, device)
     rows, columns = shape
-    budget = head.network.estimator_batch_budget
+    budget = head.network.member_batch_budget
     return replace(
         cost,
         max_group_size=1 if device.type == "mps" else budget.member_limit(rows, columns),

@@ -24,12 +24,12 @@ def get_shapiq_explainer(
     max_order=1,
     imputer="baseline",
     class_label=None,
-    class_index=None,
     labels=None,
     random_state=0,
 ):
     """Build a shapiq explainer for one class probability or regression output.
 
+    Choose a class by its fitted label. Binary classifiers default to classes_[1].
     Use baseline or marginal imputation, explicit infinity masking for models
     that support it, or refit a clone on subsets with imputer="refit".
     """
@@ -42,30 +42,17 @@ def get_shapiq_explainer(
         raise ValueError("Provide a finite numerical background table.")
     columns = data.columns if isinstance(data, pd.DataFrame) else None
     labels_ = fitted_classes(model)
-    if class_index is not None:
-        if class_label is not None:
-            raise ValueError("Supply only one of class_label and class_index.")
-        if (
-            labels_ is None
-            or isinstance(class_index, bool)
-            or not isinstance(class_index, Integral)
-            or not 0 <= class_index < len(labels_)
-        ):
-            raise ValueError("Invalid class_index.")
-        class_label = labels_[class_index]
-    if labels_ is not None and len(labels_) > 2 and class_label is None:
-        raise ValueError("Select a class_label or class_index for multiclass predictions.")
-    class_index = class_column(labels_, class_label)
-    if class_index is not None:
+    column = class_column(labels_, class_label)
+    if column is not None:
         fitted = FittedClassifierEnsemble([model])
     else:
         fitted = FittedRegressorEnsemble([model])
 
     def predict(rows):
         X = pd.DataFrame(rows, columns=columns) if columns is not None else rows
-        if class_index is None:
+        if column is None:
             return fitted.predict(X)
-        return fitted.predict_proba(X)[:, class_index]
+        return fitted.predict_proba(X)[:, column]
 
     if imputer == "refit":
         if np.shape(labels) != (len(values),) or (
@@ -74,7 +61,7 @@ def get_shapiq_explainer(
             and not labels.index.equals(data.index)
         ):
             raise ValueError("Refitting requires aligned labels for all training rows.")
-        if class_index is not None:
+        if column is not None:
             classes = pd.Index(fitted.classes_)
             if not np.array_equal(
                 np.asarray(labels, dtype=object), np.asarray(labels).astype(object)
@@ -82,14 +69,14 @@ def get_shapiq_explainer(
                 raise ValueError("Refit labels must match the fitted class order.")
 
         def refitted_prediction(estimator, rows):
-            if class_index is None:
+            if column is None:
                 return estimator.predict(rows)
             # A clone may expose its probability columns in a different order.
             subset = FittedClassifierEnsemble([estimator])
             order = pd.Index(subset.classes_).get_indexer(classes)
             if len(order) != len(subset.classes_) or (order < 0).any():
                 raise ValueError("Refitted classifier changed the class set.")
-            return subset.predict_proba(rows)[:, order[class_index]]
+            return subset.predict_proba(rows)[:, order[column]]
 
         imputer = TabPFNImputer(
             model=clone(model),
@@ -112,7 +99,7 @@ def get_shapiq_explainer(
     )
     explainer._table_columns = columns
     explainer._table_width = values.shape[1]
-    explainer._table_label = None if class_index is None else labels_[class_index]
+    explainer._table_label = None if column is None else labels_[column]
     return explainer
 
 

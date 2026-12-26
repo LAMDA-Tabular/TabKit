@@ -14,9 +14,9 @@ from .configuration_tababax import TabAbaxConfig
 
 class TabAbaxBackbone(QuantileSupportMixin, OptionalCacheMixin, ReleasedTabBackbone):
     component_paths = TABICL_COMPONENTS
-    default_cache_mode = "kv"
+    default_cache_content = "kv"
 
-    def _cache_mode(self, requested):
+    def _cache_content(self, requested):
         # The two-pass encoder supports a single row representation, not per-layer inputs.
         return "kv" if requested == "auto" else requested
 

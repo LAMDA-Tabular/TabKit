@@ -15,9 +15,7 @@ from torch import nn
 from ...preprocessing.columns import InputColumns, query_frame, varying_columns
 from ...preprocessing.context import member_context_indices
 from ...preprocessing.ecoc import draw_codebook
-# Keep the original Member import path for fitted v1 tables.
-from ...preprocessing.ensemble import EncodedMember as Member
-from ...preprocessing.ensemble import class_shift_offsets, draw_signs, fit_feature_orders
+from ...preprocessing.ensemble import EncodedMember, class_shift_offsets, draw_signs, fit_feature_orders
 from ...preprocessing.sklearn import OrdinalFrameEncoder
 from ...preprocessing.targets import StandardizedTarget, support_targets
 from ...preprocessing.transforms import NumericalViews, fit_numerical
@@ -112,13 +110,13 @@ class KumoRecipe(nn.Module):
             categories = NumericalViews(preprocessing, size, seed=config.seed).fit(categorical)
         for i in range(size):
             if samples is None:
-                member = Member(i, numbers.view_ids[i])
+                member = EncodedMember(i, numbers.view_ids[i])
                 member.numeric = numbers.for_member(i)
                 member.categorical = categories.for_member(i)
             else:
                 # Share the table schema and column codes. Fit numerical statistics
                 # and regression scaling on this member's own rows only.
-                member = Member(i, i)
+                member = EncodedMember(i, i)
                 transform = preprocessing.for_member(i)
                 for name, values in (("numeric", numeric), ("categorical", categorical)):
                     selected = values.index_select(0, samples[i])

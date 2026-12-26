@@ -44,11 +44,7 @@ from ..._lightpfn_shared.preprocessing import (
     encode_frame,
     fit_categories,
     fit_frame_columns,
-)
-from ..._lightpfn_shared.preprocessing import (
     is_frame as _is_frame,
-)
-from ..._lightpfn_shared.preprocessing import (
     is_time as _is_time,
 )
 from ..checkpoint import weights as release_weights
@@ -448,7 +444,7 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
     - max_context: "auto" (200,000 on CUDA/ROCm, scaling up to 500,000 by VRAM and table width on
       28+ GiB GPUs with 75% complementary bagging and automatic OOM recovery; 20,000 on CPU/Vulkan),
       None (never subsample), or a positive integer.
-    - random_state: RNG seed (default 0; keyword-only `seed` is kept as a compatibility alias).
+    - random_state: RNG seed (default 0).
     - cache_context: True keeps encoded contexts between fit() and predict(); False encodes on each predict.
     - multiclass: "decomp" (default) augments 3-10 class predictions with batched binary one-vs-rest and
       confused one-vs-one members (Wu-Lin-Weng coupling); "native" uses native multiclass only. Above 10
@@ -461,14 +457,14 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
 
     Keyword-only options cover weight loading (model, checkpoint, repo_id, revision, cache_dir,
     local_files_only) and low-level execution overrides (precision, n_threads, chunk_rows, chunk_cells,
-    batch_cells, fold, seed). X may be a NumPy array or pandas DataFrame with NaN and categorical/datetime
+    batch_cells, fold). X may be a NumPy array or pandas DataFrame with NaN and categorical/datetime
     columns; fit(cat="auto") also detects integer-coded categorical columns (2-20 levels).
     """
 
     def __init__(self, device="auto", n_estimators=8, max_context="auto", random_state=0,
                  cache_context=True, multiclass="decomp", *, max_features=MAX_FEATURES, model=None,
                  checkpoint=None, precision="auto", n_threads=None, chunk_rows=2048, chunk_cells="auto",
-                 batch_cells="auto", fold=True, seed=None, repo_id=None, revision=None,
+                 batch_cells="auto", fold=True, repo_id=None, revision=None,
                  cache_dir=None, local_files_only=False):
         self.device = device
         self.n_estimators = n_estimators
@@ -485,7 +481,6 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
         self.chunk_cells = chunk_cells
         self.batch_cells = batch_cells
         self.fold = fold
-        self.seed = seed
         self.repo_id = repo_id
         self.revision = revision
         self.cache_dir = cache_dir
@@ -577,8 +572,6 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
             raise ValueError("fold must be a boolean.")
         if not isinstance(self.cache_context, bool):
             raise ValueError("cache_context must be a boolean.")
-        if self.seed is not None and self.random_state not in (0, None):
-            raise ValueError("Use random_state or seed, not both.")
 
     def __sklearn_is_fitted__(self):
         return getattr(self, "_is_fitted", False)
@@ -678,9 +671,7 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
         else:
             acat = self.cat_ if self._active_cols_ is None else self.cat_[self._active_cols_]
             self._active_cat_ = acat if acat.any() else None
-        random_state = self.seed if self.seed is not None else (0 if self.random_state is None else self.random_state)
-        if isinstance(random_state, np.random.RandomState):
-            random_state = random_state.randint(2**32)
+        random_state = self._member_seed()
         self._anchor_base_seed = (int(random_state) if isinstance(random_state, (int, np.integer)) else 0) & 0x7FFFFFFF
         self._context_seed_ = random_state
         if hier:

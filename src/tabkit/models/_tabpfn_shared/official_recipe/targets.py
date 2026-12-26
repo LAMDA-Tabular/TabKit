@@ -12,15 +12,6 @@ from scipy import special
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.pipeline import Pipeline
 
-# Fitted snapshots refer to these classes and callbacks by module name.
-from ..scaling import (
-    SafePowerTransformer as SafePowerTransformer,
-    _NoInverseImputer as _NoInverseImputer,
-    _identity as _identity,
-    _replace_inf_with_nan as _replace_inf_with_nan,
-    wrap_with_safe_standard_scaler as wrap_with_safe_standard_scaler,
-)
-
 
 class StandardizeTarget(TransformerMixin, BaseEstimator):
     """Standardize using fitted ``mean_`` and ``std_`` (population std + epsilon).

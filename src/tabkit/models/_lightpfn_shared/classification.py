@@ -62,6 +62,12 @@ class LightPFNClassPooling:
 class LightPFNClassifierMixin(LightPFNClassPooling):
     """Share execution weights, precision fallback and class pooling across generations."""
 
+    def _member_seed(self):
+        state = self.random_state
+        if isinstance(state, np.random.RandomState):
+            return state.randint(2**32)
+        return 0 if state is None else state
+
     def _chunk_cells(self):
         return cell_chunk_size(self.chunk_cells, self.fit_device_, self.model_)
 

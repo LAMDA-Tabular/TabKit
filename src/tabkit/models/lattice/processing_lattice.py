@@ -38,12 +38,12 @@ class LatticeContext(QuantileICLContext):
 
 def prepare_table_context(
     head, x, y, categorical_columns, *, cached, recipe, stream_from_cpu=False,
-    cache_mode="auto", **options
+    cache_content="auto", **options
 ):
     """Fit the selected table recipe around the same pretrained network."""
     recipe = resolve_view_recipe(recipe, head.config.lattice_views)
     if cached:
-        cached = head._cache_mode(cache_mode)
+        cached = head._cache_content(cache_content)
     if recipe == "official":
         from .official import OfficialContext
 

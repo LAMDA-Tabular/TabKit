@@ -145,7 +145,7 @@ def build_ensemble(head, options):
         configure_class_pooling(backend, head.config.postprocessing)
     else:
         backend.member_policy = head.config.postprocessing
-    backend.member_batch_limit = head.config.estimator_batch_size
+    backend.member_batch_limit = head.config.member_batch_size
     return backend
 
 

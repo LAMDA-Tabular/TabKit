@@ -168,7 +168,7 @@ class LightPFNMemberCache(LightPFNQueryMixin, MemberBatchContext):
 def build_ensemble(head, options):
     """Bind the configured member transforms and task decoder to the network."""
     options["device"] = resolve_device(options["device"])
-    limit = options.pop("estimator_batch_size", head.config.estimator_batch_size)
+    limit = options.pop("member_batch_size", head.config.member_batch_size)
     if limit == "auto":
         limit = None
     if limit is not None and (type(limit) is not int or limit < 1):

@@ -100,12 +100,7 @@ class NoriSupport(ManagedCache):
         from .execution.features import QueryDependentFeatures
         from .member_cache import NoriCacheExecution
 
-        net = self.head.network
-        predictor = self._predictor()
-        if (not getattr(net, "supports_context_cache", True)
-                or getattr(net, "two_phase_config", None) is not None
-                or predictor.inference_with_DDP or predictor.mask_prediction
-                or getattr(net, "mask_prediction", False)):
+        if not self.head.can_cache_support():
             return "support"
         caches = []
         session = NoriCacheExecution(caches, building=True, stream_from_cpu=stream_from_cpu)
@@ -157,7 +152,7 @@ class NoriSupport(ManagedCache):
             if isinstance(output, torch.Tensor):
                 output = output.detach().cpu().numpy()
             values = np.asarray(output, dtype=np.float64) * self.scale + self.location
-            return values, predictor.decoder.regression_quantiles if distribution else None
+            return values, self.head.network.regression_quantiles if distribution else None
 
     def predict_point(self, x_query):
         values, _ = self._run(x_query)

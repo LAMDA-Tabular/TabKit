@@ -217,12 +217,12 @@ class GoogleTabFMSupport(MemberBatchContext):
 
     @torch.inference_mode()
     def build_cache(self, stream_from_cpu, mode):
-        self.cache_mode = mode
+        self.cache_content = mode
 
         def encode(member):
             train, y, mask = self._support_inputs(member)
             with torch.autocast(y.device.type, enabled=False):
-                return self.head.network.encode_support(self._features(train), y, mask, cache_mode=mode)
+                return self.head.network.encode_support(self._features(train), y, mask, cache_content=mode)
 
         self.fit_groups(self.members, encode, stream_from_cpu=stream_from_cpu)
         for view in self.views.values():
@@ -288,7 +288,7 @@ class GoogleTabFMSupport(MemberBatchContext):
                     values = query[None] if prepared else self._features(query)
 
                     def decode(batch):
-                        return net.decode_query(batch, state, mask, cache_mode=self.cache_mode)
+                        return net.decode_query(batch, state, mask, cache_content=self.cache_content)
 
                     result = forward_query_batches(values, decode)
             result = result[0].float().cpu().numpy()

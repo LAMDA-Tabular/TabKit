@@ -252,7 +252,7 @@ class SAPRPTSupport(MemberBatchContext):
         return self._run(x_query)
 
 
-def prepare_support(head, x, y, categorical_columns, recipe, query_chunk_size):
+def prepare_support(head, x, y, categorical_columns, recipe, max_query_rows):
     if recipe != "official":
         raise ValueError(f"Unknown SAP-RPT-OSS recipe {recipe!r}")
     schema, frame = TabSchema.fit(x, categorical_columns)
@@ -261,8 +261,8 @@ def prepare_support(head, x, y, categorical_columns, recipe, query_chunk_size):
         else regression_targets(y, len(frame))
     )
     target_name = (0 if y.name is None else y.name) if isinstance(y, pd.Series) else "TARGET"
-    chunk_size = head.config.query_chunk_size if query_chunk_size is None else query_chunk_size
+    chunk_size = head.config.max_query_rows if max_query_rows is None else max_query_rows
     if chunk_size < 1:
-        raise ValueError("SAP-RPT-OSS query chunk size must be positive")
+        raise ValueError("SAP-RPT-OSS max_query_rows must be positive")
     state = SAPRPTSupport(head, schema, frame, labels, target_name, chunk_size)
     return PreparedContext(state, owner=head, rows=len(frame), kind="support")

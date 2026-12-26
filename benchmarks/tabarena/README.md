@@ -344,11 +344,11 @@ Validation retains support rows or fitted preprocessing. Full refit builds reusa
 | Causilo / Causilo-1.5 | 8 for v1, 4 classification and 8 regression for v1.5 | MHA in prediction layers | Layer inputs for prediction, column K/V and additional column statistics for v1.5 |
 | LightPFN / LightPFN-2 | 4 classification and 2 regression for v1, 8 for v2 | Encoder groups | Support context and ICL cache. First-generation regression needs joint decoding. |
 
-Where available, `--cache-mode auto` chooses the smaller of per-layer inputs (`repr`) and projected keys and values (`kv`) for storage and transfer. Ties and explicit KV quantization select `kv`. See [cache contents](../../docs/runtime.md#cache-contents-and-placement).
+Where available, `--cache-content auto` chooses the smaller of per-layer inputs (`repr`) and projected keys and values (`kv`) for storage and transfer. Ties and explicit KV quantization select `kv`. See [cache contents](../../docs/runtime.md#cache-contents-and-placement).
 
 ### Compare attention and KV precision
 
-Use `--attention-backend fp8 --kv-cache-dtype auto` for FP8 attention and per-head cache compression. Omit both for family defaults. Fix `--cache-mode kv` to isolate [compute precision from storage](../../docs/runtime.md#attention-compute-and-kv-storage).
+Use `--attention-backend fp8 --kv-cache-format auto` for FP8 attention and per-head cache compression. Omit both for family defaults. Fix `--cache-content kv` to isolate [compute precision from storage](../../docs/runtime.md#attention-compute-and-kv-storage).
 
 Set `WEIGHTS_DIR` to the checkpoint directory. Each variant uses a separate compilation cache and runs regression before classification. For a warm-cache repeat, keep the cache and change output directories.
 
@@ -358,13 +358,13 @@ for variant in sdpa-native sdpa-fp8_per_head_centered fp8-native fp8-auto; do
     TORCHINDUCTOR_CACHE_DIR="$PWD/results/compile/$variant/inductor" \
     python -m benchmarks.tabarena.main --model Kumo-Small --backend native \
         --datasets houses HR_Analytics_Job_Change_of_Data_Scientists \
-        --weights-dir "$WEIGHTS_DIR" --cache-root "$CACHE_ROOT" --cache-mode kv \
-        --attention-backend "${variant%-*}" --kv-cache-dtype "${variant#*-}" \
+        --weights-dir "$WEIGHTS_DIR" --cache-root "$CACHE_ROOT" --cache-content kv \
+        --attention-backend "${variant%-*}" --kv-cache-format "${variant#*-}" \
         --output "results/kumo-$variant" || break
 done
 ```
 
-`run.json` records resolved `kv_cache_dtype` and, when different, `requested_kv_cache_dtype`. Check `predict_fp8_coverage`, `predict_kv_packed_reads`, `predict_kv_dequantized_reads` and `predict_kv_requantizations` in `scores.csv`. Use `validation_` and `refit_` for other phases. Short contexts can fall back. On the native runner, `--strict-attention` raises on registered backend fallback, including with `--compile`. Compiled internals can hide calls, so coverage is left blank for compiled phases.
+`run.json` records resolved `kv_cache_format` and, when different, `requested_kv_cache_format`. Check `predict_fp8_coverage`, `predict_kv_packed_reads`, `predict_kv_dequantized_reads` and `predict_kv_requantizations` in `scores.csv`. Use `validation_` and `refit_` for other phases. Short contexts can fall back. On the native runner, `--strict-attention` raises on registered backend fallback, including with `--compile`. Compiled internals can hide calls, so coverage is left blank for compiled phases.
 
 ### Batching and timing
 

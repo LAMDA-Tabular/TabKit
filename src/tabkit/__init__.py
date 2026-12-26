@@ -1,9 +1,27 @@
 """PyTorch models and table inference for tabular foundation models."""
 
 from importlib.metadata import PackageNotFoundError, version
+from typing import TYPE_CHECKING
 
 from ._imports import lazy_exports
 from .models.registry import EXPORTS as _MODEL_EXPORTS
+
+if TYPE_CHECKING:
+    # Keep public factory signatures visible to editors without eager imports.
+    from .auto import (
+        AutoConfig as AutoConfig,
+        AutoModel as AutoModel,
+        AutoModelForTabClassification as AutoModelForTabClassification,
+        AutoModelForTabRegression as AutoModelForTabRegression,
+    )
+    from .estimator import NativeTabEstimator as NativeTabEstimator, TabEstimator as TabEstimator
+    from .modeling_utils import TabModel as TabModel
+    from .processing_config import (
+        PostprocessingConfig as PostprocessingConfig,
+        PreprocessingConfig as PreprocessingConfig,
+        ProcessingRecipe as ProcessingRecipe,
+    )
+    from .weights import HubWeights as HubWeights
 
 try:
     __version__ = version("tfmkit")

@@ -11,7 +11,7 @@ def config(task, **kwargs):
         task=task,
         **small_tabfm_architecture(),
         num_estimators=3,
-        estimator_batch_size=2,
+        member_batch_size=2,
         **kwargs,
     )
 
@@ -19,7 +19,7 @@ def config(task, **kwargs):
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_tabfm_public_context_and_reload(task, tmp_path):
     factory = task_factory(task)
-    cfg = config(task, attention_backend="chunked_sdpa", query_chunk_size=2)
+    cfg = config(task, attention_backend="chunked_sdpa", attention_chunk_size=2)
     model = factory.from_config(cfg).eval()
     features = np.arange(24, dtype=np.float32).reshape(12, 2)
     target = np.arange(12) % 3 if task == "classification" else np.linspace(-2, 5, 12)
@@ -161,7 +161,10 @@ def test_tabfm_calibrates_icl_from_support_across_query_batches(numerics, monkey
         return attention.sdpa(q, k, v, **options)
 
     monkeypatch.setattr(attention, "_BACKENDS", attention._BACKENDS.copy())
-    tk.register_attention_backend("check_scale", backend, fp8_query_scale=eligible)
+    tk.register_attention_backend(
+        "check_scale", backend, compute_precision="fp8", query_scale_source="support",
+        calibration_eligible=eligible,
+    )
     cfg = replace(
         config("classification", forward_numerics=numerics),
         attention_backend="check_scale",

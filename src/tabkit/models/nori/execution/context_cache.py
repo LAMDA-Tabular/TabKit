@@ -38,18 +38,15 @@ class NoriContextCache:
         """Reuse a fitted bundle only after matching its settings and exact support values."""
 
         def _build():
-            build_kwargs = {
-                "cache_dtype": cache_dtype,
-                "offload_kv_cache": offload_kv_cache,
-                "fit_row_chunk": fit_row_chunk,
-            }
-            # Preserve compatibility with older/custom cache builders that do not
-            # accept the new keyword unless streaming was explicitly requested.
-            if stream_context:
-                build_kwargs["stream_context"] = True
-            if _hybrid_resident_int8_prefill:
-                build_kwargs["_hybrid_resident_int8_prefill"] = True
-            return bare_model.build_context_cache(x_train_t, y_train_t, **build_kwargs)
+            return bare_model.build_context_cache(
+                x_train_t,
+                y_train_t,
+                cache_dtype=cache_dtype,
+                offload_kv_cache=offload_kv_cache,
+                fit_row_chunk=fit_row_chunk,
+                stream_context=stream_context,
+                _hybrid_resident_int8_prefill=_hybrid_resident_int8_prefill,
+            )
 
         if not reuse_context_cache:
             self.clear()

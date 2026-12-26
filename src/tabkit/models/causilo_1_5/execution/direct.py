@@ -182,14 +182,14 @@ class EnsembleRunner:
             self.replay_context_bytes(dataset) <= available_bytes(torch.device("cpu")) // 4
         )
 
-    def _prefill(self, dataset: PreparedDataset, train: FeatureTable, section: slice, *, cache_mode="kv") -> ContextCache:
+    def _prefill(self, dataset: PreparedDataset, train: FeatureTable, section: slice, *, cache_content="kv") -> ContextCache:
         code_row = section.start if dataset.code_rows else None
         members = section if code_row is None else slice(None)
         # A bounded prefill reads host context in tiles when the dense path cannot fit.
         x = torch.as_tensor(dataset.signed_views(train, members))
         y = torch.as_tensor(dataset.targets_for(members, code_row=code_row), dtype=torch.float32)
         return self._model_runner.build_cache(
-            x, y, num_classes=dataset.num_classes, weights=self.weights, cache_mode=cache_mode,
+            x, y, num_classes=dataset.num_classes, weights=self.weights, cache_content=cache_content,
         )
 
     def predict_tensor(self, x, cache):

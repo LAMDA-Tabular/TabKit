@@ -10,18 +10,11 @@ class LatticeModel(NativeTabEstimator):
     config_keys = ("lattice_views",)
 
     def __init__(self, **options):
-        if isinstance(options.get("preprocessing"), str):
-            # A release transform name belongs to the release encoder.
-            context = dict(options.get("context_options", {}))
-            if "preprocessing" in context:
-                raise ValueError("Pass preprocessing only once")
-            context["preprocessing"] = options.pop("preprocessing")
-            options["context_options"] = context
         super().__init__(**options)
         if self.options.get("lattice_views"):
             context = self.options.get("context_options", {})
             recipe = self.options.get("recipe", context.get("recipe", "official"))
-            if recipe != "official" or self.options.get("preprocessing") is not None or context.get("preprocessing") == "legacy":
+            if recipe != "official" or self.options.get("preprocessing") is not None:
                 raise ValueError("lattice_views requires the native Lattice preprocessing pipeline")
 
 

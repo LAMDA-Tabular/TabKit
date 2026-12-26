@@ -12,4 +12,3 @@ class InprioraModel(NativeTabEstimator):
         "outlier_threshold",
         "target_transforms",
     )
-    option_aliases = {"cache": "cache_context"}

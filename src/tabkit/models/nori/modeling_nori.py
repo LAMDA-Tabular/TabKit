@@ -94,17 +94,14 @@ class NoriForTabRegression(SupportSetPredictionMixin, NoriBackbone):
     context_kind = "kv"
 
     def can_cache_support(self):
-        settings = self.network.preprocess_config_x
-        return settings.get("normalize_on_train_only", True) or not (
-            settings.get("normalize_x", False) or settings.get("remove_outliers", False)
-        )
+        return self.network.supports_context_cache
 
     def encode_support(self, support, labels):
         """Reuse the same random feature positions as an evaluation forward."""
         from .processing_nori import feature_positions
 
         if not self.can_cache_support():
-            raise ValueError("Nori needs query rows to normalize this table")
+            raise ValueError("This Nori configuration requires an uncached forward pass")
         with feature_positions(support.device, self.config.seed):
             return vars(self.network.build_context_cache(support, labels.float()))
 

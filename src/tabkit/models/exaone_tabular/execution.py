@@ -821,7 +821,7 @@ class _InferenceExecutor:
                 try:
                     output = model(
                         support, labels, batch, cache_support=True,
-                        cache_support_to_cpu=plan.cache_to_cpu, query_chunk_size=batch.size(1), **options,
+                        cache_support_to_cpu=plan.cache_to_cpu, decoder_chunk_size=batch.size(1), **options,
                     )
                     if plan.reload_cache and self.device.type == "cuda":
                         model.load_support_cache(self.device)
@@ -830,7 +830,7 @@ class _InferenceExecutor:
                     model.clear_support_cache()
                     raise
             return model(
-                support, labels, batch, query_chunk_size=batch.size(1),
+                support, labels, batch, decoder_chunk_size=batch.size(1),
                 use_cached_support=plan.support_only_cache or plan.query_cache,
                 compact_cached_support=plan.support_only_cache or plan.compact_cache,
                 **options,
@@ -839,7 +839,7 @@ class _InferenceExecutor:
         try:
             if plan.support_only_cache:
                 model(
-                    support, labels, query[:, :0], query_chunk_size=query.size(1),
+                    support, labels, query[:, :0], decoder_chunk_size=query.size(1),
                     cache_support=True, **options,
                 )
             return forward_in_chunks(

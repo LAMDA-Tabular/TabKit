@@ -36,7 +36,6 @@ class LatticeNumericView:
         device="cpu",
         outlier_threshold=4.0,
         *,
-        tensor_output=False,
         kdi_alpha=0.0,
         rank_uniform=False,
         max_knots=0,
@@ -44,7 +43,6 @@ class LatticeNumericView:
         self.method = method
         self.device_ = torch.device(device)
         self.outlier_threshold = outlier_threshold
-        self.tensor_output = tensor_output
         self.kdi_alpha = kdi_alpha
         self.rank_uniform = rank_uniform
         self.max_knots = max_knots
@@ -84,9 +82,6 @@ class LatticeNumericView:
         mean, scale = standardization(x, eps=1e-6)
         return mask, mean, scale, ((x - mean) / scale).clamp(-100, 100)
 
-    def fit(self, X):
-        return self.fit_standardized(self.fit_standardization(X))
-
     @torch.no_grad()
     def fit_standardized(self, support):
         self.keep_, self.mean_, self.scale_, z = support
@@ -108,8 +103,7 @@ class LatticeNumericView:
                 raise ValueError(f"Unknown Lattice transform: {self.method}")
             transformed = self._distribution(z)
         self.lower_, self.upper_ = sigma_bounds(transformed, self.outlier_threshold)
-        self.X_transformed_ = self._output(transformed)
-        return self
+        return sigma_clip(transformed, self.lower_, self.upper_)
 
     def _distribution(self, z):
         if not z.shape[1] or self.method == "none":
@@ -132,10 +126,6 @@ class LatticeNumericView:
             return probabilities.T.masked_fill(z.isnan(), torch.nan)
         return normal_quantile(probabilities).T.masked_fill(z.isnan(), torch.nan)
 
-    def _output(self, z):
-        values = sigma_clip(z, self.lower_, self.upper_)
-        return values if getattr(self, "tensor_output", False) else values.cpu().numpy()
-
     @torch.no_grad()
     def standardize(self, X):
         x = self._tensor(X)
@@ -145,7 +135,4 @@ class LatticeNumericView:
 
     @torch.no_grad()
     def transform_standardized(self, z):
-        return self._output(self._distribution(z))
-
-    def transform(self, X):
-        return self.transform_standardized(self.standardize(X))
+        return sigma_clip(self._distribution(z), self.lower_, self.upper_)

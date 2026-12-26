@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from ...configuration import ReleasedNetworkConfig
+from ...configuration import QueryRowLimitMixin, ReleasedNetworkConfig
 from ...nn.attention import FP8ICLConfigMixin
 
 
@@ -24,12 +24,12 @@ V11_ARCHITECTURE = {
 
 
 @dataclass(frozen=True, kw_only=True)
-class TabH2OConfig(FP8ICLConfigMixin, ReleasedNetworkConfig):
+class TabH2OConfig(QueryRowLimitMixin, FP8ICLConfigMixin, ReleasedNetworkConfig):
     model_type = "tabh2o"
     member_fields = {"transforms": "config.norm_methods"}
     norm_methods: tuple[str, ...] = ("none", "power")
     num_estimators: int = 8
-    estimator_batch_size: int = 1
+    member_batch_size: int = 1
 
     def __post_init__(self):
         super().__post_init__()

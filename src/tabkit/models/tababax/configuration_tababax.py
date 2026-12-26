@@ -15,7 +15,7 @@ class TabAbaxConfig(CacheTraversalMixin, ReleasedNetworkConfig):
     }
     postprocessing_defaults = {"temperature": 0.9}
     num_estimators: int = 8
-    estimator_batch_size: int = 1
+    member_batch_size: int = 1
 
     def processing_defaults(self, context):
         if self.preprocessing is not None:

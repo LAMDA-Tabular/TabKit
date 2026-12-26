@@ -377,19 +377,10 @@ class QASSMaxScaling(nn.Module):
         # carry trained base/gate weights: running them "full" silently applies
         # the wrong attention temperature.
         #
-        # Precedence: explicit argument > SYNTHEFY_QASS_MODE > "full".
-        # `build_model` resolves the mode from the architecture config once and
-        # passes it down explicitly, so a model's attention temperature is a
-        # function of its own config and nothing else. The env var stays as a
-        # deliberate experiment override for callers that construct this module
-        # directly; it must NOT be able to override a config-resolved mode,
-        # because that is process-global state deciding model behaviour.
-        if qass_mode is None:
-            qass_mode = os.environ.get("SYNTHEFY_QASS_MODE", "full")
-        self.qass_mode = str(qass_mode).strip().lower()
+        self.qass_mode = "full" if qass_mode is None else str(qass_mode).strip().lower()
         if self.qass_mode not in {"full", "base_only", "log_only"}:
             raise ValueError(
-                "qass_mode (argument or SYNTHEFY_QASS_MODE) must be one of "
+                "qass_mode must be one of "
                 f"full, base_only, log_only; got {self.qass_mode!r}"
             )
 
@@ -1208,7 +1199,6 @@ class EncoderBaseLayer(nn.Module):
         device: torch.device | None = None,
         dtype: torch.dtype | None = None,
         recompute_attn: bool = False,
-        mlp_use_residual: bool = False,
         layer_arch: str = "fmfmsm",
         seq_attn_isolated: bool = False,
         seq_attn_serial: bool = False,
@@ -1224,12 +1214,6 @@ class EncoderBaseLayer(nn.Module):
         qass_mode: str | None = None,
     ):
         super().__init__()
-        if mlp_use_residual:
-            raise ValueError(
-                "mlp_use_residual=True is unsupported: every MLP sublayer already "
-                "uses the transformer's outer residual connection. This legacy "
-                "flag was a no-op; leave it false or remove it from the config."
-            )
         self.use_logn_attention = use_logn_attention
         self.use_learnable_attn_temperature = use_learnable_attn_temperature
         self.attn_n_ref = float(attn_n_ref)
@@ -1995,11 +1979,7 @@ class EncoderBaseLayer(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
         calculate_sample_attention = kwargs.get("calculate_sample_attention", False)
         calculate_feature_attention = kwargs.get("calculate_feature_attention", False)
-        layer_idx = kwargs.get("layer_idx", 11)
-        # LayerStack marks the real final layer for arbitrary depths. Retain the
-        # legacy layer-11 fallback for callers that drive an EncoderBaseLayer
-        # directly and therefore cannot provide stack position metadata.
-        is_capture_layer = kwargs.get("is_last_layer", layer_idx == 11)
+        is_capture_layer = kwargs.get("is_last_layer", True)
 
         feature_attention = None
         sample_attention = None
@@ -2067,7 +2047,6 @@ class LayerStack(nn.Module):
         feature_attention = None
         sample_attention = None
         for idx, layer in enumerate(self.layers):
-            kwargs["layer_idx"] = idx
             kwargs["is_last_layer"] = idx == n_layers - 1
             if self.gradient_checkpointing and self.training:
                 x, layer_feature_attention, layer_sample_attention = checkpoint(layer, x, use_reentrant=False, **kwargs)

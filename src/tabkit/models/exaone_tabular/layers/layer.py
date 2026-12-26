@@ -108,7 +108,7 @@ class CrossAxisSummaryLayer(nn.Module):
         )
         self.item_attention = attention()
         self.item_attention.backend = group_setting(config.attention_backend, "icl")
-        self.item_attention.query_chunk_size = config.query_chunk_size
+        self.item_attention.attention_chunk_size = config.attention_chunk_size
         self.item_context_attention = (
             attention() if config.item_summary_count > 1 else None
         )

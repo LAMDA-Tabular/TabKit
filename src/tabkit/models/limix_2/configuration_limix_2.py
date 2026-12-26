@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from importlib import resources
 
-from ...configuration import NativeViewConfig
+from ...configuration import QueryRowLimitMixin, NativeViewConfig
 
 
 def recipe_config(task):
@@ -17,7 +17,7 @@ def recipe_config(task):
 
 
 @dataclass(frozen=True, kw_only=True)
-class LimiX2Config(NativeViewConfig):
+class LimiX2Config(QueryRowLimitMixin, NativeViewConfig):
     architecture_fields = (
         "width", "heads", "layers", "ffn_width", "target_tokens", "max_classes", "bins",
     )
@@ -35,7 +35,7 @@ class LimiX2Config(NativeViewConfig):
     target_tokens: int = 4
     max_classes: int = 10
     bins: int = 5000
-    estimator_batch_size: int = 1
+    member_batch_size: int = 1
     rmsnorm_backend: str = "torch"
 
     def member_recipe(self):
@@ -76,7 +76,7 @@ class LimiX2Config(NativeViewConfig):
                 self.layers,
                 self.ffn_width,
                 self.target_tokens,
-                self.estimator_batch_size,
+                self.member_batch_size,
             )
             < 1
         ):

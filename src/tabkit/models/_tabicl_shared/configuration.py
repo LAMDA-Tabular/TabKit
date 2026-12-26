@@ -48,7 +48,7 @@ class TabICLFamilyConfig(CacheTraversalMixin, FP8ICLConfigMixin, TabProcessingCo
     }
     architecture_class = TabICLArchitecture
     postprocessing_defaults = {"temperature": 0.9}
-    estimator_batch_size: int | None = 8
+    member_batch_size: int | None = 8
     forward_numerics: str = "tabicl"
     layernorm_backend: str = "torch"
     rotary_backend: str = "torch"
@@ -76,8 +76,8 @@ class TabICLFamilyConfig(CacheTraversalMixin, FP8ICLConfigMixin, TabProcessingCo
         super().__post_init__()
         if self.forward_numerics not in ("sdm", "tabicl"):
             raise ValueError("forward_numerics must be 'sdm' or 'tabicl'")
-        if self.estimator_batch_size is not None and self.estimator_batch_size < 1:
-            raise ValueError("estimator_batch_size must be positive or None")
+        if self.member_batch_size is not None and self.member_batch_size < 1:
+            raise ValueError("member_batch_size must be positive or None")
         classes = self.architecture.get(
             "max_classes", 0 if self.task == "regression" else 10
         )

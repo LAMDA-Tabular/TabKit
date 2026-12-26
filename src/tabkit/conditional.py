@@ -20,10 +20,8 @@ def _bind_checkpoint(model):
     path = preset.resolve_checkpoint(
         model.task,
         weights=options.get("weights"),
-        weights_dir=options.get("weights_dir"),
         **{k: options[k] for k in preset.weight_resolver_options if k in options},
     )
-    options.pop("weights_dir", None)
     options["weights"] = path
 
 
@@ -62,11 +60,8 @@ class TabConditionalPredictor:
         from .catalog import model_info
 
         info = model_info(name)
-        cache_options = {"kv_cache", "cache_context", "fit_mode"}
-        if info["native"] and cache_options.isdisjoint(options):
-            options["cache_context"] = options.get("cache_device") is not None or bool(
-                options.get("stream_from_cpu")
-            )
+        if info["native"]:
+            options.setdefault("cache_context", options.get("cache_device") is not None)
         models = {task: AutoModel.from_name(name, task=task, **options) for task in info["tasks"]}
         return cls(
             reference,

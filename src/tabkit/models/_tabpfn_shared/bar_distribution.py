@@ -115,11 +115,6 @@ class BarDistribution(nn.Module):
 
         return prob_left_of_ys.clip(0.0, 1.0)
 
-    def __setstate__(self, state: dict) -> None:
-        state.pop("bucket_widths", None)
-        super().__setstate__(state)
-        self.__dict__.setdefault("append_mean_pred", False)
-
     def map_to_bucket_idx(self, y: torch.Tensor) -> torch.Tensor:
         """Map each target value to the index of the bucket it falls into."""
         # assert the borders are actually sorted

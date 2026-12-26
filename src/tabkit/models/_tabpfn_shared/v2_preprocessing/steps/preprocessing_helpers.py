@@ -14,6 +14,7 @@ from scipy import sparse
 from sklearn import get_config
 from sklearn.base import (
     OneToOneFeatureMixin,
+    TransformerMixin,
     check_is_fitted,
 )
 from sklearn.compose import ColumnTransformer, make_column_selector
@@ -25,7 +26,6 @@ from ..pipeline_interface import (
     SharedColumnsTable,
     permute_columns_in_place,
 )
-from ..steps.utils import is_identity_transformer
 
 if TYPE_CHECKING:
     from typing import Literal
@@ -35,6 +35,17 @@ if TYPE_CHECKING:
 
 _FLOAT64 = np.dtype(np.float64)
 _PLACEABLE_FLOATS = (np.dtype(np.float64), np.dtype(np.float32))
+
+
+def is_identity_transformer(transformer: str | TransformerMixin) -> bool:
+    """Only skip a plain passthrough. Validation or a subclass may change the input."""
+    if isinstance(transformer, str):
+        return transformer == "passthrough"
+    return (
+        type(transformer) is FunctionTransformer
+        and transformer.func is None
+        and not transformer.validate
+    )
 
 
 def _input_columns(X: XType) -> pd.Index | range:

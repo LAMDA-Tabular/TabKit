@@ -386,7 +386,7 @@ class RecomputeRunner:
 
     def build_cache(
         self, table: Tensor, targets: Tensor, *, num_classes: int, weights: FrequencyWeights | None = None,
-        cache_mode="kv",
+        cache_content="kv",
     ) -> ContextCache:
         """Build one member in tiles and spill each layer's reusable state to host."""
         if table.shape[0] != 1 or not 0 <= num_classes <= self.model.config.max_classes:
@@ -395,7 +395,7 @@ class RecomputeRunner:
             raise ValueError("Bounded cache prefill requires matching nonempty context rows and targets")
         rows, features = table.shape[1:]
         column_bytes, prediction_bytes, context_bytes = cache_sizes(
-            self.model, rows, features, self.device, weighted=weights is not None, cache_mode=cache_mode,
+            self.model, rows, features, self.device, weighted=weights is not None, cache_content=cache_content,
         )
         if column_bytes + prediction_bytes + context_bytes > available_bytes(torch.device("cpu")) * EXECUTION_MEMORY_FRACTION:
             raise MemoryError("Bounded native context cache exceeds the available host memory")
@@ -412,7 +412,7 @@ class RecomputeRunner:
                 prediction_cache = BlockCache()
                 blocks = self.model.prediction.layers
                 for index, block in enumerate(blocks):
-                    entry = self._prediction_state(block, rows, inputs=cache_mode == "repr")
+                    entry = self._prediction_state(block, rows, inputs=cache_content == "repr")
                     prediction_cache.layers[index] = to_host(entry)
                     if index + 1 != len(blocks):
                         keys = self._run(Stage.PREDICTION, entry.projections, block)

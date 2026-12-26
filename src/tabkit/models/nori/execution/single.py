@@ -22,18 +22,17 @@ logger = logging.getLogger(__name__)
 def run_members(
     predictor: NoriPredictor, *, x_train_base, x_test_base, y_train, categorical_idx,
     n_samples_train, n_samples_test, budget_n_features, max_elements_budget,
-    dropped_context_rows, requested_policy, distributed_inference,
+    dropped_context_rows, requested_policy,
 ):
     """Run one member at a time with bounded prefill and memory-policy retries."""
     outputs = []
-    mask_predictions = []
-    for id_pipe, pipe in enumerate(predictor.features.pipelines):
+    for id_pipe in range(len(predictor.features.pipelines)):
         y_ = y_train.copy()
         x_train_, x_test_ = predictor.features.transform_member(
             id_pipe, x_train_base, x_test_base, categorical_idx, y_
         )
 
-        bounded_cpu_prefill = not predictor.inference_with_DDP and (
+        bounded_cpu_prefill = (
             requested_policy.stream_context or requested_policy.context_row_chunk is not None
         )
         if bounded_cpu_prefill:
@@ -70,36 +69,13 @@ def run_members(
 
         torch.manual_seed(predictor.seed)
         torch.cuda.manual_seed_all(predictor.seed)
-        if predictor.inference_with_DDP:
-            assert distributed_inference is not None
-            output = distributed_inference.inference(
-                x_train_t,
-                y_,
-                x_test_t,
-            )
-            outputs.append(output)
-            continue
-
-        chunk_size = predictor.budget.query_chunk_size(max_elements_budget, budget_n_features, n_samples_train)
+        chunk_size = predictor.budget.query_batch_size(max_elements_budget, budget_n_features, n_samples_train)
         bare_model = predictor._bare_model()
-        model_mask_pred = bool(getattr(bare_model, "mask_prediction", predictor.mask_prediction))
         policy = requested_policy
-        if policy.stream_context and (
-            model_mask_pred
-            or not hasattr(bare_model, "build_context_cache")
-            or not hasattr(bare_model, "apply_context_cache")
-        ):
-            raise NotImplementedError(
-                "stream_context requires a regression checkpoint with the "
-                "split context-cache interface and mask_prediction=False"
-            )
-        use_cached = (
-            hasattr(bare_model, "forward_cached_regression")
-            and getattr(bare_model, "supports_context_cache", True)
-            and not model_mask_pred
-            and (policy.stream_context or n_samples_test > chunk_size)
-            and policy.cache
-        )
+        can_cache = bare_model.supports_context_cache
+        if policy.stream_context and not can_cache:
+            raise NotImplementedError("stream_context requires a cacheable regression model")
+        use_cached = can_cache and policy.cache and (policy.stream_context or n_samples_test > chunk_size)
         widths = [(int(x_train_t.shape[-1]), 1)] if use_cached else []
         policy = predictor.budget.resolve(policy, n_samples_train, widths)
         if use_cached and policy.stream_context:
@@ -151,17 +127,14 @@ def run_members(
         )
         try:
             plain_x, _, _, plain_y = _device_pipeline_inputs()
-            output, masks = _run_plain(predictor, pipe, plain_x, plain_y, chunk_size)
-            outputs.append(output)
-            if masks is not None:
-                mask_predictions.append(masks)
+            outputs.append(_run_plain(predictor, plain_x, plain_y, chunk_size))
             predictor.budget.record_attempt(policy, outcome="success", **attempt)
         except torch.cuda.OutOfMemoryError:
             predictor.budget.record_attempt(policy, outcome="oom", **attempt)
             predictor.cache.evict_member(id_pipe)
             torch.cuda.empty_cache()
             raise
-    return outputs, mask_predictions
+    return outputs
 
 
 def _try_cached(
@@ -226,16 +199,7 @@ def _try_cached(
                 ),
                 torch.inference_mode(),
             ):
-                # Cross-call context amortization: build the O(N_train)
-                # per-layer K/V cache once and reuse it across predict()
-                # calls whose context (x_train/y_train) is unchanged --
-                # the fit-once / serve-many pattern -- instead of
-                # rebuilding it per query batch. This splits the former
-                # forward_cached_regression(full) into its build+apply
-                # build/apply halves and memoizes the build. Streamed BF16
-                # keeps every row but may differ at the last bits from
-                # chunked GEMM and online-softmax reassociation. See
-                # get_or_build.
+                # Reuse only when both the support values and cache policy match.
                 ctx_bundle = predictor.cache.get_or_build(
                     bare_model,
                     id_pipe,
@@ -273,10 +237,7 @@ def _try_cached(
                         ctx_bundle,
                         **apply_kwargs,
                     )
-            output = predictor.decoder.unwrap(
-                output,
-                task_type="reg",
-            ).squeeze(0)
+            output = predictor.decoder.unwrap(output).squeeze(0)
             output = predictor.decoder.check_finite(
                 output, path=f"cached ({policy.rung})", n_train=n_samples_train, n_test=n_samples_test
             )
@@ -410,12 +371,11 @@ def _try_cached(
     return None, policy, fallback_reason
 
 
-def _run_plain(predictor, pipe, plain_x, plain_y, chunk_size):
+def _run_plain(predictor, plain_x, plain_y, chunk_size):
     """Score each query chunk jointly with the full support."""
     n_samples_train = len(plain_y)
     n_samples_test = len(plain_x) - n_samples_train
     all_outputs = []
-    pipeline_mask_chunks = []
     for i in range(0, n_samples_test, chunk_size):
         end_idx = min(i + chunk_size, n_samples_test)
         x_chunk_test = plain_x[n_samples_train + i : n_samples_train + end_idx]
@@ -440,37 +400,9 @@ def _run_plain(predictor, pipe, plain_x, plain_y, chunk_size):
 
             chunk_output = predictor.model(x=x_in, y=y_in, eval_pos=n_samples_train, task_type="reg")
 
-        if predictor.mask_prediction:
-            process_config = chunk_output["process_config"]
-            chunk_output_feature_pred = predictor.decoder.postprocess_in_model(
-                chunk_output["feature_pred"], process_config
-            )
-            source_row_indices = np.concatenate(
-                (
-                    np.arange(n_samples_train, dtype=np.int64),
-                    np.arange(
-                        n_samples_train + i,
-                        n_samples_train + end_idx,
-                        dtype=np.int64,
-                    ),
-                )
-            )
-            chunk_output_feature_pred = predictor.decoder.postprocess(
-                chunk_output_feature_pred,
-                pipe,
-                process_config,
-                source_row_indices=source_row_indices,
-            )
-            pipeline_mask_chunks.append(chunk_output_feature_pred)
-            chunk_output = chunk_output["reg_output"]
-
-        chunk_output = predictor.decoder.unwrap(chunk_output, task_type="reg").squeeze(0)
+        chunk_output = predictor.decoder.unwrap(chunk_output).squeeze(0)
         chunk_output = predictor.decoder.check_finite(
             chunk_output, path="plain chunked loop", n_train=n_samples_train, n_test=end_idx - i
         )
         all_outputs.append(chunk_output)
-    masks = (
-        predictor.decoder.aggregate_reconstruction(pipeline_mask_chunks, n_samples_train)
-        if pipeline_mask_chunks else None
-    )
-    return torch.cat(all_outputs, dim=0), masks
+    return torch.cat(all_outputs, dim=0)

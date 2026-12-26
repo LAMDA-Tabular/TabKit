@@ -97,16 +97,6 @@ def _signed_features(frame):
 
 
 class Member(EncodedMember):
-    def __setstate__(self, state):
-        super().__setstate__(state)
-        if "input_id" in self.__dict__:
-            self.view_id = self.__dict__.pop("input_id")
-        # Fitted v1 tables predate the shared encoded member.
-        if "numerical" in self._modules:
-            self.numeric = self._modules.pop("numerical")
-        if "mask" in self._buffers:
-            self.register_buffer("categorical_mask", self._buffers.pop("mask"))
-
     def shuffle_codes(self, x):
         if not self.permutations:
             return x

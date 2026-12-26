@@ -37,7 +37,7 @@ def regression_score(model, X, y):
 
 X, y = load_iris(return_X_y=True, as_frame=True)
 X_fit, X_eval, y_fit, y_eval = train_test_split(X, y, stratify=y, random_state=42)
-clf = tk.AutoModelForTabClassification.from_name("Kumo-Small", device="cpu", num_estimators=1, seed=42)
+clf = tk.AutoModelForTabClassification.from_name("Kumo-Small", device="cpu", num_estimators=1, random_state=42)
 clf.fit(X_fit, y_fit)
 importance = grouped_permutation_importance(
     clf, X_eval, y_eval,
@@ -51,7 +51,7 @@ print(dict(zip(importance.group_names, importance.importances_mean)))
 
 X, y = load_diabetes(return_X_y=True, as_frame=True)
 X_fit, X_eval, y_fit, y_eval = train_test_split(X, y, random_state=42)
-reg = tk.AutoModelForTabRegression.from_name("Kumo-Small", device="cpu", num_estimators=1, seed=42)
+reg = tk.AutoModelForTabRegression.from_name("Kumo-Small", device="cpu", num_estimators=1, random_state=42)
 reg.fit(X_fit, y_fit)
 importance = grouped_permutation_importance(
     reg, X_eval, y_eval,

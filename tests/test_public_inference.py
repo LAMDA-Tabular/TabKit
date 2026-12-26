@@ -16,6 +16,73 @@ def episode():
     return x[:22].copy(), np.arange(22) % 2, x[22:].copy()
 
 
+def test_factory_signatures_and_sparse_overrides(test_estimator_name):
+    from inspect import Parameter, signature
+    from typing import get_overloads, get_type_hints
+
+    factory = tk.AutoModel.from_name
+    estimator, native = get_overloads(factory)
+    hints = get_type_hints(factory)
+    assert get_type_hints(estimator)["return"] is tk.TabEstimator
+    assert get_type_hints(native)["return"] is tk.TabModel
+    for key, hint in get_type_hints(estimator).items():
+        if key not in ("interface", "return"):
+            assert hints[key] == hint
+
+    params = signature(factory).parameters
+    assert params["num_estimators"].kind is Parameter.KEYWORD_ONLY
+    assert params["cache_device"].kind is Parameter.KEYWORD_ONLY
+    assert tk.AutoModelForTabRegression.from_name(test_estimator_name).options == {}
+    options = dict(random_state=None, query_batch_size=None, cache_context=False, strategy="prior")
+    clf = tk.AutoModelForTabClassification.from_name(test_estimator_name, **options)
+    assert clf.options == options
+
+
+def test_table_options_use_one_spelling_across_recipe_edits():
+    model = tk.AutoModel.from_name("Kumo-Small", task="classification", n_estimators=3, seed=11)
+    params = model.get_params()
+    assert (params["num_estimators"], params["random_state"]) == (3, 11)
+    assert {"n_estimators", "seed"}.isdisjoint(params)
+    model.set_params(num_estimators=2, random_state=7)
+    recipe = model.recipe.replace(n_estimators=1, seed=9)
+    assert (recipe.options["num_estimators"], recipe.options["random_state"]) == (1, 9)
+    assert recipe.build().get_params() == model.set_params(n_estimators=1, seed=9).get_params()
+    assert model.set_params(seed=None).recipe.execution["random_state"] is None
+    with pytest.raises(ValueError, match="only one of n_estimators and num_estimators"):
+        model.set_params(n_estimators=1, num_estimators=2)
+    for name, option in (("TabICL", "kv_cache"), ("Inpriora", "cache"), ("Kumo-Small", "model_path")):
+        with pytest.raises(ValueError, match=f"Unknown profile options.*{option}"):
+            tk.AutoModel.from_name(name, **{option: True}).recipe
+
+
+def test_integer_and_global_fit_seeds(tiny_classifier, tmp_path):
+    x, y, q = episode()
+    model = tiny_classifier.set_params(context_selector=tk.StratifiedContext(10))
+    assert model.fit(x, y).inference_info()["seed"] == 0
+    model.set_params(random_state=None)
+    state = np.random.get_state()
+    try:
+        np.random.seed(31)
+        reference = np.random.RandomState(31)
+        assert model.recipe.execution["random_state"] is None
+        for expected in reference.randint(np.iinfo(np.int32).max, size=2):
+            model.fit(x, y)
+            assert model.get_params()["random_state"] is None
+            assert model.inference_info()["seed"] == expected
+            scores = model.predict_proba(q)
+            np.testing.assert_array_equal(model.predict_proba(q), scores)
+        assert np.random.randint(2**31) == reference.randint(2**31)
+    finally:
+        np.random.set_state(state)
+
+    model.save_fitted(tmp_path / "table.pt")
+    restored = tk.AutoModel.load_fitted(tmp_path / "table.pt", trusted=True)
+    np.testing.assert_array_equal(restored.predict_proba(q), scores)
+    for _ in range(2):
+        model.set_params(random_state=expected).fit(x, y)
+        np.testing.assert_array_equal(model.predict_proba(q), scores)
+
+
 @pytest.mark.parametrize("task", ("classification", "regression"))
 def test_sklearn_interface(task, tiny_weights):
     from inspect import signature

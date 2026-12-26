@@ -72,7 +72,7 @@ class TabSwiftSupport(ShiftedMemberContext):
             orders = orders[:config.num_estimators]
         self.fit_shifted_members(
             features, targets, orders, norm_methods,
-            class_shift=class_shift, preprocessing=pre, batch_size=config.estimator_batch_size,
+            class_shift=class_shift, preprocessing=pre, batch_size=config.member_batch_size,
             temperature=softmax_temperature, average_logits=average_logits,
             release_pipeline=lambda method: PreprocessingPipeline(method, threshold),
         )
@@ -82,13 +82,13 @@ class TabSwiftSupport(ShiftedMemberContext):
         x = torch.as_tensor(values, device=weight.device, dtype=weight.dtype)
         if labels is not None:
             targets = torch.as_tensor(labels, device=x.device)
-            return self.head._cached_rows(x, labels=targets, mode=self.cache_mode)
+            return self.head._cached_rows(x, labels=targets, mode=self.cache_content)
         count = None if self.classes is None else len(self.classes)
-        logits = self.head.decode_query(x, (self.cache_mode, count, kv))
+        logits = self.head.decode_query(x, (self.cache_content, count, kv))
         return logits if count is None or self.average_logits else (logits / self.temperature).softmax(-1)
 
     def build_cache(self, stream_from_cpu, mode):
-        self.cache_mode = mode
+        self.cache_content = mode
         if self.classes is not None and len(self.classes) > self.head.network.icl_predictor.max_classes:
             return "support"
         self.fit_groups(
@@ -108,7 +108,7 @@ class TabSwiftSupport(ShiftedMemberContext):
                 first = layers[0][0]
                 members = tuple(range(offset, offset + first.shape[0]))
                 for index, kv in enumerate(layers):
-                    yield CacheBlock(self.cache_mode, kv, members, index)
+                    yield CacheBlock(self.cache_content, kv, members, index)
                 offset += len(members)
         if self.pca_state:
             yield CacheBlock("pca", self.pca_state)

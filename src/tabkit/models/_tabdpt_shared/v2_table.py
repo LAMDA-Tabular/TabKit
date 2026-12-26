@@ -32,7 +32,7 @@ class TabDPTEstimator(BaseTabDPTEstimator):
             faiss_metric=faiss_metric, clip_sigma=clip_sigma, device=device,
             compile=compile, verbose=verbose,
         )
-        self.use_flash = use_flash
+        self.flash_enabled = use_flash
         self.context_reduction = context_reduction
         if context_reduction not in ("retrieval", "subsample", "subsample-balanced"):
             raise ValueError(f"Unsupported TabDPT context reduction {context_reduction!r}")
@@ -42,10 +42,6 @@ class TabDPTEstimator(BaseTabDPTEstimator):
     @property
     def use_flash(self):
         return self.flash_enabled and torch.device(self.device).type == "cuda"
-
-    @use_flash.setter
-    def use_flash(self, enabled):
-        self.flash_enabled = enabled
 
     @flash_context
     def _forward_network(self, *args, **kwargs):

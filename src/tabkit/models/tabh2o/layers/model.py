@@ -270,10 +270,10 @@ class TabH2OModel(nn.Module):
 class TabH2OReplay:
     """The fixed-support column and row passes shared by task heads and fitted members."""
 
-    def __init__(self, network, class_count, cache_mode, amp):
+    def __init__(self, network, class_count, cache_content, amp):
         self.network = network
         self.class_count = class_count
-        self.cache_mode = cache_mode
+        self.cache_content = cache_content
         self.amp = amp
 
     def _rows(self, x, y, col_cache):
@@ -330,12 +330,12 @@ class TabH2OReplay:
                 h = icl.tf_icl.scale(h, x0, index)
                 normalized = block.norm1(h)
                 kv = block.attn.key_value(normalized)
-                if self.cache_mode != "repr":
+                if self.cache_content != "repr":
                     kv = icl.row_attention.pack(kv)
                 kv = icl.row_attention.calibrated_kv(
                     kv, normalized, project=lambda: block.attn.scaled_query(normalized)
                 )
-                layers.append((h, *kv[2:]) if self.cache_mode == "repr" else kv)
+                layers.append((h, *kv[2:]) if self.cache_content == "repr" else kv)
                 if index + 1 < len(icl.tf_icl.blocks):
                     h = block(h, cached_kv=kv)
         return {"column": columns, "icl": layers}
@@ -350,7 +350,7 @@ class TabH2OReplay:
                 zip(icl.tf_icl.blocks, layers["icl"], strict=True)
             ):
                 h = icl.tf_icl.scale(h, x0, index)
-                if self.cache_mode == "repr":
+                if self.cache_content == "repr":
                     state = (*block.attn.key_value(block.norm1(state[0])), *state[1:])
                 h = block(h, cached_kv=state)
             h = icl.ln(h)

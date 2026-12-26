@@ -319,7 +319,7 @@ def test_ensemble_cache_migration(name, prefix):
         name, path, device=device, num_estimators=3
     )
     table = episode("classification")
-    cache_options = {"cache_mode": "kv"} if name == "TabICLv2" else {}
+    cache_options = {"cache_content": "kv"} if name == "TabICLv2" else {}
     with model.prepare_context(table.x_context, table.y_context, **cache_options) as ctx:
         before = ctx.predict(table.x_query)
         ctx.prefetch()
@@ -372,7 +372,7 @@ def test_custom_attention_receives_context_keys(name, monkeypatch):
         interface="native",
         **kwargs,
         attention_backend="test_rows",
-        query_chunk_size=2,
+        attention_chunk_size=2,
     ).to(device)
     custom.load_state_dict(native.state_dict())
     batch = tk.TabBatch.from_tasks([episode("classification")])
@@ -402,7 +402,7 @@ def test_attention_groups_dispatch_and_reload(name, tmp_path):
     native.save_pretrained(tmp_path)
     selected = {"row_embedding": "chunked_sdpa", "icl": "sdpa"}
     switched = factory.from_pretrained(
-        tmp_path, attention_backend=selected, query_chunk_size=2
+        tmp_path, attention_backend=selected, attention_chunk_size=2
     )
     switched.save_pretrained(tmp_path)
     restored = factory.from_pretrained(tmp_path).eval()
@@ -501,12 +501,12 @@ def test_released_weights(name, prefix, task, suffix, tmp_path):
             native
             if backend == "native"
             else factory.from_native_checkpoint(
-                name, path, device=device, attention_backend=backend, query_chunk_size=7, **precision
+                name, path, device=device, attention_backend=backend, attention_chunk_size=7, **precision
             )
         )
         output = summary(model.predict(table), task)
         np.testing.assert_allclose(output, reference, atol=2e-4, rtol=2e-4)
-        cache_options = {"cache_mode": "kv"} if name in ("TabICLv2", "Kumo-Tabular-Small", "Inpriora") else {}
+        cache_options = {"cache_content": "kv"} if name in ("TabICLv2", "Kumo-Tabular-Small", "Inpriora") else {}
         with model.prepare_context(table.x_context, table.y_context, **cache_options) as ctx:
             assert ctx.kind == "kv" and ctx.cache_bytes > 0
             assert any(

@@ -22,9 +22,9 @@ class MultiheadAttention(nn.MultiheadAttention):
 
     backend = "native"
     site = None
-    kv_cache_dtype = "native"
+    kv_cache_format = "native"
     fp8_min_context = DEFAULT_FP8_MIN_CONTEXT
-    query_chunk_size = 256
+    attention_chunk_size = 256
 
     def __init__(
         self, embed_dim, num_heads, dropout=0.0, ssmax=False, qk_norm=False, *, gated=False
@@ -92,7 +92,7 @@ class MultiheadAttention(nn.MultiheadAttention):
                 k = self.k_norm(k)
             if need_kv:
                 (k, v), _ = prepare_context_kv(
-                    (k, v), self.kv_cache_dtype, row_dim=-2, site=self.site
+                    (k, v), self.kv_cache_format, row_dim=-2, site=self.site
                 )
         q = self.query_heads(q, rope)
 
@@ -112,7 +112,7 @@ class MultiheadAttention(nn.MultiheadAttention):
             need_weights=need_weights,
             backend=backend,
             site=self.site,
-            query_chunk_size=self.query_chunk_size,
+            attention_chunk_size=self.attention_chunk_size,
             fp8_min_context=self.fp8_min_context,
             scale_cache=cached_kv,
             calibration_rows=0 if replay or isinstance(cached_kv, ReplayedQueryScale) else rows,

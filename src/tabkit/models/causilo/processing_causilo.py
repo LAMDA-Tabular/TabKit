@@ -67,13 +67,13 @@ class CausiloContext(CausiloTable):
                 return runner.build_cache(
                     tensor(data.training_table(member.normalization)[:, member.feature_order]),
                     tensor(data.targets_for(member)),
-                    cache_mode=self.kind,
+                    cache_content=self.kind,
                 )
 
             for data in self.datasets:
                 groups = MemberBatchCache(stream_from_cpu=stream_from_cpu)
                 members = data.members_by_normalization()
-                indices = tuple(member_ranges(members, config.estimator_batch_size))
+                indices = tuple(member_ranges(members, config.member_batch_size))
                 groups.build(indices, lambda batch: tuple(encode(data, members[i]) for i in batch))
                 self.groups.append(groups)
                 self.member_ids.append(indices)
@@ -133,7 +133,7 @@ class CausiloContext(CausiloTable):
 
             batches = (
                 self.member_ids[code] if self.groups else
-                member_ranges(members, self.head.config.estimator_batch_size)
+                member_ranges(members, self.head.config.member_batch_size)
             )
             cache = self.groups[code] if self.groups else None
             results = []

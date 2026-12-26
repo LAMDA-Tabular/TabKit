@@ -27,9 +27,6 @@ _TORCH_NAMES = {value: key for key, value in _SKLEARN_NAMES.items()}
 
 
 class NumericalTransform(nn.Module):
-    # Default for fitted views saved before the clipping bound was configurable.
-    clip_value = 100.0
-
     def __init__(
         self,
         x,

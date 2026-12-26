@@ -16,7 +16,7 @@ def _network_fields(config):
         return tuple(sorted(names.intersection({"size", "architecture", "network"})))
     # Flat, externally registered configs inherit only shared runtime fields.
     shared = {f.name for f in fields(TabConfig)}
-    shared.update(("preprocessing", "postprocessing", "estimator_batch_size"))
+    shared.update(("preprocessing", "postprocessing", "member_batch_size", "max_query_rows"))
     return tuple(sorted(names - shared))
 
 

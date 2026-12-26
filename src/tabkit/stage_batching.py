@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import math
-import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
@@ -24,26 +23,6 @@ from .nn.kv_cache import KVCache
 def stage_budget_mb(device):
     """Use TabKit's operation limit on CUDA and the release default elsewhere."""
     return chunk_memory_limit(device) / (1 << 20) if device.type == "cuda" else 1024.0
-
-
-# Saved estimator options may still contain the former memory heuristics.
-_RETIRED = {
-    "auto_offload_pct", "min_batch_size", "safety_factor", "unified_memory_safety_factor",
-    "auto_offload_threshold", "cpu_safety_factor", "disk_min_free_mb", "disk_safety_factor",
-}
-
-
-def _settings(options):
-    values = dict(options)
-    retired = _RETIRED.intersection(values)
-    if retired:
-        warnings.warn(
-            f"Stage batching ignores obsolete memory settings {sorted(retired)}. Use memory_budget_mb.",
-            DeprecationWarning, stacklevel=3,
-        )
-        for key in retired:
-            del values[key]
-    return values
 
 
 @dataclass
@@ -91,13 +70,6 @@ class StageOptions(Mapping):
         if self.disk_dtype is not None and not isinstance(self.disk_dtype, torch.dtype):
             raise TypeError("disk_dtype must be a torch.dtype")
 
-        if isinstance(self.offload, bool) or self.offload in ("auto", "gpu"):
-            mode = "cpu" if self.offload is True else None
-            warnings.warn(
-                f"Stage offload={self.offload!r} is deprecated. Use {mode!r}.",
-                DeprecationWarning, stacklevel=3,
-            )
-            self.offload = mode
         if self.offload not in (None, "cpu", "disk"):
             raise ValueError("offload must be None, 'cpu' or 'disk'")
         if self.offload == "disk" and not self.disk_offload_dir:
@@ -124,7 +96,7 @@ class EncoderStages:
             if options is None:
                 setattr(self, name, StageOptions())
             elif not isinstance(options, StageOptions):
-                setattr(self, name, StageOptions(**_settings(options)))
+                setattr(self, name, StageOptions(**options))
 
     @classmethod
     def for_device(cls, device, *, use_amp=True, **options):
@@ -186,7 +158,7 @@ class EncoderStages:
         for name, options in config_dict.items():
             if name not in vars(self):
                 raise KeyError(f"Unknown inference stage {name!r}")
-            setattr(self, name, replace(getattr(self, name), **_settings(options)))
+            setattr(self, name, replace(getattr(self, name), **options))
 
 
 class StageRunner(ActivationManager):

@@ -16,7 +16,7 @@ class TabPFNRowAttention(nn.Module):
         self.out_projection = original.out_projection
         self.site = f"{config.model_type}.column.rows"
         self.backend = config.attention_backend
-        self.chunk_size = config.query_chunk_size
+        self.chunk_size = config.attention_chunk_size
 
     def _attend(self, q, k, v):
         return attend(

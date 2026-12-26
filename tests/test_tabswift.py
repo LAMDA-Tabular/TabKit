@@ -56,7 +56,7 @@ def test_native_round_trip(local_weights, classes, tmp_path, block_model_sdks):
         else tk.AutoModelForTabRegression
     )
     model = factory.from_name(
-        "TabSwift", model_path=local_weights, device="cpu", n_estimators=4
+        "TabSwift", weights=local_weights, device="cpu", n_estimators=4
     )
     model.fit(x, y)
     head = model.backend_.head
@@ -154,14 +154,14 @@ def test_offline_hub_weights(local_weights, tmp_path):
 def test_quantized_context_and_group_backend(local_weights, classes):
     x, y, query = table(classes)
     task = "classification" if classes else "regression"
-    options = dict(task=task, weights=local_weights, num_estimators=3, device="cpu", cache_mode="kv")
+    options = dict(task=task, weights=local_weights, num_estimators=3, device="cpu", cache_content="kv")
     ref = tk.AutoModel.from_name("TabSwift", **options).fit(x, y)
     compact = tk.AutoModel.from_name(
         "TabSwift", **options, attention_backend={"icl": "chunked_sdpa"},
-        kv_cache_dtype={"icl": "fp8_per_head"}, query_chunk_size=3,
+        kv_cache_format={"icl": "fp8_per_head"}, attention_chunk_size=3,
     ).fit(x, y)
     attention = compact.backend_.head.network.icl_predictor.tf_icl.blocks[0].attn
-    assert attention.query_chunk_size == 3 and attention.backend == "chunked_sdpa"
+    assert attention.attention_chunk_size == 3 and attention.backend == "chunked_sdpa"
     assert compact.cache_info().total_bytes < ref.cache_info().total_bytes
     assert {t.members for t in compact.cache_info().tensors} == {t.members for t in ref.cache_info().tensors}
     assert {i for t in compact.cache_info().tensors for i in t.members} == {0, 1, 2}

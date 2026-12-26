@@ -54,7 +54,6 @@ def load_inference_head(
     num_classes=0,
     device="cpu",
     seed=0,
-    weights_dir=None,
     pretrained_dir=None,
     source_head=None,
     weights=None,
@@ -75,10 +74,10 @@ def load_inference_head(
     num_estimators=None,
     member_batch_size=None,
     query_batch_size="default",
-    query_chunk_size=None,
+    attention_chunk_size=None,
     cache_device=None,
     cache_traversal=None,
-    kv_cache_dtype=None,
+    kv_cache_format=None,
     fp8_min_context=None,
     fp8_query_scaling=None,
     cached=True,
@@ -131,15 +130,13 @@ def load_inference_head(
             )
         if preset.checkpoint_depends_on_shape:
             options["shape"] = shape
-        return preset.resolve_checkpoint(
-            task, weights=weights, weights_dir=weights_dir, **options
-        )
+        return preset.resolve_checkpoint(task, weights=weights, **options)
 
     path = None
     total = num_estimators
     trained = pretrained_dir is not None or source_head is not None
     if trained:
-        if weights is not None or weights_dir is not None:
+        if weights is not None:
             raise ValueError("A pretrained bundle already contains weights")
         from ..auto import AutoConfig
 
@@ -200,15 +197,15 @@ def load_inference_head(
         if not family.config.fp8_attention_groups:
             raise ValueError(f"{name} has no FP8 attention backend")
         checkpoint_options += (("fp8_min_context", fp8_min_context),)
-    if kv_cache_dtype is not None:
-        if not hasattr(family.config, "kv_cache_dtype"):
-            raise ValueError(f"{name} has no selectable KV cache dtype")
-        family.config.validate_kv_cache_dtype(kv_cache_dtype)
-        checkpoint_options += (("kv_cache_dtype", kv_cache_dtype),)
+    if kv_cache_format is not None:
+        if not hasattr(family.config, "kv_cache_format"):
+            raise ValueError(f"{name} has no selectable KV cache format")
+        family.config.validate_kv_cache_format(kv_cache_format)
+        checkpoint_options += (("kv_cache_format", kv_cache_format),)
     # Layers bind their attention chunk size at construction, including in
     # shared checkpoint templates. Updating only the head config is too late.
-    if query_chunk_size is not None:
-        checkpoint_options += (("query_chunk_size", query_chunk_size),)
+    if attention_chunk_size is not None:
+        checkpoint_options += (("attention_chunk_size", attention_chunk_size),)
     if cache_traversal is not None:
         family.config.validate_cache_traversal(cache_traversal)
     # Bind operators when constructing a reusable, read-only network. Give
@@ -222,8 +219,8 @@ def load_inference_head(
     if trained:
         settings = dict(
             attention_backend=attention_backend,
-            kv_cache_dtype=kv_cache_dtype, fp8_query_scaling=fp8_query_scaling,
-            fp8_min_context=fp8_min_context, query_chunk_size=query_chunk_size,
+            kv_cache_format=kv_cache_format, fp8_query_scaling=fp8_query_scaling,
+            fp8_min_context=fp8_min_context, attention_chunk_size=attention_chunk_size,
         )
         if source_head is None:
             head = factory.from_pretrained(pretrained_dir, device=device, **settings)
@@ -311,7 +308,7 @@ def load_inference_head(
         if hasattr(head.config, key) and getattr(head.config, key) != backend:
             overrides[key] = backend
     if preset.member_batch_size is not None:
-        overrides["estimator_batch_size"] = plan.member_batch_size
+        overrides["member_batch_size"] = plan.member_batch_size
     if overrides:
         head.config = replace(head.config, **overrides)
     if operators.keys() & overrides.keys():
@@ -362,7 +359,7 @@ def load_profile_head(
     count = task_setting(params.get("num_estimators"), task, rows=shape[0])
     preset = inference_preset(name)
     sizing = preset.serving_batch_sizing
-    members = task_setting(params.get("estimator_batch_size"), task)
+    members = task_setting(params.get("member_batch_size"), task)
     config_overrides = dict(params.get("config_overrides") or {})
     cap = params.get("memory_budget_bytes")
     head, plan = load_inference_head(
@@ -372,13 +369,12 @@ def load_profile_head(
         num_classes=num_classes,
         device=device,
         seed=seed,
-        weights_dir=params.get("weights_dir"),
         pretrained_dir=params.get("pretrained_dir"),
         source_head=source_head,
         weights=params.get("weights"),
         weight_options=params.get("weight_options"),
         attention_backend=params.get("attention_backend", "native"),
-        query_chunk_size=config_overrides.pop("query_chunk_size", None),
+        attention_chunk_size=config_overrides.pop("attention_chunk_size", None),
         **{key: params.get(key, "torch") for key in FUSION_OPTIONS},
         forward_numerics=params.get("forward_numerics"),
         preprocessing=params.get("preprocessing"),
@@ -393,7 +389,7 @@ def load_profile_head(
         ),
         cache_device=cache_device,
         cache_traversal=params.get("cache_traversal"),
-        kv_cache_dtype=params.get("kv_cache_dtype"),
+        kv_cache_format=params.get("kv_cache_format"),
         fp8_min_context=params.get("fp8_min_context"),
         fp8_query_scaling=params.get("fp8_query_scaling"),
         cached=params["cache_context"],
@@ -426,7 +422,7 @@ def load_profile_head(
         )
         if preset.member_batch_size is not None:
             head.config = replace(
-                head.config, estimator_batch_size=plan.member_batch_size
+                head.config, member_batch_size=plan.member_batch_size
             )
     return LoadedHead(
         head, plan, cost, query_limit == "auto", sampled_rows,

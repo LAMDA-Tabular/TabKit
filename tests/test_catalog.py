@@ -199,7 +199,7 @@ def test_group_capabilities_and_recipe_constraints_are_discoverable():
     assert not profile["custom_preprocessing"]
     profile["alternate_forward"]["context_options"]["recipe"] = "test"
     for opts in ({"context_options": {"recipe": "common"}}, native["kv_cache_requires"]):
-        recipe = tk.resolve_inference_profile("TabFM", kv_cache_dtype="fp8_per_head", **opts)
+        recipe = tk.resolve_inference_profile("TabFM", kv_cache_format="fp8_per_head", **opts)
         assert recipe["context_options"]["recipe"] == "common"
         assert recipe["forward_numerics"] == "sdm"
 

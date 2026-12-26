@@ -90,7 +90,7 @@ class TensorAttention(nn.Module):
         self._score_scale = score_scale
         self._sdpa_backend = sdpa_backend
         self.backend = "native"
-        self.query_chunk_size = 256
+        self.attention_chunk_size = 256
 
         factory = {"device": device, "dtype": chosen_dtype}
         self.query_weight = nn.Parameter(
@@ -314,7 +314,7 @@ class TensorAttention(nn.Module):
             return attend_heads(
                 self.backend, flat_query, flat_key, flat_value,
                 site="exaone_tabular.icl.rows",
-                chunk_size=self.query_chunk_size, scale=self.score_scale,
+                chunk_size=self.attention_chunk_size, scale=self.score_scale,
             )
         query_length, context_length = flat_query.shape[-2], flat_key.shape[-2]
         attention_options = {"dropout_p": 0.0}

@@ -308,7 +308,6 @@ class LatticeEnsembleGenerator:
         outlier_threshold=4.0,
         feat_shuffle_method="latin",
         class_shuffle_method="shift",
-        tensor_output=False,
         cpu_support_mean=False,
         views=None,
     ):
@@ -336,15 +335,13 @@ class LatticeEnsembleGenerator:
         self.outlier_threshold = outlier_threshold
         self.feat_shuffle_method = feat_shuffle_method
         self.class_shuffle_method = class_shuffle_method
-        self.tensor_output = tensor_output
         self.cpu_support_mean = cpu_support_mean
 
     def fit(self, X, y):
-        self.X_ = X.detach().clone() if isinstance(X, torch.Tensor) else X.copy()
         self.y_ = np.asarray(y).copy()
-        if self.tensor_output:
-            # Pandas can expose a read-only NumPy view. Reuse our writable copy.
-            X = torch.as_tensor(self.X_, dtype=torch.float64, device=self.device)
+        if isinstance(X, np.ndarray):
+            X = np.require(X, requirements=["W"])
+        X = torch.as_tensor(X, dtype=torch.float64, device=self.device)
         self.preprocessors_, self.numeric_support_ = {}, {}
         self.base_masks_, self.sign_masks_, self.fill_ = {}, {}, {}
         standardized = {}
@@ -356,41 +353,23 @@ class LatticeEnsembleGenerator:
                     method,
                     self.device,
                     self.outlier_threshold,
-                    tensor_output=self.tensor_output,
                     **self.rank_options_,
                 )
                 if categorical not in standardized:
                     standardized[categorical] = prep.fit_standardization(X[:, route])
-                prep.fit_standardized(standardized[categorical])
+                blocks.append(prep.fit_standardized(standardized[categorical]))
                 self.preprocessors_[method, categorical] = prep
-                blocks.append(prep.X_transformed_)
                 masks.extend(self.categorical_mask[route][prep.keep_])
                 sign_masks.extend([not categorical] * int(prep.keep_.sum()))
-            values = (
-                torch.cat(blocks, dim=1)
-                if self.tensor_output
-                else np.concatenate(blocks, axis=1)
-            )
+            values = torch.cat(blocks, dim=1)
             if values.shape[1] == 0:
-                # Lattice requires a feature token even on an all-constant table.
-                values = (
-                    X.new_zeros((len(X), 1))
-                    if self.tensor_output
-                    else np.zeros((len(X), 1))
-                )
+                # Lattice requires one token even on an all-constant table.
+                values = X.new_zeros((len(X), 1))
                 masks, sign_masks = [False], [False]
             self.base_masks_[method] = np.asarray(masks)
             self.sign_masks_[method] = np.asarray(sign_masks)
             self.numeric_support_[method] = values
-            if self.tensor_output:
-                self.fill_[method] = support_mean(
-                    values, use_cpu=self.cpu_support_mean
-                )
-            else:
-                valid = np.isfinite(values)
-                self.fill_[method] = np.where(valid, values, 0).sum(0) / np.maximum(
-                    valid.sum(0), 1
-                )
+            self.fill_[method] = support_mean(values, use_cpu=self.cpu_support_mean)
         generator = torch.Generator(device="cpu")
         generator.manual_seed(
             int(self.random_state)
@@ -474,14 +453,11 @@ class LatticeEnsembleGenerator:
 
     def to(self, device):
         self.device = device
-        if isinstance(self.X_, torch.Tensor) and torch.device(device).type == "cpu":
-            self.X_ = self.X_.cpu()
         for prep in self.preprocessors_.values():
             prep.to(device)
         for values in (self.numeric_support_, self.fill_):
             for key, value in values.items():
-                if isinstance(value, torch.Tensor):
-                    values[key] = value.to(device)
+                values[key] = value.to(device)
         configs = getattr(self, "_device_member_configs", None)
         # Compare resolved tensor devices: "cuda" and "cuda:0" can refer to
         # the same device and must not invalidate these constants every call.
@@ -491,36 +467,17 @@ class LatticeEnsembleGenerator:
                 self._device_member_configs = None
         return self
 
-    def release_support(self, *, move_to_cpu=False):
-        """Drop redundant transformed rows after KV construction.
-
-        Keep one encoded input and the fitted statistics for explicit cache rebuilds.
-        Query transforms never need the transformed training rows.
-        """
-        if move_to_cpu and isinstance(self.X_, torch.Tensor):
-            self.X_ = self.X_.cpu()
+    def release_support(self):
+        """Cached prediction needs only fitted transforms, fill values and member schedules."""
         self.numeric_support_.clear()
-        for prep in self.preprocessors_.values():
-            prep.X_transformed_ = None
-
-    def _restore_support(self):
-        if self.numeric_support_:
-            return
-        if self.X_ is None:
-            raise RuntimeError("Training rows were excluded when saving this estimator")
-        values = self.X_
-        if self.tensor_output:
-            values = torch.as_tensor(values, dtype=torch.float64, device=self.device)
-        self.numeric_support_ = self._query_views(values)
+        self.y_ = None
 
     def __getstate__(self):
         state = vars(self).copy()
         state.pop("_device_member_configs", None)
-        if isinstance(self.X_, torch.Tensor):
-            state["X_"] = self.X_.cpu()
         for name in ("numeric_support_", "fill_"):
             state[name] = {
-                key: value.cpu() if isinstance(value, torch.Tensor) else value
+                key: value.cpu()
                 for key, value in state[name].items()
             }
         state["device"] = torch.device("cpu")
@@ -541,28 +498,19 @@ class LatticeEnsembleGenerator:
 
         def combine(blocks):
             if not blocks or not any(block.shape[1] for block in blocks):
-                if self.tensor_output:
-                    return X.new_zeros((len(X), 1))
-                return np.zeros((len(X), 1))
+                return X.new_zeros((len(X), 1))
             if len(blocks) == 1:
                 return blocks[0]
-            return torch.cat(blocks, dim=1) if self.tensor_output else np.concatenate(blocks, axis=1)
+            return torch.cat(blocks, dim=1)
 
         return {method: combine(blocks) for method, blocks in parts.items()}
 
-    def iter_transform(self, X=None, mode="both", feature_mask=None):
-        if feature_mask is not None:
-            raise ValueError(
-                'feature_mask is unsupported by Lattice preprocessing; use preprocessing="legacy"'
-            )
+    def iter_transform(self, X=None, mode="both"):
         if mode not in ("train", "test", "both"):
             raise ValueError("mode must be train, test or both")
         if mode != "train" and X is None:
             raise ValueError("Query data is required")
-        if mode != "test":
-            self._restore_support()
-        tensor_output = self.tensor_output
-        if tensor_output and X is not None:
+        if X is not None:
             if isinstance(X, np.ndarray):
                 X = np.require(X, requirements=["W"])
             X = torch.as_tensor(X, dtype=torch.float64, device=self.device)
@@ -574,30 +522,20 @@ class LatticeEnsembleGenerator:
                 None if mode == "test" else self.numeric_support_[method],
                 None if mode == "train" else query[method],
             )
-            prepared[method] = (
-                torch.where(values.isfinite(), values, self.fill_[method])
-                if tensor_output
-                else np.where(np.isfinite(values), values, self.fill_[method])
-            )
+            prepared[method] = torch.where(values.isfinite(), values, self.fill_[method])
         sample = next(iter(prepared.values()))
-        if tensor_output:
-            configs = getattr(self, "_device_member_configs", None)
-            if configs is None or configs[0][0].device != sample.device:
-                permutations = [p for p, _ in self.ensemble_configs_["lattice"]]
-                signs = torch.as_tensor(np.stack(self.signs_), device=sample.device)
-                indices = torch.as_tensor(np.stack(permutations), device=sample.device)
-                configs = list(zip(signs.unbind(), indices.unbind()))
-                self._device_member_configs = configs
-            features = torch.empty(
-                (self.n_estimators, sample.shape[0], len(configs[0][1])),
-                device=sample.device,
-                dtype=torch.float32,
-            )
-        else:
+        configs = getattr(self, "_device_member_configs", None)
+        if configs is None or configs[0][0].device != sample.device:
             permutations = [p for p, _ in self.ensemble_configs_["lattice"]]
-            configs = zip(self.signs_, permutations, strict=True)
-            width = len(permutations[0])
-            features = np.empty((self.n_estimators, width, len(sample)), np.float32).swapaxes(1, 2)
+            signs = torch.as_tensor(np.stack(self.signs_), device=sample.device)
+            indices = torch.as_tensor(np.stack(permutations), device=sample.device)
+            configs = list(zip(signs.unbind(), indices.unbind()))
+            self._device_member_configs = configs
+        features = torch.empty(
+            (self.n_estimators, sample.shape[0], len(configs[0][1])),
+            device=sample.device,
+            dtype=torch.float32,
+        )
         labels = []
         members = zip(self.ensemble_configs_["lattice"], configs, strict=True)
         for i, ((_, shuffle), (signs, indices)) in enumerate(members):
@@ -610,8 +548,6 @@ class LatticeEnsembleGenerator:
                 labels.append(target)
         result = (features,)
         if mode != "test":
-            targets = np.stack(labels)
-            if tensor_output:
-                targets = torch.as_tensor(targets, device=self.device, dtype=torch.float32)
+            targets = torch.as_tensor(np.stack(labels), device=self.device, dtype=torch.float32)
             result += (targets,)
         yield "lattice", result

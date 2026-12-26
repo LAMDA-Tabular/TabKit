@@ -20,7 +20,7 @@ def main():
     args = parser.parse_args()
 
     model = tk.AutoModel.from_name(
-        args.model, task="regression", device=args.device, num_estimators=2, seed=42
+        args.model, task="regression", device=args.device, num_estimators=2, random_state=42
     )
     if not model.supports_distribution:
         parser.error("Choose a regressor with predictive distributions")

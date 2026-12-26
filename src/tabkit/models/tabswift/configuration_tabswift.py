@@ -55,13 +55,13 @@ class TabSwiftConfig(FP8ICLConfigMixin, ShiftedMemberConfig):
     model_type = "tabswift"
     postprocessing_defaults = {"temperature": 0.9}
     architecture: dict = field(default_factory=dict)
-    estimator_batch_size: int | None = 16
+    member_batch_size: int | None = 16
     use_amp: bool = True
 
     def __post_init__(self):
         super().__post_init__()
-        if self.estimator_batch_size is not None and self.estimator_batch_size < 1:
-            raise ValueError("estimator_batch_size must be positive or None")
+        if self.member_batch_size is not None and self.member_batch_size < 1:
+            raise ValueError("member_batch_size must be positive or None")
         self.network_config()
 
     def network_config(self):

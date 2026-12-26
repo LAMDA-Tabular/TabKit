@@ -15,7 +15,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="Kumo-Small")
     parser.add_argument("--device", default="auto")
-    parser.add_argument("--cache-mode", choices=("auto", "kv", "repr"))
+    parser.add_argument("--cache-content", choices=("auto", "kv", "repr"))
     args = parser.parse_args()
 
     x, y = load_wine(return_X_y=True, as_frame=True)
@@ -23,7 +23,7 @@ def main():
     context = tk.TabTensor.from_pandas(x_train)
     queries = tk.TabTensor.from_pandas(x_test)
 
-    options = {"cache_mode": args.cache_mode} if args.cache_mode else {}
+    options = {"cache_content": args.cache_content} if args.cache_content else {}
     model = tk.AutoModel.from_name(args.model, task="classification", device=args.device, **options)
     model.fit(context, y_train)
     cache = model.cache_info()

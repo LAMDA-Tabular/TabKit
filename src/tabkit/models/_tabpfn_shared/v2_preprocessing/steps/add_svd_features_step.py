@@ -13,9 +13,9 @@ from sklearn.decomposition import TruncatedSVD
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
+from ...scaling import make_scaler_safe
 from ..datamodel import FeatureModality, FeatureSchema
 from ..pipeline_interface import PreprocessingStep
-from ..steps.utils import make_scaler_safe
 from ..utils import infer_random_state
 
 

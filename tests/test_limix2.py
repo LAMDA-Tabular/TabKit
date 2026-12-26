@@ -16,8 +16,8 @@ def test_native_table_context_and_snapshot(task, tmp_path):
         task=task,
         **small_config("LimiX-2-1016", task),
         num_estimators=3,
-        estimator_batch_size=2,
-        query_chunk_size=2,
+        member_batch_size=2,
+        max_query_rows=2,
     )
     head = factory.from_config(config).eval()
     rng = np.random.default_rng(203)

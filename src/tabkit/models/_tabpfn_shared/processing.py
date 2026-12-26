@@ -5,7 +5,7 @@ import torch
 from ...context import CacheBlock
 from ...postprocessing import bar_statistics
 from ...prepared_query import PreparedQuery
-from .._numerical_support import ArrayMember, NumericalEnsembleSupport
+from .._numerical_support import NumericalEnsembleSupport
 from .cache import (
     KVCacheEntry,
     LayerRepr,
@@ -41,8 +41,6 @@ def _pack(cache):
 
 def _unpack(tree, cache_type):
     def entry(fields):
-        if isinstance(fields, tuple):  # Fitted dense caches saved before scale metadata.
-            return KVCacheEntry(*fields)
         if "rows" in fields:
             return LayerRepr(**fields)
         if "projections" in fields:
@@ -77,12 +75,12 @@ class TabPFNContext(NumericalEnsembleSupport):
 
     @torch.no_grad()
     def __init__(
-        self, head, x, y, categorical_columns, *, cached, stream_from_cpu=False, cache_mode="kv"
+        self, head, x, y, categorical_columns, *, cached, stream_from_cpu=False, cache_content="kv"
     ):
         super().__init__(
             head, x, y, categorical_columns, permutations=head.config.permutations(), ddof=0
         )
-        self.cache_mode = cache_mode
+        self.cache_content = cache_content
         if cached:
             self.fit_groups(
                 self._groups(), self._build_cache, stream_from_cpu=stream_from_cpu
@@ -90,15 +88,10 @@ class TabPFNContext(NumericalEnsembleSupport):
             for view in self.views.values():
                 view.X_transformed_ = None
 
-    def __setstate__(self, state):
-        self.__dict__.update(state)
-        if self.members and isinstance(self.members[0], tuple):
-            self.members = [ArrayMember(i, *member) for i, member in enumerate(self.members)]
-
     def _build_cache(self, group):
         support, labels = self._group_inputs(group, None, include_support=True)
         _, cache = self.head.encode_support(
-            support.transpose(0, 1), labels.transpose(0, 1), cache_mode=self.cache_mode
+            support.transpose(0, 1), labels.transpose(0, 1), cache_content=self.cache_content
         )
         self.cache_type = type(cache)
         return _pack(cache)

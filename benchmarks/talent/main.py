@@ -173,7 +173,7 @@ def main(argv=None):
     if args.n_jobs:
         config["model"]["n_jobs"] = args.n_jobs
     if args.weights_dir:
-        config["model"]["weights_dir"] = str(args.weights_dir.expanduser().resolve())
+        config["model"]["weights"] = str(args.weights_dir.expanduser().resolve())
     output = args.output or Path("results/talent") / name / datetime.now().strftime(
         "%Y%m%d-%H%M%S"
     )

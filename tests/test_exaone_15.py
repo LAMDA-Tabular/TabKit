@@ -48,7 +48,7 @@ def test_support_and_compact_cache_replay(monkeypatch, task):
     name = "EXAONE-Tabular-1.5"
     factory = task_factory(task)
     head = factory.from_name(
-        name, interface="native", num_estimators=3, estimator_batch_size=2,
+        name, interface="native", num_estimators=3, member_batch_size=2,
         cache_traversal="member_first", **small_config(name),
     ).eval()
     x, y, query = mixed_table(task)
@@ -147,7 +147,7 @@ def test_custom_feature_views_keep_the_member_cache():
 def test_shared_projections_end_at_group_and_request_boundaries(monkeypatch, compact):
     name = "EXAONE-Tabular-1.5"
     head = tk.AutoModelForTabClassification.from_name(
-        name, interface="native", num_estimators=5, estimator_batch_size=3,
+        name, interface="native", num_estimators=5, member_batch_size=3,
         cache_traversal="member_first", **small_config(name),
     ).eval()
     x, y, query = mixed_table("classification")

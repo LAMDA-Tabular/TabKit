@@ -83,7 +83,7 @@ def test_refit_matches_table_estimator(arena_model, tmp_path, name, task, weight
     # inference defaults to torch, while the benchmark selects fused kernels.
     operators = {key: hp[key] for key in FUSION_OPTIONS if key in hp}
     model = AutoModel.from_name(
-        name, task=task, weights_dir=weights, device=device, seed=seed, n_jobs=2,
+        name, task=task, weights=weights, device=device, seed=seed, n_jobs=2,
         **operators,
     )
     public_labels = labels.map({0: "alpha", 1: "delta", 2: "omega"}) if classification else labels

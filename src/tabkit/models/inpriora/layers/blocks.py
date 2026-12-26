@@ -273,7 +273,7 @@ class RoleLayer(nn.Module):
         self.head_dim = width // heads
         self.kv = nn.Linear(width, 2 * width)
         self.backend = "native"
-        self.query_chunk_size = 256
+        self.attention_chunk_size = 256
         self.context_q = nn.Linear(width, width)
         self.query_q = nn.Linear(width, width)
         self.context_out = nn.Linear(width, width)
@@ -324,7 +324,7 @@ class RoleLayer(nn.Module):
             cache.values,
             self.query_scaling,
             self.backend,
-            self.query_chunk_size,
+            self.attention_chunk_size,
             rmsnorm_backend=self.rmsnorm_backend,
             site=self.site,
             readout=self if support is None else None,
@@ -335,7 +335,7 @@ class RoleLayer(nn.Module):
         state, normalized = _residual_norm(state, output_projection(self._merge(attention)), self.feedforward_norm)
         return state + self.feed_forward(normalized)
 
-    kv_cache_dtype = "native"
+    kv_cache_format = "native"
 
     def project_pair(self, normalized: Tensor):
         key, value = self.kv(normalized).chunk(2, dim=-1)
@@ -347,10 +347,10 @@ class RoleLayer(nn.Module):
     def encode(self, context: Tensor, *, persist=False) -> Tuple[Tensor, LayerCache]:
         normalized = self.attention_norm(context)
         cache = self.project(normalized)
-        if persist and self.kv_cache_dtype != "native":
+        if persist and self.kv_cache_format != "native":
             key = rms_norm(cache.keys, backend=self.rmsnorm_backend)
             cache = LayerCache(*cache_projections(
-                (key, cache.values), self.kv_cache_dtype, row_dim=-2, site=self.site
+                (key, cache.values), self.kv_cache_format, row_dim=-2, site=self.site
             ))
         cache.query_scale = self.replay_scale(normalized)
         output = self._consume(context, cache, support=normalized)

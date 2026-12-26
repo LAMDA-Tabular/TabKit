@@ -32,9 +32,9 @@ class PredictionBlock(nn.Module):
             record_query_layer(layer, rows)
         return rows
 
-    def build_context(self, training: Tensor, weights: FrequencyWeights | None = None, *, cache_mode="kv") -> BlockCache:
+    def build_context(self, training: Tensor, weights: FrequencyWeights | None = None, *, cache_content="kv") -> BlockCache:
         """Save layer inputs or K/V before each training update."""
-        if cache_mode == "repr":
+        if cache_content == "repr":
             return BlockCache(tuple(prediction_inputs(self.layers, training, weights)))
         cache = []
         for index, layer in enumerate(self.layers):

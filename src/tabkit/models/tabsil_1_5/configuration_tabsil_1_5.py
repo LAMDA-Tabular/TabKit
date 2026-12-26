@@ -105,7 +105,7 @@ class TabSil15Config(FP8ICLConfigMixin, MemberSamplingMixin, MemberwiseConfig):
     layernorm_backend: str = "torch"
     rotary_backend: str = "torch"
     num_estimators: int = 8
-    estimator_batch_size: int = 1
+    member_batch_size: int = 1
     cache_traversal: str = "member_first"
     max_context: int | None = DEFAULT_MEMBER_ROWS
     max_features_per_member: int = 768
@@ -136,5 +136,5 @@ class TabSil15Config(FP8ICLConfigMixin, MemberSamplingMixin, MemberwiseConfig):
                 f"member_kinds must select transforms from {DEFAULT_MEMBER_KINDS}"
             )
         object.__setattr__(self, "member_kinds", tuple(self.member_kinds))
-        if self.estimator_batch_size < 1 or self.max_features_per_member < 1:
+        if self.member_batch_size < 1 or self.max_features_per_member < 1:
             raise ValueError("Member batch size and feature limit must be positive")

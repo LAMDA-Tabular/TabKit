@@ -163,7 +163,7 @@ def test_readonly_lightpfn_network_is_scoped_to_operator_choices(tmp_path):
     def load(backend):
         head, _ = load_inference_head(
             "LightPFN", task="classification", shape=(16, 4), num_classes=2,
-            weights_dir=tmp_path, readonly_modules=("network",), cached=False,
+            weights=tmp_path, readonly_modules=("network",), cached=False,
             rmsnorm_backend=backend, layernorm_backend=backend, rotary_backend=backend,
         )
         return head.network

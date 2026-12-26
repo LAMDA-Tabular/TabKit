@@ -12,7 +12,7 @@ class LightPFNConfig(CacheTraversalMixin, FP8ICLConfigMixin, ReleasedNetworkConf
     postprocessing_defaults = {"average_logits": False}
     max_classes = 10
     num_estimators: int | None = None
-    estimator_batch_size: int | None = None
+    member_batch_size: int | None = None
     seed: int = 0
     rmsnorm_backend: str = "torch"
     layernorm_backend: str = "torch"

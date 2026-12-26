@@ -17,7 +17,7 @@ from tabkit import (
 
 
 @pytest.mark.parametrize("classification", [False, True])
-def test_lattice_views_share_scaling_and_restore_support(classification):
+def test_lattice_views_release_support_without_changing_query_features(classification):
     from tabkit.models.lattice.official_recipe.lattice_preprocessing.ensemble import (
         LatticeEnsembleGenerator,
     )
@@ -28,17 +28,17 @@ def test_lattice_views_share_scaling_and_restore_support(classification):
     route = np.arange(6) % 2 == 0
     fitted = LatticeEnsembleGenerator(
         n_estimators=8, classification=classification, categorical_mask=route,
-        category_route=route, device="cpu", tensor_output=True,
+        category_route=route, device="cpu",
     ).fit(x, np.arange(len(x)) % 3)
     views = fitted.preprocessors_
     for categorical in (True, False):
         assert views["power", categorical].mean_ is views["rank", categorical].mean_
     assert views["none", False].mean_ is not views["none", True].mean_
-    expected = fitted.numeric_support_.copy()
+    _, (expected,) = next(fitted.iter_transform(x[:5], mode="test"))
     fitted.release_support()
-    fitted._restore_support()
-    for method, values in expected.items():
-        torch.testing.assert_close(fitted.numeric_support_[method], values, equal_nan=True)
+    assert not fitted.numeric_support_ and fitted.y_ is None
+    _, (actual,) = next(fitted.iter_transform(x[:5], mode="test"))
+    torch.testing.assert_close(actual, expected, equal_nan=True)
 
 
 def test_release_scheduler_respects_shared_member_limit(monkeypatch):
@@ -144,7 +144,7 @@ def test_common_mixed_table_cache_and_reload(task, tmp_path):
         "Lattice-tiny",
         interface="native",
         num_estimators=4,
-        estimator_batch_size=2,
+        member_batch_size=2,
         architecture=small_icl_architecture(),
         preprocessing={
             "transforms": ["identity", "robust"],
@@ -170,7 +170,7 @@ def test_common_mixed_table_cache_and_reload(task, tmp_path):
         pred = ctx.predict(query)
     head.save_pretrained(tmp_path)
     head = factory.from_pretrained(tmp_path)
-    with head.prepare_context(support, y, cache_mode="kv") as kv:
+    with head.prepare_context(support, y, cache_content="kv") as kv:
         assert kv.kind == "kv"
         kv_bytes = kv.cache_bytes
     with head.prepare_context(support, y, stream_from_cpu=True) as ctx:
@@ -318,7 +318,7 @@ def test_tabarena_reload_prepares_lattice_network_once(
         eval_metric="roc_auc",
         hyperparameters=dict(
             model_name="Lattice-tiny",
-            weights_dir=str(lattice_checkpoint),
+            weights=str(lattice_checkpoint),
             num_estimators=3,
             cache_device="cpu_members",
             cache_context=True,
@@ -393,7 +393,7 @@ def test_official_validation_categorical_fallback_and_reload(tmp_path, lattice_c
             eval_metric="roc_auc",
             hyperparameters=dict(
                 model_name="Lattice-tiny",
-                weights_dir=str(lattice_checkpoint),
+                weights=str(lattice_checkpoint),
                 num_estimators=1,
                 cache_context=False,
                 cache_device="device",
@@ -442,16 +442,17 @@ def test_layer_cache_keeps_ecdf_precision_when_kv_is_cast():
 @pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires a GPU-resident KV cache"
 )
-def test_official_adaptive_cache_reloads_on_cpu():
+def test_official_adaptive_cache_reloads_on_cpu(lattice_checkpoint):
     pytest.importorskip("einops")
     from tabkit.models.lattice.layers.kv_cache import KVCache, LatticeCache
-    from tabkit.models.lattice.official import _Classifier
+    from tabkit.models.lattice.official_recipe import LatticeEnsemble
     from tabkit.nn.kv_cache import KVCacheEntry
 
     key = torch.arange(16, dtype=torch.float16, device="cuda").reshape(1, 2, 2, 4)
     entry = KVCacheEntry(key, key + 1)
     cache = LatticeCache(icl_cache=KVCache({0: entry}), train_shape=(1, 2, 1))
-    estimator = _Classifier(batch_size="auto")
+    head = AutoModelForTabClassification.from_native_checkpoint("Lattice-tiny", lattice_checkpoint)
+    estimator = LatticeEnsemble(head, cached="kv")
     estimator.model_kv_cache_ = {"lattice": cache}
 
     restored = pickle.loads(pickle.dumps(estimator)).model_kv_cache_["lattice"]

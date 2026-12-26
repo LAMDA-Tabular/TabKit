@@ -14,8 +14,9 @@ from ...postprocessing import (
     mean_members,
     normalize_probabilities,
 )
+from ...preprocessing.columns import fit_categories
 from .._released_table import _ReleasedContext
-from .table import fit_categories, frame_matrix
+from .table import frame_matrix
 from .utils import generate_random_permutation
 
 
@@ -38,9 +39,9 @@ def ensemble_probabilities(estimator, x, count, seed, temperature, permute_class
         for member_seed in estimator._get_ensemble_iterator(count, seed):
             member_seed = int(member_seed)
             perm = (
-                generate_random_permutation(width, member_seed)
+                generate_random_permutation(width, member_seed).numpy()
                 if permute_classes
-                else torch.arange(width)
+                else np.arange(width)
             )
             logits = estimator.predict_proba(
                 x, seed=member_seed, return_logits=True, class_perm=perm, **options
@@ -86,17 +87,13 @@ def ensemble_regression(estimator, x, count, seed, *, return_logits=False, **opt
 class FittedTabDPTRecipe:
     def fit(self, frame, labels):
         self.categories_ = fit_categories(frame)
-        # Match TabArena's LabelEncoderFeatureGenerator for missing and unseen values.
-        self.missing_category_code_ = -1
         self.estimator.fit(X=self.encode(frame), y=np.asarray(labels))
         classes = getattr(self.estimator, "num_classes", None)
         self.classes_ = None if classes is None else np.arange(classes)
         return self
 
     def encode(self, frame):
-        # A previously fitted recipe still needs the encoding used by its imputer.
-        missing_code = getattr(self, "missing_category_code_", np.nan)
-        return frame_matrix(frame, self.categories_, missing_category_code=missing_code)
+        return frame_matrix(frame, self.categories_)
 
     def move_with_owner(self, device):
         self.estimator.to(str(device))
@@ -109,7 +106,7 @@ class StackedTabDPTRecipe(FittedTabDPTRecipe):
             n_ensembles=int(options.pop("n_estimators", config.num_estimators)),
             seed=int(options.pop("random_state", config.seed)),
             context_size=options.pop("context_size", config.context_size),
-            batch_size=options.pop("inf_batch_size", options.pop("batch_size", None)),
+            batch_size=options.pop("inf_batch_size", None),
         )
         self.temperature = float(options.pop("temperature", config.temperature))
         self.permute_classes = bool(options.pop("permute_classes", True))
@@ -128,11 +125,6 @@ class StackedTabDPTRecipe(FittedTabDPTRecipe):
         )
         self.estimator.member_policy = config.postprocessing
 
-    def __setstate__(self, state):
-        self.__dict__.update(state)
-        if "flash_enabled" in state:
-            self.estimator.use_flash = self.__dict__.pop("flash_enabled")
-
     def predict_proba(self, frame):
         return self.estimator.ensemble_predict_proba(
             self.encode(frame), temperature=self.temperature,
@@ -141,6 +133,7 @@ class StackedTabDPTRecipe(FittedTabDPTRecipe):
 
     def predict(self, frame):
         return self.estimator.predict(self.encode(frame), **self.predict_options)
+
 
 class MemberExecution:
     """One release prediction iterates members in order, possibly with many query chunks."""

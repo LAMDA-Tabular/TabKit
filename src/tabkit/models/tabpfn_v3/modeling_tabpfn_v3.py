@@ -19,7 +19,7 @@ from .._tabpfn_shared.layers import (
 )
 from .._tabpfn_shared.modeling import TabPFNTaskMixin, TabPFNV3Backbone
 from .._tabpfn_shared.row_encoder import ColumnAggregator, FeatureDistributionEmbedder
-from .._tabpfn_shared.runtime import EstimatorBatchBudget, TorchStandardScaler
+from .._tabpfn_shared.runtime import MemberBatchBudget, TorchStandardScaler
 from .._tabpfn_shared.v3_backbone import TabPFNV3Forward
 from .configuration_tabpfn_v3 import TabPFN3Config, TabPFNV3Config
 from .inference import release_recipe
@@ -153,7 +153,7 @@ class TabPFN3Network(TabPFNV3Forward, TabPFN3RowEncoder):
         self.standard_scaler = TorchStandardScaler()
         self.emsize = config.embed_dim
         self.inference_chunk_cells = config.inference_chunk_cells
-        self.estimator_batch_budget = EstimatorBatchBudget(
+        self.member_batch_budget = MemberBatchBudget(
             rows=config.max_batched_estimator_rows,
             cells=config.max_batched_estimator_cells,
         )

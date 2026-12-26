@@ -188,7 +188,7 @@ def test_conditional_positional_columns_resolve_weights_once_per_task(tiny_weigh
         "Kumo-Small",
         x[:16],
         categorical_columns=[1],
-        weights_dir=tiny_weights,
+        weights=tiny_weights,
         device="cpu",
         n_jobs=1,
         num_estimators=2,

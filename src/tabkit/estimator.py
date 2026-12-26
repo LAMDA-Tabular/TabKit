@@ -12,13 +12,14 @@ import pandas as pd
 import torch
 from sklearn.base import BaseEstimator
 from sklearn.exceptions import DataConversionWarning, NotFittedError
+from sklearn.utils import check_random_state
 from sklearn.utils.metaestimators import available_if
 
 from .callbacks import MemberOutput
 from .modeling_outputs import align_fitted_classes
 from .tab_tensor import TabTensor, record_table_conversions
 from .compilation import CompileConfig, warmup_mode
-from .configuration import rename_options
+from .configuration import normalize_inference_options
 from .context import PreparedContext
 from .hub import HubMixin
 from .postprocessing import validate_output_transform
@@ -72,13 +73,6 @@ class TabEstimator(BaseEstimator):
         self._task = task
         self._options = options
 
-    def __setstate__(self, state):
-        # Fitted v1 snapshots previously stored these constructor values publicly.
-        for key in ("task", "options"):
-            if key in state:
-                state["_" + key] = state.pop(key)
-        super().__setstate__(state)
-
     @property
     def task(self):
         # get_params retains the constructor value even for regression-only models.
@@ -123,7 +117,7 @@ class TabEstimator(BaseEstimator):
     def __sklearn_clone__(self):
         return type(self)(**deepcopy(self.get_params(deep=False)))
 
-    def set_params(self, **params):
+    def set_params(self, **params) -> Self:
         """Recreate the unfitted estimator so no old schema or cache survives a change."""
         if not params:
             return self
@@ -135,14 +129,8 @@ class TabEstimator(BaseEstimator):
             if isinstance(recipe, dict):
                 recipe = ProcessingRecipe(**recipe)
             options = self.with_processing(recipe).get_params(deep=False)
-        for left, right in (
-            ("num_estimators", "n_estimators"),
-            ("seed", "random_state"),
-        ):
-            if left in params:
-                options.pop(right, None)
-            if right in params:
-                options.pop(left, None)
+        if isinstance(self, NativeTabEstimator):
+            params = normalize_inference_options(params)
         fresh = type(self)(**(options | params))
         self.__dict__.clear()
         self.__dict__.update(vars(fresh))
@@ -165,7 +153,7 @@ class TabEstimator(BaseEstimator):
         """Adapt validated targets when a backend needs the original metadata."""
         return targets
 
-    def _table_backend(self, schema, declared_categories, *, offload=None):
+    def _table_backend(self, schema, declared_categories, *, offload=None, stream=None):
         if offload is not None:
             raise ValueError(f"{type(self).__name__} does not support fit activation offload")
         # The internal release adapters expect stable, positional column names.
@@ -186,7 +174,7 @@ class TabEstimator(BaseEstimator):
         prepare = getattr(backend, "prepare_table_features", self._prepare_features)
         return prepare(frame, schema)
 
-    def fit(self, X, y, *, categorical_columns=None, offload=None):
+    def fit(self, X, y, *, categorical_columns=None, offload=None) -> Self:
         """Fit a support table. Set offload="cpu" for a one-fit host workspace."""
         return self._fit_table(X, y, categorical_columns, temporary=False, offload=offload)
 
@@ -222,7 +210,9 @@ class TabEstimator(BaseEstimator):
             classes = None
         try:
             declared = schema.categorical if categorical_columns is not None else None
-            backend, internal = self._table_backend(schema, declared, offload=offload)
+            backend, internal = self._table_backend(
+                schema, declared, offload=offload, stream=stream
+            )
             prepare_targets = getattr(
                 backend, "prepare_table_targets", self._prepare_targets
             )
@@ -325,7 +315,10 @@ class TabEstimator(BaseEstimator):
 
     def prepare_context(self, X, y, *, categorical_columns=None):
         """Fit an independent context that may borrow an eligible frozen network."""
-        fitted = type(self)(task=self.task, **self.options)
+        return self._prepare_context(X, y, categorical_columns, self.options)
+
+    def _prepare_context(self, X, y, categorical_columns, options):
+        fitted = type(self)(task=self.task, **options)
         fitted._fit_table(X, y, categorical_columns, temporary=True)
         return PreparedContext(
             _FittedContext(fitted), kind="fitted_estimator", rows=len(X)
@@ -384,43 +377,31 @@ class TabEstimator(BaseEstimator):
 class NativeTabEstimator(TabEstimator, HubMixin):
     """All registered families use the same fitted-table recipe as benchmark refits.
 
-    Subclasses declare aliases and the small set of family-specific settings accepted
-    by their task head. Weight loading, preprocessing and batching stay in the runtime.
+    Subclasses declare the settings unique to their task head. Weight loading,
+    preprocessing and batching stay in the runtime.
     """
 
     _preserve_tensor = True
     model_name: str | None = None
-    option_aliases = {}
     context_keys = ()
     config_keys = ()
 
     def __init__(self, *, task=None, profile="default", **options):
-        options = rename_options(
-            options,
-            {
-                "model_path": "weights_dir",
-                "weights_path": "weights_dir",
-                "checkpoint": "weights_dir",
-                "checkpoint_path": "weights_dir",
-                "batch_size": "member_batch_size",
-                "random_seed": "seed",
-                "kv_cache": "cache_context",
-                "categorical_features_indices": "categorical_indices",
-                **self.option_aliases,
-            },
-        )
-        if "stream_from_cpu" in options:
-            if "cache_device" in options:
-                raise ValueError("Pass only one of cache_device and stream_from_cpu")
-            options["cache_device"] = (
-                "cpu_members" if options.pop("stream_from_cpu") else "device"
-            )
+        options = normalize_inference_options(options)
+        options.setdefault("random_state", 0)
         options = expand_processing(
             options, task=self.tasks[0] if task is None else task
         )
         if options.get("context_selector") is not None:
             options["context_selector"] = selector_config(options["context_selector"])
         super().__init__(task=task, profile=profile, **options)
+
+    def _fit_seed(self):
+        """Draw once per fit, before selecting rows or constructing ensemble members."""
+        state = self.options["random_state"]
+        if isinstance(state, int):
+            return state
+        return int(check_random_state(state).randint(np.iinfo(np.int32).max))
 
     def fit_stream(self, chunks, *, categorical_columns=None, offload=None):
         """Fit random or stratified contexts from a single pass over (X, y) chunks."""
@@ -678,10 +659,10 @@ class NativeTabEstimator(TabEstimator, HubMixin):
                 view.classes_ = self.classes_.copy()
         return view
 
-    def _table_backend(self, schema, declared_categories, *, offload=None):
+    def _table_backend(self, schema, declared_categories, *, offload=None, stream=None):
         from .inference.table import table_inference
 
-        options = self._inference_options()
+        options = self._inference_options(fit_seed=self._fit_seed() if stream is None else stream.seed)
         if offload is not None:
             options["offload"] = offload
         indices = options.pop("categorical_indices", None)
@@ -695,12 +676,19 @@ class NativeTabEstimator(TabEstimator, HubMixin):
             self.task, declared_categories=declared_categories, **options
         ), schema
 
-    def _inference_options(self):
+    def _inference_options(self, *, fit_seed=None):
         options = self.options.copy()
+        if fit_seed is not None:
+            options["random_state"] = fit_seed
         options.setdefault("model_name", self.model_name)
+        if "max_query_rows" in options and "max_query_rows" not in self.context_keys:
+            from .auto import native_family
+
+            if not hasattr(native_family(options["model_name"]).config, "max_query_rows"):
+                raise ValueError(f"{options['model_name']} does not support max_query_rows")
         config = {
             key: options.pop(key)
-            for key in ("query_chunk_size", *self.config_keys)
+            for key in ("attention_chunk_size", "max_query_rows", *self.config_keys)
             if key in options and key not in self.context_keys
         }
         context = options.get("context_options", {})

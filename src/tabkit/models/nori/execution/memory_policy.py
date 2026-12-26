@@ -74,12 +74,8 @@ portable from a 24 GB laptop card to a 143 GB H200. The ``*_absolute_gb`` overri
 exist for the one case a fraction cannot express: a co-tenanted GPU, where what
 matters is a hard ceiling rather than a share.
 
-**This module reads no environment variables.** Configuration comes from
-``NoriPredictor(memory_policy=...)`` / ``NoriRegressor(memory_policy=...)``; the only env var in
-the whole path is the ``SYNTHEFY_DISABLE_CACHED_INFERENCE`` kill switch, handled by
-the predictor. Resolution is pure arithmetic — no torch allocations, no device calls
-— so every rung boundary is unit-testable on CPU rather than only exercised by
-whoever happens to run a 500k-row table on a big card.
+The model's memory_policy controls cache placement and context sampling.
+Resolution uses device capacities without allocating tensors.
 """
 
 from __future__ import annotations
@@ -181,8 +177,7 @@ CACHE_ONLY_FIELDS: tuple[str, ...] = (
     "offload_to_host",
     "stream_context",
     "context_row_chunk",
-    # adaptive_query_chunk is passed only to forward_cached_regression, so it is
-    # inert on the plain loop as well -- it belongs here for the same reason.
+    # Adaptive query chunks apply during cached decoding.
     "adaptive_query_chunk",
     # The budgets bound where the CACHE is placed. With no cache to place, tuning
     # them does nothing, which is the same silent no-op as the levers above.

@@ -9,14 +9,6 @@ class NativeTabPFNEstimator(NativeTabEstimator):
     requirements = ("Prior Labs license acceptance for automatic weight downloads",)
 
     def __init__(self, **options):
-        if "fit_mode" in options:
-            mode = options.pop("fit_mode")
-            if (
-                mode not in ("fit_preprocessors", "fit_with_cache")
-                or "cache_context" in options
-            ):
-                raise ValueError("Choose a fit mode or cache_context")
-            options["cache_context"] = mode == "fit_with_cache"
         if (
             self.version.startswith("v2")
             and options.get("inference_precision") is not None

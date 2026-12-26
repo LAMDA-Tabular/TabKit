@@ -5,7 +5,7 @@
 from dataclasses import dataclass, field, fields
 
 from ...nn.attention import FP8ICLConfigMixin
-from .._tabpfn_shared.cache import TABPFN_KV_CACHE_DTYPES
+from .._tabpfn_shared.cache import TABPFN_KV_CACHE_FORMATS
 from .._tabpfn_shared.configuration import TabPFNProcessingConfig
 
 
@@ -181,7 +181,7 @@ class TabPFNV3p5Config:
 
 @dataclass(frozen=True, kw_only=True)
 class TabPFN35Config(FP8ICLConfigMixin, TabPFNProcessingConfig):
-    kv_cache_dtypes = TABPFN_KV_CACHE_DTYPES
+    kv_cache_formats = TABPFN_KV_CACHE_FORMATS
     model_type = "tabpfn_v3_5"
     size: str = "standard"
     rmsnorm_backend: str = "torch"
@@ -189,7 +189,7 @@ class TabPFN35Config(FP8ICLConfigMixin, TabPFNProcessingConfig):
     rotary_backend: str = "torch"
     architecture: dict = field(default_factory=dict)
     inference_config: dict = field(default_factory=dict)
-    estimator_batch_size: int = 1
+    member_batch_size: int = 1
 
     def __post_init__(self):
         # Programmatically constructed heads use the released table recipe too.
@@ -200,9 +200,9 @@ class TabPFN35Config(FP8ICLConfigMixin, TabPFNProcessingConfig):
         defaults["N_ESTIMATORS"] = 4 if self.size == "fast" else 8
         object.__setattr__(self, "inference_config", defaults | self.inference_config)
         super().__post_init__()
-        if self.size not in ("standard", "fast") or self.estimator_batch_size < 1:
+        if self.size not in ("standard", "fast") or self.member_batch_size < 1:
             raise ValueError(
-                "Expected standard or fast and a positive estimator batch size"
+                "Expected standard or fast and a positive member batch size"
             )
 
     def network_config(self):

@@ -7,7 +7,7 @@ import torch
 from torch.utils._pytree import tree_map_only
 from sklearn.preprocessing import StandardScaler
 
-from ..context import CacheBlock, MemberBatchContext, icl_cache_mode
+from ..context import CacheBlock, MemberBatchContext, icl_cache_content
 from ..nn.attention import group_setting
 from ..inference.threads import prediction_threads
 from ..tab_tensor import TabTensor, is_cuda_table
@@ -43,19 +43,19 @@ class QuantileSupportMixin:
     def _support_stages(device, shape):
         return EncoderStages.for_table(device, shape)
 
-    def _cache_mode(self, requested):
-        mode = icl_cache_mode(
-            requested, self.network.icl_nhead, kv_dtype=group_setting(self.config.kv_cache_dtype, "icl")
+    def _cache_content(self, requested):
+        mode = icl_cache_content(
+            requested, self.network.icl_nhead, kv_format=group_setting(self.config.kv_cache_format, "icl")
         )
         # These networks distinguish layer inputs from a single pre-ICL embedding.
         return "layer_repr" if mode == "repr" else mode
 
-    def encode_support(self, support, labels, categorical_mask=None, *, cache_mode=None):
-        mode = self._cache_mode(cache_mode or self.default_cache_mode or "kv")
+    def encode_support(self, support, labels, categorical_mask=None, *, cache_content=None):
+        mode = self._cache_content(cache_content or self.default_cache_content or "kv")
         stages = self._support_stages(support.device, support.shape[1:])
         options = {"cat_mask": categorical_mask} if self.uses_categorical_mask else {}
         cache = self.network.encode_support(
-            support, labels, cache_mode=mode, inference_config=stages, **options
+            support, labels, cache_content=mode, inference_config=stages, **options
         )
         return cache, stages, options
 
@@ -148,7 +148,7 @@ class QuantileICLContext(MemberBatchContext):
         self.stage_options = stage_options
         self._prepare_execution()
         self.n_jobs = n_jobs
-        self.batch_size = owner.config.estimator_batch_size
+        self.batch_size = owner.config.member_batch_size
         self.postprocessing = owner.config.postprocessing or self.default_postprocessing
         if self.postprocessing is not None:
             softmax_temperature = self.postprocessing.temperature
@@ -242,7 +242,7 @@ class QuantileICLContext(MemberBatchContext):
     def encode_cache(self, xs, ys, shuffles, cache):
         state = self.network.encode_support(
             self.tensor(xs), self.tensor(ys), **self.cell_options(shuffles),
-            cache_mode=cache if isinstance(cache, str) else "kv", inference_config=self.stage,
+            cache_content=cache if isinstance(cache, str) else "kv", inference_config=self.stage,
         )
         return self.pack_cache(state)
 

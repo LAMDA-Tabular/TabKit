@@ -47,17 +47,10 @@ class ContextCache:
       exactly as the transductive path does (query rows are NaN-masked anyway).
     - ``eval_pos``: number of context rows (``n_train``).
 
-    ``norm_stats``, ``nan_mean`` and ``valid_feature_num`` cover every
-    ``eval_pos``-dependent stage of ``x_preprocess`` (``NanEncoder`` ->
-    ``NormalizationEncoder`` -> ``ValidFeatureEncoder``). All three must be carried,
-    or query rows get stats derived from THEMSELVES instead of the context: a silent,
-    data-dependent divergence rather than an error. With them, the cached
-    path stays within float-reassociation distance of the transductive forward (~3e-05
-    on nori-6m) for finite, NaN- and Inf-bearing tables alike. The legacy cached pair
-    is bit-identical to ``forward_cached_regression``, which is literally that
-    build/apply pair. Streamed BF16 preserves the same rows and statistics, but its
-    chunked GEMMs and FP32 online-softmax reduction are only numerically close, not
-    bit-exact.
+    Freeze missing-value fills, normalization statistics and valid feature
+    counts with the support table. Each query batch uses those same values.
+    Streamed BF16 keeps the same rows and statistics, with small rounding
+    differences from chunked matrix products and online softmax.
     """
 
     caches: list
@@ -93,7 +86,6 @@ class FeaturesTransformer(nn.Module):
         device: torch.device | None = None,
         dtype: torch.dtype | None = None,
         recompute_attn: bool = False,
-        mlp_use_residual: bool = False,
         layer_arch: str = "fmfmsm",
         norm_type: str = "layernorm",
         deepnorm_alpha: float | None = None,
@@ -107,13 +99,6 @@ class FeaturesTransformer(nn.Module):
         **layer_kwargs: Any,
     ):
         super().__init__()
-        if mlp_use_residual:
-            raise ValueError(
-                "mlp_use_residual=True is unsupported: every MLP sublayer already "
-                "uses the transformer's outer residual connection. This legacy "
-                "flag was a no-op; leave it false or remove it from the config."
-            )
-
         self.preprocess_config_x = preprocess_config_x
         self.encoder_config_x = encoder_config_x
         self.encoder_config_y = encoder_config_y
@@ -134,7 +119,6 @@ class FeaturesTransformer(nn.Module):
         self.device = device
         self.dtype = dtype
         self.recompute_attn = recompute_attn
-        self.mlp_use_residual = False
         self.layer_arch = layer_arch
         self.norm_type = norm_type
         self.deepnorm_alpha = deepnorm_alpha
@@ -264,7 +248,6 @@ class FeaturesTransformer(nn.Module):
                 device=self.device,
                 dtype=self.dtype,
                 recompute_attn=self.recompute_attn,
-                mlp_use_residual=self.mlp_use_residual,
                 layer_arch=self.layer_arch,  # type: ignore
                 norm_type=self.norm_type,
                 deepnorm_alpha=self.deepnorm_alpha,
@@ -327,8 +310,6 @@ class FeaturesTransformer(nn.Module):
             for parameter in self.reg_y_encoder.parameters():
                 parameter.requires_grad_(False)
             decoder_input_dim = self.transformer_encoder.width
-        # Row-level context caching is implemented for the dense layer stack only.
-        self.supports_context_cache = self.two_phase_config is None
         if pre_norm:
             if norm_type == "rmsnorm":
                 self.encoder_out_norm = RMSNorm(self.embed_dim, eps=self.layer_norm_eps, elementwise_affine=False)
@@ -378,7 +359,6 @@ class FeaturesTransformer(nn.Module):
         x: torch.Tensor,
         y: torch.Tensor,
         eval_pos: int,
-        y_type: torch.Tensor = None,
         task_type: Literal["reg", "cls"] = "cls",
         calculate_sample_attention: bool = False,
         calculate_feature_attention: bool = False,
@@ -718,101 +698,15 @@ class FeaturesTransformer(nn.Module):
             embedded_y = self.reg_y_encoder(y_enc_input)["data"].squeeze(2)
         return target_aware_y, embedded_y
 
-    def forward_cached_regression(
-        self,
-        x: torch.Tensor,
-        y: torch.Tensor,
-        eval_pos: int,
-        *,
-        row_chunk_size: int | None = None,
-        cache_dtype: str = "bf16",
-        offload_kv_cache: bool = False,
-        fit_row_chunk: int | None = None,
-        adaptive_query_chunk: bool = True,
-        quantize_kv_cache: bool | None = None,
-        adaptive_oom_chunk: bool | None = None,
-    ) -> torch.Tensor:
-        """Regression-only cached prediction path for chunked inference.
-
-        The train-side transformer states and projected sequence-attention K/Vs
-        are computed once. Test rows are then streamed through the same layers
-        using those train caches. Preprocessing still sees the full transductive
-        X table once, preserving the existing inference semantics.
-
-        Args:
-            x: inputs, ``[batch, seq, feature]``.
-            y: targets, ``[batch, label]``.
-            eval_pos: index separating context rows from query rows.
-            row_chunk_size: query rows per decode forward.
-            cache_dtype: precision the stored K/V cache is kept at — ``"bf16"``
-                (bit-exact, the default) or ``"int8"``. This method takes a
-                CONCRETE precision: it does not know the device budget, so it
-                cannot decide when quantizing is worth it. That decision belongs
-                to :class:`~tabkit.models.nori.execution.memory_policy.MemoryPolicy`,
-                which ``NoriPredictor.predict`` resolves before calling here.
-            offload_kv_cache: keep the cache in host RAM, streaming slices back.
-            fit_row_chunk: bound the fit-time build working set to this many
-                context rows (deterministic, with small floating-point reassociation differences). ``None`` = off.
-            adaptive_query_chunk: on a decode OOM, halve the query chunk and
-                retry rather than raising.
-            quantize_kv_cache: alias for ``cache_dtype``, accepted so the WS1
-                benchmark harnesses (``internal/delta_isab/*``) run unmodified
-                against both this branch and #257 — which is what makes the
-                before/after memory comparison apples-to-apples. Prefer
-                ``cache_dtype`` in new code.
-            adaptive_oom_chunk: alias for ``adaptive_query_chunk``, same reason.
-
-        Returns:
-            Predictions for the query rows.
-        """
-        if self.two_phase_config is not None:
-            raise NotImplementedError("context caching is not implemented for the two-phase encoder")
-        # Aliases: honour them, but let the new names win when both are given, so a
-        # caller migrating one call site cannot end up with the old value silently
-        # applied.
-        if quantize_kv_cache is not None and cache_dtype == "bf16":
-            cache_dtype = "int8" if quantize_kv_cache else "bf16"
-        if adaptive_oom_chunk is not None:
-            adaptive_query_chunk = bool(adaptive_oom_chunk)
-        if cache_dtype not in ("bf16", "int8"):
-            raise ValueError(
-                "forward_cached_regression takes a concrete cache_dtype of "
-                f"'bf16' or 'int8', got {cache_dtype!r}. Deciding which one is "
-                "worth it needs the device budget, so it belongs to "
-                "MemoryPolicy.resolve() (tabkit.models.nori.execution.memory_policy) — "
-                "go through NoriPredictor(memory=...) rather than guessing here."
-            )
-        if self.mask_prediction:
-            raise NotImplementedError("forward_cached_regression requires mask_prediction=False")
-        if x is None or y is None:
-            raise AssertionError("x and y must not be none")
-        if eval_pos <= 0:
-            raise AssertionError("eval_pos must be a positive number")
-        if len(x.shape) != 3:
-            raise AssertionError("x must be [Batch, seq, Feature]")
-        if len(y.shape) != 2:
-            raise AssertionError("y must be [Batch, label]")
-        if eval_pos >= x.shape[1] or eval_pos > y.shape[1]:
-            raise AssertionError("Invalid eval_pos for cached regression")
-
-        # Thin wrapper over the reusable context-cache split: encode the context
-        # (train) rows once, then apply that bundle to the query rows. Behaviour is
-        # bit-identical to the previous inline implementation; the split exists so a
-        # caller serving many query batches against a FIXED context can build the
-        # bundle once (build_context_cache) and reuse it across calls
-        # (apply_context_cache) instead of rebuilding the O(N_train) cache each time.
-        bundle = self.build_context_cache(
-            x[:, :eval_pos],
-            y[:, :eval_pos],
-            cache_dtype=cache_dtype,
-            offload_kv_cache=offload_kv_cache,
-            fit_row_chunk=fit_row_chunk,
-        )
-        return self.apply_context_cache(
-            x[:, eval_pos:],
-            bundle,
-            row_chunk_size=row_chunk_size,
-            adaptive_query_chunk=adaptive_query_chunk,
+    @property
+    def supports_context_cache(self) -> bool:
+        """The dense regression encoder can cache query-independent support."""
+        settings = self.preprocess_config_x
+        uses_statistics = settings.get("normalize_x", False) or settings.get("remove_outliers", False)
+        return (
+            self.two_phase_config is None
+            and not self.mask_prediction
+            and (not uses_statistics or settings.get("normalize_on_train_only", True))
         )
 
     def build_context_cache(
@@ -823,43 +717,21 @@ class FeaturesTransformer(nn.Module):
         cache_dtype: str = "bf16",
         offload_kv_cache: bool = False,
         fit_row_chunk: int | None = None,
-        quantize_kv_cache: bool | None = None,
         stream_context: bool = False,
         _hybrid_resident_int8_prefill: bool = False,
     ) -> ContextCache:
         """Encode a fixed context (train) table once into a reusable ``ContextCache``.
 
-        The expensive O(N_train) work -- preprocessing, feature/target encoding, and
-        the per-layer row-attention K/V build -- happens HERE, once. The returned
-        bundle carries everything :meth:`apply_context_cache` needs to score query
-        rows without touching the context again, so serving many query batches
-        against the same context pays this cost a single time.
-
-        ``cache_dtype`` / ``offload_kv_cache`` / ``fit_row_chunk`` behave exactly as
-        in :meth:`forward_cached_regression` (which is now a wrapper over this pair).
-        ``stream_context=True`` additionally requires CPU inputs, host offload, and a
-        concrete row cap; it never materializes a full-N activation or K/V layer on
-        the compute device.
+        Store K/V in BF16 or INT8 and optionally stage them in host memory.
+        Streaming requires CPU inputs, host offload and a row limit. It keeps
+        only one chunk of activations and K/V on the compute device at a time.
         """
-        if self.two_phase_config is not None:
-            raise NotImplementedError("context caching is not implemented for the two-phase encoder")
-        if quantize_kv_cache is not None and cache_dtype == "bf16":
-            cache_dtype = "int8" if quantize_kv_cache else "bf16"
-        if cache_dtype not in ("bf16", "int8"):
-            raise ValueError(
-                f"build_context_cache takes a concrete cache_dtype of 'bf16' or 'int8', got {cache_dtype!r}."
-            )
-        if self.mask_prediction:
-            raise NotImplementedError("build_context_cache requires mask_prediction=False")
-        if not bool(self.preprocess_config_x.get("normalize_on_train_only", True)) and (
-            bool(self.preprocess_config_x.get("normalize_x", False))
-            or bool(self.preprocess_config_x.get("remove_outliers", False))
-        ):
+        if not self.supports_context_cache:
             raise NotImplementedError(
-                "build_context_cache cannot preserve normalize_on_train_only=False: "
-                "that transductive configuration derives preprocessing statistics "
-                "from context and query rows together; use the uncached forward path"
+                "Nori caching requires a dense regression encoder with query-independent preprocessing"
             )
+        if cache_dtype not in ("bf16", "int8"):
+            raise ValueError(f"cache_dtype must be 'bf16' or 'int8', got {cache_dtype!r}")
         if x_train is None or y_train is None:
             raise AssertionError("x_train and y_train must not be None")
         if len(x_train.shape) != 3:
@@ -935,15 +807,7 @@ class FeaturesTransformer(nn.Module):
             eval_pos=eval_pos,
         )
         train_tokens = torch.cat((x_train_enc, embedded_y[:, :eval_pos].unsqueeze(2)), dim=2)
-        # WS1 Stage 2 memory lever: int8-quantize and/or host-offload the
-        # O(N_train) seq K/V cache. Threaded INTO build_train_cache so each layer's
-        # cache is scaled the moment it's produced -- otherwise all L layers'
-        # full-precision caches accumulate on the GPU and the prefill peak is
-        # O(L*N) regardless of any post-hoc offload.
-        #
-        # Arguments only: this path reads no environment variables. Callers configure
-        # it through NoriPredictor(memory=MemoryPolicy(...)), which resolves the rung
-        # and passes the concrete decision down.
+        # Apply the memory policy as each layer finishes to bound peak GPU use.
         quantize_kv_cache = cache_dtype == "int8"
         _, caches = self.transformer_encoder.build_train_cache(
             train_tokens,
@@ -974,10 +838,7 @@ class FeaturesTransformer(nn.Module):
     ) -> torch.Tensor:
         """Score query rows against a prebuilt :class:`ContextCache`.
 
-        Bit-identical to :meth:`forward_cached_regression` on the same (context,
-        query) pair, but the context forward is skipped: only the query rows stream
-        through the cached per-layer K/V. Safe to call repeatedly with different
-        query batches for the same context -- it mutates nothing on ``context``.
+        Query batches reuse the same per-layer K/V without changing the context.
 
         ``query_chunk_attempt_callback`` is an internal observability hook. It is
         called for every decode OOM with the chunk limit that failed, then once

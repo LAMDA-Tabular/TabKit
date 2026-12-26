@@ -151,12 +151,12 @@ For packed projections or fused inference, a kernel may read individual weight s
 
 ### Attention and KV formats
 
-Keep the family's projections, positional encoding and visibility rules. Mark replaceable sites with `AttentionSite` and use the [dispatcher](../src/tabkit/nn/attention.py) and [KV codecs](../src/tabkit/nn/kv_cache.py). Declare `attention_groups`, `fp8_attention_groups`, `kv_cache_dtypes` and constraints separately.
+Keep the family's projections, positional encoding and visibility rules. Mark replaceable sites with `AttentionSite` and use the [dispatcher](../src/tabkit/nn/attention.py) and [KV codecs](../src/tabkit/nn/kv_cache.py). Declare `attention_groups`, `fp8_attention_groups`, `kv_cache_formats` and constraints separately.
 
 - [`TabMultiheadAttention`](../src/tabkit/nn/multihead.py) supports packed PyTorch QKV weights and `[..., rows, width]` inputs. Set `need_kv=True` to return `(output, key, value)` and replay the support with `cached_kv=KVCacheEntry(key, value)`. [TabICL](../src/tabkit/models/_tabicl_shared/layers/blocks.py) specializes the projection while keeping this attention pattern.
 - For a different order of operations, write the family’s own `forward`. [Lattice](../src/tabkit/models/lattice/layers/attention.py) and [Orion-MSP](../src/tabkit/models/orionmsp/layers/attention.py) use `split_heads`, `merge_heads` and `attention_mask` from `tabkit.nn.multihead` and call `sdpa_with_flattened_batch` directly.
 - For row attention use `ICLRowConfigMixin` and `ICLRowAttention.from_config`. Quantize K/V once and share the resulting values between support encoding and cached prediction. Preserve scales with `prepare_context_kv` when reading only some heads.
-- Register new backends with `tk.register_attention_backend`. Declare directly readable `kv_formats` and optionally `preferred_kv_format` for explicit `auto`.
+- Register new backends with `tk.register_attention_backend`. Declare `compute_precision` separately from the `kv_formats` the kernel can read. Set `preferred_kv_format` for automatic storage selection. For kernels calibrated on support rows, use `query_scale_source="support"` and an optional `calibration_eligible` predicate.
 - For FP8, choose `FP8ICLConfigMixin` or the compute-only `FP8AttentionConfigMixin`. Bind via `ICLRowAttention.from_config` or `configure_attention_layer` and `attend_context_heads`. For per-head tuples use `calibrated_kv` and `replay`. Calibrate on normalized and scaled support queries. On prediction pass `calibration_rows=0` and reuse saved scales.
 
 Check declared support using `tk.model_info` and actual calls, packed reads and fallback with `tk.record_inference()`. Keep backend selection outside compiled tensor regions so strict checks see every dispatch. Exercise KV and representation caches, skipped final-layer computation, grouped transfers and reload.

@@ -18,6 +18,8 @@ print(model.classes_, model.predict_proba(X_val.head()))
 
 `fit` prepares the labeled rows for in-context learning and keeps the weights fixed. Reuse the fitted model for more queries or [save it](checkpoints.md). To switch models, install the corresponding extra and change the name. To update weights, see [fine-tuning](finetuning.md).
 
+Use `help(tk.AutoModel.from_name)` to see common options for classification and regression. Omitted options keep the model's defaults. Inspect `model.recipe.execution` for the resolved settings, including the [random state](#reproduce-an-experiment).
+
 ## Single-member and ensemble inference
 
 Kumo-Small combines predictions from eight members by default. They share the same weights but can use different numerical transforms and column orders. To compare the ensemble above with a single member, set `num_estimators=1` before fitting.
@@ -29,6 +31,8 @@ print(single.predict_proba(X_val.head()))
 ```
 
 To run all eight members one at a time, set [`member_batch_size=1`](runtime.md#batching) and leave `num_estimators` at its default. Check `model.inference_info()["effective_members"]` after fitting to see how many members contributed.
+
+Use `query_batch_size` to limit query rows per batch. Set `cache_context=False` to disable context caching or choose a supported [cache placement](runtime.md#cache-contents-and-placement) with `cache_device`.
 
 TabKit benchmarks keep each model's default ensemble and use a [shared timing protocol](../benchmarks/README.md#compare-models-under-one-protocol) for fit and prediction.
 
@@ -216,9 +220,15 @@ Kumo accepts `max_features` and `feature_shuffle` directly. Lattice uses `lattic
 
 ## Using scikit-learn
 
+`from_name` and `set_params` accept `n_estimators` for `num_estimators` and `seed` for `random_state`. Use one name per setting. `get_params()` and saved recipes use `num_estimators` and `random_state`.
+
 Estimators support `clone`, `Pipeline` and `GridSearchCV`. `score` returns accuracy or R². `set_params` clears the fitted state. Predicting before fitting raises `NotFittedError`. Fit separately in each fold. Start with `n_jobs=1` for searches on one GPU.
 
 ## Reproduce an experiment
+
+Table estimators default to `random_state=0`. An integer repeats the same random choices on every fit. Pass `random_state=None` to draw a new seed from NumPy's global random state on each fit, or pass a `numpy.random.RandomState` instance to advance its own sequence. This also applies to `fit_stream`. Inspecting a recipe and predicting from a fitted table leave the fit seed unchanged.
+
+To repeat a particular fit, pass `model.inference_info()["seed"]` as the next estimator's `random_state`. A context selector with its own `seed` keeps that seed for row selection.
 
 - Record the split, seed, member count and [recipe](checkpoints.md). Inspect `model.inference_info()` after fitting. [Benchmarks](../benchmarks/README.md) can differ in [cache placement](runtime.md#cache-contents-and-placement), operator defaults and validation procedures.
 - Allow for rounding when changing batch size or query order. Use `query_batch_size=1` to debug independent rows. Set `PYTHONHASHSEED=0` before launching Python for reproducible set iteration in TabICL and TabSwift.

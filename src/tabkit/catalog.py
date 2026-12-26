@@ -100,7 +100,7 @@ def _capabilities(native, estimator, task):
             available.add("fp8_attention")
         if "sdpa" in native["attention_backends"]:
             available.add("sdpa")
-        if set(native["kv_cache_dtypes"]) - {"auto", "native"}:
+        if set(native["kv_cache_formats"]) - {"auto", "native"}:
             available.add("kv_quantization")
         if "cpu_members" in native["cache_devices"]:
             available.add("cpu_members")
@@ -196,9 +196,9 @@ def _attention_info(family):
         "attention_backend_capabilities": {
             name: attention_backend_info(name) for name in names
         },
-        "kv_cache_dtypes": config.kv_cache_dtypes,
+        "kv_cache_formats": config.kv_cache_formats,
         "kv_cache_requires": dict(config.kv_cache_requires),
-        "kv_cache_groups": tuple(groups) if config.kv_cache_dtypes else (),
+        "kv_cache_groups": tuple(groups) if config.kv_cache_formats else (),
     }
 
 

@@ -16,7 +16,7 @@ from torch import Tensor, nn
 
 from ...batching import batch_capacity, chunk_memory_limit, cuda_available_bytes, transformer_workspace_per_token
 from ...fit_offload import FitBuffer, offloading_fit
-from ...context import PreparedContext, icl_cache_mode
+from ...context import PreparedContext, icl_cache_content
 from ...modeling_outputs import FeatureSite
 from ...modeling_utils import TabModel, categorical_mask_for
 from ...nn.attention import configure_attention_layer
@@ -332,7 +332,7 @@ class SeldonBackbone(TabModel):
     def forward(self, x, y, categorical_mask=None):
         """Normalized query representations before the task decoder."""
         return self.network.query_embeddings(
-            x, y, categorical_mask, chunk_size=self.config.query_chunk_size
+            x, y, categorical_mask, chunk_size=self.config.max_query_rows
         )
 
 
@@ -353,21 +353,21 @@ class _SeldonHead(SeldonBackbone):
     def forward(self, x, y, categorical_mask=None):
         return self.network(x, y, categorical_mask=categorical_mask)
 
-    def _cache_mode(self, requested):
+    def _cache_content(self, requested):
         icl = self.network.icl_predictor
         attention = icl.tf_icl.blocks[0].attn
-        return icl_cache_mode(
-            requested, attention.num_heads, icl.kv_heads, kv_dtype=attention.kv_cache_dtype
+        return icl_cache_content(
+            requested, attention.num_heads, icl.kv_heads, kv_format=attention.kv_cache_format
         )
 
-    def encode_support(self, support, labels, categorical_mask=None, *, cache_mode="auto"):
+    def encode_support(self, support, labels, categorical_mask=None, *, cache_content="auto"):
         mask = categorical_mask_for(support, categorical_mask)
-        project_kv = self._cache_mode(cache_mode) == "kv"
+        project_kv = self._cache_content(cache_content) == "kv"
         return mask, self.network.encode_context(support, labels, mask, project_kv=project_kv)
 
     def decode_query(self, query, state):
         mask, context = state
-        return self.network.predict_query(query, context, mask, chunk_size=self.config.query_chunk_size)
+        return self.network.predict_query(query, context, mask, chunk_size=self.config.max_query_rows)
 
     @torch.no_grad()
     def prepare_context(
@@ -378,12 +378,12 @@ class _SeldonHead(SeldonBackbone):
         categorical_columns=None,
         stream_from_cpu=False,
         recipe=None,
-        cache_mode="auto",
+        cache_content="auto",
         max_cache_gb="config",
     ):
         from .processing_seldon import SeldonContext
 
-        mode = self._cache_mode(cache_mode)
+        mode = self._cache_content(cache_content)
         state = SeldonContext(
             self,
             x_context,

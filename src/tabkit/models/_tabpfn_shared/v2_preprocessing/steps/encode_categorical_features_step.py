@@ -127,13 +127,8 @@ def _carry_over_input_feature_metadata(
 ) -> FeatureSchema:
     """Carry per-column input metadata onto the columns that pass through 1:1.
 
-    The output schema is rebuilt from names only (via
-    ``from_only_categorical_indices``), which drops input-derived ``Feature``
-    fields. For columns that map 1:1 back to an input column this re-attaches
-    ``scheduled_gpu_transform`` (so the GPU pipeline still sees its targets) and
-    ``ancestor`` (so e.g. ``passthrough_inf`` can map recorded +/-inf positions
-    onto the output column). Transformed columns (ordinal-encoded categoricals,
-    one-hot expansions) keep neither.
+    Preserve ancestry on passthrough columns so the pipeline can restore
+    infinities. Encoded categories and one-hot features have new values.
 
     When a ``ColumnTransformer`` is used columns are reordered as
     ``[transformer_output, remainder_in_order]`` and only the *remainder* maps
@@ -215,19 +210,7 @@ def _carry_over_group_flag(
 
 
 class EncodeCategoricalFeaturesStep(PreprocessingStep):
-    """Encode categorical features using ordinal or one-hot encoding.
-
-    When using with PreprocessingPipeline, register as a bare step (no modalities):
-        pipeline = PreprocessingPipeline(steps=[EncodeCategoricalFeaturesStep()])
-
-    NOT as a modality-targeted step:
-        pipeline = PreprocessingPipeline(steps=[
-            (EncodeCategoricalFeaturesStep(), {FeatureModality.CATEGORICAL})
-        ])
-
-    This is needed for the pipeline with onehot encoding to work.
-    It will be updated in future versions.
-    """
+    """Encode categorical columns and preserve the other columns in the table."""
 
     no_arithmetic = True
 
@@ -555,15 +538,9 @@ class EncodeCategoricalFeaturesStep(PreprocessingStep):
         For ordinal, numeric, and none encodings this is always 0 (same column count).
         For one-hot encoding the true value depends on data cardinality and cannot be
         determined before fitting, so we still return 0.
-        A warning is emitted upstream when one-hot is combined with feature subsampling.
         """
         del n_samples, feature_schema
         return 0
-
-    @override
-    def has_data_dependent_feature_expansion(self) -> bool:
-        """One-hot encoding creates columns depending on data cardinality."""
-        return self.categorical_transform_name == "onehot"
 
 
 __all__ = [

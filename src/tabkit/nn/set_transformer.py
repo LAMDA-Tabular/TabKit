@@ -79,7 +79,7 @@ class CachedInducedSelfAttentionBlock(InducedSelfAttentionBlock):
         use_cache: bool = False,
         store_cache: bool = True,
     ) -> Tensor:
-        validate_cache_mode(train_size, use_cache, store_cache)
+        validate_cache_usage(train_size, use_cache, store_cache)
         skip = (src == self.skip_value).all(dim=(-2, -1))
         entry = col_cache.kv.get(block_idx) if use_cache else None
         if entry is not None and entry.is_valid():
@@ -96,7 +96,7 @@ class CachedInducedSelfAttentionBlock(InducedSelfAttentionBlock):
         return out.masked_fill_(skip[..., None, None], self.skip_value)
 
 
-def validate_cache_mode(
+def validate_cache_usage(
     train_size: int | None, use_cache: bool, store_cache: bool
 ) -> None:
     if use_cache == store_cache:

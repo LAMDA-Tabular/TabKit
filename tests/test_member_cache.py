@@ -73,13 +73,13 @@ def test_query_slices_reuse_one_group_and_keep_member_order(cached):
 
 
 def test_icl_cache_prefers_smaller_payload_and_skips_reprojection_on_ties():
-    from tabkit.context import icl_cache_mode
+    from tabkit.context import icl_cache_content
 
-    assert icl_cache_mode("auto", 8) == "repr"
-    assert icl_cache_mode("auto", 8, 4) == "kv"
-    assert icl_cache_mode("auto", 8, 1) == "kv"
-    assert icl_cache_mode("auto", 8, kv_dtype="fp8_per_head") == "kv"
-    assert icl_cache_mode("repr", 8, 1) == "repr"
+    assert icl_cache_content("auto", 8) == "repr"
+    assert icl_cache_content("auto", 8, 4) == "kv"
+    assert icl_cache_content("auto", 8, 1) == "kv"
+    assert icl_cache_content("auto", 8, kv_format="fp8_per_head") == "kv"
+    assert icl_cache_content("repr", 8, 1) == "repr"
 
 
 def test_cpu_replay_of_mixed_precision_gpu_cache():
@@ -165,7 +165,7 @@ def test_grouped_predictions_and_cache_roundtrip(task, classes, limit):
     y = np.arange(len(x)) % classes if classes else rng.normal(size=len(x))
     table = TabTask(x, y, x[:3])
     ref = head.predict(table)
-    head.config = replace(config, estimator_batch_size=2)
+    head.config = replace(config, member_batch_size=2)
     grouped = head.predict(table)
     with head.prepare_context(x, y, stream_from_cpu=True) as context:
         groups = {
@@ -517,7 +517,7 @@ def test_kumo_fp8_per_head_cache_survives_host_serialization():
     from tabkit.member_cache import dump_with_member_buffers
     from tabkit.nn.kv_cache import FP8PerHeadTensor
 
-    cfg = KumoConfig(size="medium", kv_cache_dtype="fp8_per_head", **small_kumo_architecture(num_icl_layers=2))
+    cfg = KumoConfig(size="medium", kv_cache_format="fp8_per_head", **small_kumo_architecture(num_icl_layers=2))
     model = KumoForTabClassification(cfg).eval()
     x = np.random.default_rng(317).normal(size=(16, 3))
     with model.prepare_context(x, np.arange(16) % 3, stream_from_cpu=True) as context:

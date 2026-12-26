@@ -174,7 +174,7 @@ def benchmark_model(args):
             raise ValueError("Pass only one of --hub-weights and --weights-dir")
         config["weights"] = hub_weights
     if args.weights_dir:
-        config["weights_dir"] = str(args.weights_dir.expanduser().absolute())
+        config["weights"] = str(args.weights_dir.expanduser().absolute())
     if not args.model_class:
         config["model_name"] = name
     if args.memory_budget_gib is not None:

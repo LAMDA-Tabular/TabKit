@@ -19,7 +19,7 @@ def main():
     slope = np.where(np.arange(len(x)) < 48, 2.0, -2.0)
     y = slope * x[:, 0] + x[:, 1] + rng.normal(scale=0.1, size=len(x))
     window, batch = 24, 6
-    options = dict(task="regression", device=args.device, seed=42, num_estimators=2)
+    options = dict(task="regression", device=args.device, random_state=42, num_estimators=2)
     fixed = tk.AutoModel.from_name(args.model, **options).fit(x[:window], y[:window])
     recent = tk.AutoModel.from_name(args.model, context_selector=tk.RecentContext(window), **options)
     nearest = tk.NearestContext(size=window)

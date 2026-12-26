@@ -35,7 +35,7 @@ def test_tensor_query_contract(tiny_weights, task, name):
 
 
 @pytest.mark.parametrize("name,options", [
-    ("Kumo-Small", {"cache_mode": "repr"}),
+    ("Kumo-Small", {"cache_content": "repr"}),
     ("TabFM", {}),
     ("TabFM", {"forward_numerics": "sdm", "preprocessing": {"backend": "torch"}}),
 ])

@@ -27,7 +27,7 @@ class TabPFNV2Config(TabPFNProcessingConfig):
     embedding_seed: int = 0
     inference_precision: str = "auto"
     inference_config: dict | None = None
-    estimator_batch_size: int = 1
+    member_batch_size: int = 1
 
     @classmethod
     def release_recipe(cls, task):
@@ -43,8 +43,8 @@ class TabPFNV2Config(TabPFNProcessingConfig):
 
     def __post_init__(self):
         super().__post_init__()
-        if self.estimator_batch_size < 1:
-            raise ValueError("estimator_batch_size must be positive")
+        if self.member_batch_size < 1:
+            raise ValueError("member_batch_size must be positive")
         if self.max_num_classes is None:
             object.__setattr__(
                 self, "max_num_classes", 0 if self.task == "regression" else 10

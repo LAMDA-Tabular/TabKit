@@ -17,12 +17,9 @@ from .._numerical_support import HostTabSupport
 
 
 class Member(EnsembleMember):
-    def __setstate__(self, state):
-        super().__setstate__(state)
-        if "method" in self.__dict__:
-            self.view_id = self.__dict__.pop("method")
-        if "mask" in self._buffers:
-            self.register_buffer("categorical_mask", self._buffers.pop("mask"))
+    def __init__(self, index, view_id, offset):
+        super().__init__(index, view_id)
+        self.register_buffer("offset", offset)
 
 
 class TabFMRecipe(nn.Module):
@@ -71,22 +68,14 @@ class TabFMRecipe(nn.Module):
             offsets = target.new_zeros(num)
         fitted = NumericalViews(policy, num, seed=config.seed, share_custom=True).fit(values)
         self.views = fitted.views
-        self.members = nn.ModuleList()
-        for i, view_id in enumerate(fitted.view_ids):
-            member = Member(i, view_id)
-            member.register_buffer("offset", offsets[i])
-            self.members.append(member)
+        self.members = nn.ModuleList(
+            Member(i, view_id, offsets[i]) for i, view_id in enumerate(fitted.view_ids)
+        )
         fit_feature_orders(
             self.members, [categorical_mask] * num, method=config.feature_shuffle,
             max_features=500, generator=gen,
         )
         self._context = values, target
-
-    def __setstate__(self, state):
-        super().__setstate__(state)
-        # Snapshots store named views, indexed views or the fitted processor.
-        if isinstance(self.views, NumericalViews):
-            self.views = self.views.views
 
     def encode(self, frame, device):
         if isinstance(frame, TabTensor):

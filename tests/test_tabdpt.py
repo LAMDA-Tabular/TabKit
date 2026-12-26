@@ -14,7 +14,6 @@ from safetensors.torch import save_file
 from tiny_models import task_factory
 
 import tabkit as tk
-from tabkit.models._tabdpt_shared.table import fit_categories, frame_matrix
 from tabkit.models.tabdpt.configuration_tabdpt import NETWORK_DEFAULTS
 from tabkit.models.tabdpt_v1_3.processing_tabdpt_v1_3 import distribution_statistics
 from tabkit.models._tabdpt_shared.utils import FAISS
@@ -154,32 +153,14 @@ def test_regression_with_one_support_row(name):
             assert np.isfinite(result.quantiles).all()
 
 
-@pytest.mark.parametrize("name", RELEASES)
-def test_legacy_fitted_tabdpt_recipe_retains_category_encoding(name, table):
-    head = native_head(name, tk.AutoModelForTabClassification, num_estimators=1)
-    frame, labels, query, _ = table
-    frame = frame.astype({"group": "category"})
-    query = query.loc[:, frame.columns]
-    legacy = head.table_backend()
-    legacy.categories_ = fit_categories(frame)
-    original_matrix = frame_matrix(frame, legacy.categories_, missing_category_code=np.nan)
-    encoded_labels = np.unique(labels, return_inverse=True)[1]
-    legacy.estimator.fit(X=original_matrix, y=encoded_labels)
-    expected = legacy.predict_proba(query)
-    if name != "TabDPT":
-        legacy.flash_enabled = True
-        del legacy.estimator.flash_enabled
-        vars(legacy.estimator)["use_flash"] = False
+def test_support_vocabulary_handles_unknown_and_missing_categories():
+    from tabkit.models._tabdpt_shared.table import frame_matrix
+    from tabkit.preprocessing.columns import fit_categories
 
-    restored = pickle.loads(pickle.dumps(legacy))
-    category = query.columns.get_loc("group")
-    assert np.isnan(restored.encode(query)[0, category])
-    np.testing.assert_array_equal(restored.predict_proba(query), expected)
-    if name != "TabDPT":
-        assert restored.estimator.flash_enabled
-
-    restored.fit(frame, labels=encoded_labels)
-    assert restored.encode(query)[0, category] == -1
+    frame = pd.DataFrame({"group": pd.Categorical(["east", "west"])})
+    query = pd.DataFrame({"group": ["west", "unknown", None]})
+    categories = fit_categories(frame)
+    np.testing.assert_array_equal(frame_matrix(query, categories).ravel(), [1, -1, -1])
 
 
 @pytest.mark.parametrize("name", RELEASES)
@@ -238,7 +219,7 @@ def test_checkpoint_roundtrip(checkpoint, tmp_path, table, num_classes, block_mo
     if num_classes == 12:
         labels = np.arange(len(frame)) % num_classes
     targets = labels if num_classes else signal
-    model = factory.from_name("TabDPT", model_path=checkpoint, n_estimators=2, device="cpu").fit(frame, targets)
+    model = factory.from_name("TabDPT", weights=checkpoint, n_estimators=2, device="cpu").fit(frame, targets)
     head = factory.from_native_checkpoint("TabDPT", checkpoint, num_estimators=2)
     head.save_pretrained(tmp_path / "saved")
     reloaded = factory.from_pretrained(tmp_path / "saved")
@@ -272,7 +253,7 @@ def test_query_batches_use_fitted_categories(checkpoint, table, task, context_si
     query.iloc[0, query.columns.get_loc("c")] = np.nan
     factory = task_factory(task)
     model = factory.from_name(
-        "TabDPT", model_path=checkpoint, device=device,
+        "TabDPT", weights=checkpoint, device=device,
         n_estimators=2, context_size=context_size, use_flash=False, cuda_autocast=False,
     )
     targets = labels if task == "classification" else signal
@@ -335,7 +316,7 @@ def test_ensemble_reuses_neighbors_only_within_a_prediction(
     frame, labels, query, signal = table
     factory = task_factory(task)
     model = factory.from_name(
-        "TabDPT", model_path=checkpoint, device="cpu", n_estimators=3,
+        "TabDPT", weights=checkpoint, device="cpu", n_estimators=3,
         context_size=16, inf_batch_size=2,
     ).fit(frame, labels if task == "classification" else signal)
     predict = model.predict_proba if task == "classification" else model.predict
@@ -384,7 +365,7 @@ def test_checkpoint_and_fitted_support(name, classes, device, tmp_path, block_mo
     save_file(network.state_dict(), checkpoint, metadata={"cfg": json.dumps(defaults)})
     model = factory.from_name(
         name,
-        model_path=checkpoint,
+        weights=checkpoint,
         device=device,
         n_estimators=2,
         # The bare task head below uses the FP32 release path.

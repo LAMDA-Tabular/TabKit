@@ -44,7 +44,7 @@ _RELEASE_FORMATS = {
     "fp8": "fp8_per_member",
     "adaptive": "int8_per_member",
 }
-TABPFN_KV_CACHE_DTYPES = RegisteredKVFormats(*_RELEASE_FORMATS)
+TABPFN_KV_CACHE_FORMATS = RegisteredKVFormats(*_RELEASE_FORMATS)
 
 
 def _concat_query_scales(entries):
@@ -74,7 +74,7 @@ def cache_precision_options(selection, device):
     if dtype == FP8_KV_DTYPE and torch.device(device).type == "mps":
         raise ValueError("FP8 KV storage requires a device with float8 casts")
     return dict(
-        kv_cache_dtype=dtype,
+        kv_storage_dtype=dtype,
         kv_cache_per_head=fmt == "fp8_per_head",
         kv_cache_follows_attention_grid=precision == "adaptive",
         quantize_context=precision in MEMBER_KV_DTYPES,
@@ -85,7 +85,7 @@ def context_cache_format(options):
     """Return the common format to apply before attention, or None for release behavior."""
     if fmt := getattr(options, "kv_cache_format", None):
         return fmt
-    dtype = getattr(options, "kv_cache_dtype", None)
+    dtype = getattr(options, "kv_storage_dtype", None)
     if dtype == FP8_KV_DTYPE and getattr(options, "kv_cache_per_head", False):
         return "fp8_per_head"
     if getattr(options, "quantize_context", False):
@@ -100,7 +100,7 @@ def finish_layer_cache(entry, options, site):
     if isinstance(entry, QuantizedKVCacheEntry):
         return entry, entry.source_dtype
     return entry.at_storage_dtype(
-        getattr(options, "kv_cache_dtype", None),
+        getattr(options, "kv_storage_dtype", None),
         per_head=getattr(options, "kv_cache_per_head", False),
         follow_grid=getattr(options, "kv_cache_follows_attention_grid", False),
         site=site,

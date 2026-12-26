@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from typing import Literal
 
 import numpy as np
@@ -118,8 +117,7 @@ class NoriBudget:
         default) and linear in total VRAM, so e.g. a 140GB H200 gets ~11.7M
         without manual tuning. Apple MPS uses Metal's recommended maximum
         working-set size. Falls back to the 2M floor on CPU or if the device
-        cannot be queried. Overridden by
-        SYNTHEFY_MAX_ELEMENTS_BUDGET when that env var is set.
+        cannot be queried.
         """
         base = 2_000_000
         total_gb = self.total_vram_gb()
@@ -127,74 +125,10 @@ class NoriBudget:
             return max(base, int(base * (total_gb / 24.0)))
         return base
 
-    def budget_n_features(self, x_train: np.ndarray) -> int:
-        """The feature count :meth:`max_context_rows` divides the budget by.
-
-        Public because it is the expensive, *table-derived* half of that arithmetic and
-        a caller re-checking the window every call should not repay it: detecting the
-        binary columns costs a float64 copy of the whole table and a ``np.unique`` per
-        column (~5s on 1M x 130). It depends only on ``inference_config`` and the
-        values in ``x_train``, so it is fixed for the life of a fit, while callers may
-        change the element budget between predictions. Cache this, pass it back to
-        :meth:`max_context_rows`, and drop it on re-``fit``.
-        """
-        x_train = np.asarray(x_train)
-        n_features = x_train.shape[1] if x_train.ndim > 1 else 1
-        return self.effective_features(n_features, x_train)
-
-    def max_context_rows(self, x_train: np.ndarray, *, budget_n_features: int | None = None) -> int:
-        """Context rows one call can take for this table before subsampling engages.
-
-        Mirrors the budget arithmetic in :meth:`_predict_reg_single` exactly: returns
-        ``len(x_train)`` when the whole context already fits the element budget, and
-        otherwise the same ``max_train_samples`` that path would trim it to.
-
-        Exists so a large-context policy (:mod:`tabkit.models.nori.execution.large_context`) can size its
-        shared context to the budget that would otherwise have cut it, instead of
-        guessing a window and being silently subsampled underneath. Read-only: it
-        resolves the budget but predicts nothing and changes no state.
-
-        Args:
-            x_train: the full context matrix, for its row and feature counts (the
-                feature count is the post-``HighDimFeatureSelector`` one, and detecting
-                that needs the values, not just the shape).
-            budget_n_features: a previously computed :meth:`budget_n_features` for this
-                same table, to skip re-deriving it. ``None`` derives it here.
-
-        Returns:
-            Rows per call, at least 10 -- the same floor ``_predict_reg_single`` uses.
-        """
-        x_train = np.asarray(x_train)
-        # The budget is resolved on every call, never cached: it follows `memory_policy`
-        # (re-declared per call) or the default derived from the device's total VRAM.
-        budget = self.max_elements()
-        if budget_n_features is None:
-            budget_n_features = self.budget_n_features(x_train)
-        if (len(x_train) + 1) * budget_n_features <= budget:
-            return len(x_train)
-        return max(10, budget // (2 * budget_n_features))
-
     def max_elements(self) -> int:
-        """Per-forward element budget: the policy's value, else the VRAM-aware default.
-
-        Single source of truth shared by the predict (``_predict_reg_single``) and
-        embedding (``get_embeddings``) paths, which had duplicated — and drifted on
-        — this resolution. Routed through :class:`MemoryPolicy` so
-        ``memory_policy={"elements_budget": N}`` and the legacy
-        ``SYNTHEFY_MAX_ELEMENTS_BUDGET`` land in the same place; this budget is
-        upstream of the cache knobs, since the cached path engages only when the
-        query set exceeds the chunk size it implies.
-        """
+        """Use the explicit element budget or derive one from the device."""
         budget = self.policy().elements_budget
-        if budget is not None:
-            return int(budget)
-        # Legacy, still supported: SYNTHEFY_MAX_ELEMENTS_BUDGET shipped on main long
-        # before this policy existed, is documented in public/README.md, and is how
-        # the eval CLI's --max-elements-budget reaches inference
-        # (evaluation/cli.py sets it, evaluation/harness.py records it). It is NOT
-        # part of the MemoryPolicy surface; prefer memory_policy={"elements_budget": N}.
-        env_budget = os.environ.get("SYNTHEFY_MAX_ELEMENTS_BUDGET")
-        return int(env_budget) if env_budget else self._default_max_elements_budget()
+        return self._default_max_elements_budget() if budget is None else int(budget)
 
     #: Set by ``predict`` to the resolved :class:`MemoryPolicy` for the last call (as
     #: ``model_dump()``): which ladder rung ran, the precision chosen, the budgets
@@ -335,61 +269,7 @@ class NoriBudget:
         return final_policy
 
     def policy(self) -> MemoryPolicy:
-        """This predictor's :class:`MemoryPolicy`.
-
-        No environment variables feed the policy: it is configured through
-        ``NoriPredictor(memory_policy=...)`` alone. The two env vars still honoured are
-        pre-existing, shipped, and documented in ``public/README.md`` — the
-        ``SYNTHEFY_DISABLE_CACHED_INFERENCE`` / ``SYNTHEFY_ENABLE_CACHED_INFERENCE``
-        kill switches, applied here because an operator must be able to turn the
-        cached path off in production without a redeploy.
-
-        Returns:
-            The still-unresolved policy for this predictor.
-
-        Raises:
-            RuntimeError: if an explicit streamed-context request conflicts with
-                a cache kill switch, or if ``SYNTHEFY_CACHE_MAX_GB`` is set. The
-                latter shipped with a different meaning (skip the cache above a
-                full-precision footprint), so silently translating it could turn a
-                working job into an OOM.
-        """
-        if os.environ.get("SYNTHEFY_CACHE_MAX_GB") is not None:
-            raise RuntimeError(
-                "SYNTHEFY_CACHE_MAX_GB is no longer supported. It used to SKIP the "
-                "KV cache when the full-precision footprint exceeded it; the cache "
-                "is now OFFLOADED to host RAM instead of skipped, so the old value "
-                "does not translate. Use memory_policy={'gpu_budget_frac': 0.4} for a share "
-                "of VRAM (portable across GPUs) or "
-                "memory_policy={'gpu_budget_absolute_gb': N} for a hard cap on a "
-                "co-tenanted GPU. Unset the variable to continue."
-            )
-        policy = MemoryPolicy.coerce(self.memory_policy)
-        disabled = (
-            os.environ.get("SYNTHEFY_DISABLE_CACHED_INFERENCE", "0") == "1"
-            or os.environ.get("SYNTHEFY_ENABLE_CACHED_INFERENCE", "1") != "1"
-        )
-        if disabled and policy.stream_context:
-            raise RuntimeError(
-                "stream_context=True cannot run while cached inference is disabled "
-                "by SYNTHEFY_DISABLE_CACHED_INFERENCE=1 or "
-                "SYNTHEFY_ENABLE_CACHED_INFERENCE!=1. Remove the kill switch or "
-                "disable stream_context explicitly; Nori will not silently use "
-                "no_cache/plain_loop or subsample rows."
-            )
-        if disabled and policy.cache:
-            logger.info("Nori KV cache disabled by environment kill switch")
-            # Rebuild rather than model_copy(cache=False): flipping cache off while the
-            # caller's cache-only levers are still set is precisely the state rule 1
-            # rejects, and model_copy would smuggle it past validation -- the
-            # inconsistency this branch removed everywhere else. Carry over only the
-            # settings that still mean something without a cache.
-            policy = MemoryPolicy(
-                cache=False,
-                elements_budget=policy.elements_budget,
-                allow_subsample=policy.allow_subsample,
-            )
-        return policy
+        return MemoryPolicy.coerce(self.memory_policy)
 
     def total_vram_gb(self) -> float | None:
         """Accelerator memory in GiB for this predictor, or None if unknowable.
@@ -410,9 +290,8 @@ class NoriBudget:
         return None
 
     @staticmethod
-    def query_chunk_size(max_elements: int, budget_n_features: int, n_train: int) -> int:
+    def query_batch_size(max_elements: int, budget_n_features: int, n_train: int) -> int:
         """Query rows per forward so ``(n_train + chunk) * budget_n_features``
-        stays within ``max_elements``; floored at 256. Shared by predict and
-        ``get_embeddings`` so the chunking formula cannot drift between them.
+        stays within ``max_elements``; with a floor of 256 rows.
         """
         return max(256, (max_elements // max(budget_n_features, 1)) - n_train)

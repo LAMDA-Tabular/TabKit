@@ -10,13 +10,22 @@ from torch import Tensor
 from ..nn.cache import BlockCache
 
 
-def cache_sizes(model, rows: int, features: int, device: torch.device, *, weighted: bool, cache_mode="kv") -> tuple[int, int, int]:
+def prediction_cache_elements(rows: int, width: int, depth: int, cache_content: str) -> int:
+    """Each layer stores one input representation or two projected tensors."""
+    return rows * width * depth * (1 if cache_content == "repr" else 2)
+
+
+def cache_sizes(
+    model, rows: int, features: int, device: torch.device, *, weighted: bool, cache_content="kv"
+) -> tuple[int, int, int]:
     """Size the column, prediction and ECDF state for one native member."""
     config = model.config
     latents = model.columns.layers[0].latents.shape[0]
     column = 2 * features * latents * config.width * config.column_depth * torch.float32.itemsize
     itemsize = torch.float16.itemsize if device.type == "cuda" else torch.float32.itemsize
-    prediction = (1 if cache_mode == "repr" else 2) * rows * config.prediction_width * config.prediction_depth * itemsize
+    prediction = prediction_cache_elements(
+        rows, config.prediction_width, config.prediction_depth, cache_content
+    ) * itemsize
     ranks = rows * features * torch.float32.itemsize
     if weighted:
         ranks += (rows + 1) * features * torch.int64.itemsize

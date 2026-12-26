@@ -1,7 +1,6 @@
 """Shared transform selection, member reduction and native checkpoint entry points."""
 
 import os
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -418,17 +417,17 @@ def test_lightpfn_member_groups_apply_temperature_once(average):
 
 
 @pytest.mark.parametrize(
-    "name,var,option",
+    "name,var",
     [
-        ("Kumo-Small", "KUMO", "weights_path"),
-        ("TabICLv2", "TABICL", "model_path"),
-        ("Seldon-Mini", "SELDON_MINI", "model_path"),
+        ("Kumo-Small", "KUMO"),
+        ("TabICLv2", "TABICL"),
+        ("Seldon-Mini", "SELDON_MINI"),
     ],
 )
 @pytest.mark.parametrize(
     "task,backend", [("classification", "sklearn"), ("regression", "torch")]
 )
-def test_release_with_common_options(name, var, option, task, backend):
+def test_release_with_common_options(name, var, task, backend):
     cls = task == "classification"
     path = os.getenv(
         var + "_WEIGHTS"
@@ -466,13 +465,9 @@ def test_release_with_common_options(name, var, option, task, backend):
     x, q = frame[:60], frame[60:]
     y = np.arange(60) % 3 if cls else rng.standard_normal(60)
     members = 4
-    counts = (
-        {"n_estimators": members, "batch_size": 2, "random_state": 42}
-        if var == "TABICL"
-        else {"num_estimators": members, "estimator_batch_size": 2, "seed": 42}
-    )
     est = factory.from_name(
-        name, device="cpu", **{option: path}, **counts, **family_opts, **options
+        name, device="cpu", weights=path, num_estimators=members,
+        member_batch_size=2, seed=42, **family_opts, **options
     ).fit(x, y)
     head, plan = tk.load_inference_head(
         name,
@@ -481,7 +476,7 @@ def test_release_with_common_options(name, var, option, task, backend):
         num_classes=3 if cls else 0,
         num_estimators=members,
         member_batch_size=2,
-        weights_dir=Path(path).parent.parent if var == "KUMO" else path,
+        weights=path,
         seed=42,
         **options,
     )

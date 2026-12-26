@@ -60,7 +60,7 @@ def _inference_settings(head, context, cache_device, plan):
     config = getattr(head, "config", None)
     if plan is None:
         # Ordinary model-defined batching may only be known inside the family.
-        group = getattr(config, "estimator_batch_size", None)
+        group = getattr(config, "member_batch_size", None)
         group = group if isinstance(group, int) else None
         transfer = None
         if context is not None and cache_device == "cpu_members":
@@ -81,7 +81,7 @@ def _inference_settings(head, context, cache_device, plan):
         cache_device=cache_device,
         num_estimators=getattr(config, "num_estimators", None),
         cache_traversal=getattr(context, "cache_traversal", None),
-        kv_cache_dtype=getattr(config, "kv_cache_dtype", "native"),
+        kv_cache_format=getattr(config, "kv_cache_format", "native"),
         attention_backend=getattr(config, "attention_backend", None),
         fp8_min_context=getattr(config, "fp8_min_context", None),
         fp8_query_scaling=getattr(config, "fp8_query_scaling", None),

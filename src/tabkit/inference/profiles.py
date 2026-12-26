@@ -7,7 +7,7 @@ from importlib.resources import files
 
 from ..auto import native_family
 from ..compilation import CompileConfig
-from ..configuration import rename_options, resolve_view_recipe
+from ..configuration import normalize_inference_options, resolve_view_recipe
 from ..context import CONTEXT_METHODS
 from ..nn._backends import FUSION_OPTIONS, operator_defaults
 from ..nn.attention import FP8_QUERY_SCALING, group_setting, resolve_kv_policy, uses_support_query_scale
@@ -18,14 +18,14 @@ from .presets import inference_preset
 _PROFILE_OPTIONS = {
     "offload",
     "cache_device",
-    "cache_mode",
+    "cache_content",
     "column_types",
     "query_batch_size",
     "validation_query_batch_size",
     "num_estimators",
     "member_batch_size",
     "attention_backend",
-    "kv_cache_dtype",
+    "kv_cache_format",
     "cache_traversal",
     "fp8_min_context",
     "fp8_query_scaling",
@@ -44,6 +44,7 @@ _PROFILE_OPTIONS = {
     "random_state",
 }
 _RECIPE_FIELDS = _PROFILE_OPTIONS | {
+    "benchmark_random_state",
     "custom_processing",
     "member_options",
     "alternate_forward",
@@ -161,7 +162,13 @@ def _profile_fields(family, *, benchmark):
     )
     if benchmark and preset.benchmark_context_sampling:
         defaults["member_options"] = {"context_sampling": preset.benchmark_context_sampling}
-    return defaults | _RECIPES[family.catalog_name]
+    fields = defaults | _RECIPES[family.catalog_name]
+    benchmark_seed = fields.pop("benchmark_random_state", None)
+    if not benchmark:
+        fields.setdefault("random_state", 0)
+    elif benchmark_seed is not None:
+        fields["random_state"] = benchmark_seed
+    return fields
 
 
 def _resolve_traversal(family, recipe):
@@ -185,7 +192,7 @@ def profile_info(family):
         "validation_context",
         "refit_context",
         "cache_device",
-        "cache_mode",
+        "cache_content",
         "cache_traversal",
         "member_batch_size",
         "refit_member_batch_size",
@@ -341,21 +348,12 @@ def _resolve(name, family, recipe, overrides):
                 f"{name} requires {numerics} numerics for custom processing"
             )
         recipe.update(custom)
-    mode = overrides.get("cache_mode", recipe.get("cache_mode"))
+    mode = overrides.get("cache_content", recipe.get("cache_content"))
     if mode is not None and (
-        "cache_mode" not in recipe or mode not in ("auto", "kv", "repr")
+        "cache_content" not in recipe or mode not in ("auto", "kv", "repr")
     ):
-        raise ValueError(f"{name} does not support cache_mode={mode!r}")
-    if overrides.get("seed") is None:
-        overrides.pop("seed", None)
-    overrides = rename_options(
-        overrides,
-        {
-            "n_estimators": "num_estimators",
-            "seed": "random_state",
-            "estimator_batch_size": "member_batch_size",
-        },
-    )
+        raise ValueError(f"{name} does not support cache_content={mode!r}")
+    overrides = normalize_inference_options(overrides)
     unknown = overrides.keys() - _PROFILE_OPTIONS
     if unknown:
         raise ValueError(f"Unknown profile options: {sorted(unknown)}")
@@ -426,23 +424,23 @@ def _resolve(name, family, recipe, overrides):
             raise ValueError(
                 f"fp8_query_scaling requires attention_backend='fp8' and one of {FP8_QUERY_SCALING}"
             )
-        if "kv_cache_dtype" in recipe and not hasattr(family.config, "kv_cache_dtype"):
-            raise ValueError(f"{name} does not support kv_cache_dtype")
+        if "kv_cache_format" in recipe and not hasattr(family.config, "kv_cache_format"):
+            raise ValueError(f"{name} does not support kv_cache_format")
         if "fp8_min_context" in recipe and (
             not family.config.fp8_attention_groups or recipe["fp8_min_context"] < 1
         ):
             raise ValueError(
                 "fp8_min_context requires a positive threshold and a family supporting FP8 attention"
             )
-        if "kv_cache_dtype" in recipe:
-            selection = resolve_kv_policy(recipe["kv_cache_dtype"], attention)
-            recipe["kv_cache_dtype"] = selection
+        if "kv_cache_format" in recipe:
+            selection = resolve_kv_policy(recipe["kv_cache_format"], attention)
+            recipe["kv_cache_format"] = selection
             if (
-                recipe.get("cache_mode") == "repr"
+                recipe.get("cache_content") == "repr"
                 and group_setting(selection, "icl") != "native"
             ):
-                raise ValueError("ICL KV quantization requires cache_mode='kv'")
-            family.config.validate_kv_cache_dtype(selection)
+                raise ValueError("ICL KV quantization requires cache_content='kv'")
+            family.config.validate_kv_cache_format(selection)
             family.config.check_kv_recipe(selection, recipe)
             formats = (
                 selection.values() if isinstance(selection, dict) else (selection,)
@@ -463,14 +461,14 @@ def profile_context(recipe, phase):
     if mode == "cache" and recipe.get("offload"):
         result["offload"] = recipe["offload"]
     if phase == "refit" and "refit_member_batch_size" in recipe:
-        result["estimator_batch_size"] = recipe["refit_member_batch_size"]
+        result["member_batch_size"] = recipe["refit_member_batch_size"]
     if phase == "refit" and "refit_context_options" in recipe:
         result["context_options"] = recipe["refit_context_options"]
-    if phase == "refit" and "cache_mode" in recipe:
+    if phase == "refit" and "cache_content" in recipe:
         result["context_options"] = {
             **recipe.get("context_options", {}),
             **result.get("context_options", {}),
-            "cache_mode": recipe["cache_mode"],
+            "cache_content": recipe["cache_content"],
         }
     return result
 
@@ -483,7 +481,7 @@ def profile_parameters(recipe):
             "attention_backend",
             "member_config",
             "cache_traversal",
-            "kv_cache_dtype",
+            "kv_cache_format",
             "fp8_min_context",
             "fp8_query_scaling",
             *FUSION_OPTIONS,
@@ -507,7 +505,7 @@ def profile_parameters(recipe):
     return {
         **settings,
         "num_estimators": recipe["num_estimators"],
-        "estimator_batch_size": recipe["member_batch_size"],
+        "member_batch_size": recipe["member_batch_size"],
         "cache_device": recipe["cache_device"],
         "column_types": recipe.get("column_types", "model"),
         "family_context_sampling": recipe.get("family_context_sampling", True)

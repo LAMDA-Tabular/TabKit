@@ -70,11 +70,11 @@ def test_member_cache_options_reach_tabarena_recipe(arena_model):
     config = arena_model(
         "Kumo-Small",
         member_options={"feature_shuffle": "random"},
-        kv_cache_dtype="fp8_per_head",
+        kv_cache_format="fp8_per_head",
         cache_traversal="member_first",
         query_batch_size=32,
     ).manual_configs[0]
-    assert config["kv_cache_dtype"] == "fp8_per_head"
+    assert config["kv_cache_format"] == "fp8_per_head"
     assert config["member_config"] == {"feature_shuffle": "random", "context_sampling": "balanced_permutation"}
     assert config["cache_traversal"] == "member_first"
     assert config["ag.refit_hyperparameters"]["ag.max_batch_size"] == 32
@@ -82,36 +82,36 @@ def test_member_cache_options_reach_tabarena_recipe(arena_model):
         arena_model(
             "Kumo-Small", backend="official", member_options={"feature_shuffle": "random"}
         )
-    selected = arena_model("TabPFN-3.5-Fast", kv_cache_dtype="int8").manual_configs[0]
-    assert selected["kv_cache_dtype"] == "int8"
+    selected = arena_model("TabPFN-3.5-Fast", kv_cache_format="int8").manual_configs[0]
+    assert selected["kv_cache_format"] == "int8"
     assert selected["cache_traversal"] == "member_first"
     for name in ("Lattice-tiny", "TabPFN-3.5-Fast"):
         default = arena_model(name).manual_configs[0]
         external = arena_model(name, cache_traversal="query_first").manual_configs[0]
         assert default["cache_traversal"] == "member_first"
         assert external == default | {"cache_traversal": "query_first"}
-    with pytest.raises(ValueError, match="requires cache_mode"):
-        arena_model("TabPFN-3.5-Fast", cache_mode="repr", kv_cache_dtype="int8")
-    assert arena_model("TabPFN-3", kv_cache_dtype="fp8").manual_configs[0]["kv_cache_dtype"] == "fp8"
+    with pytest.raises(ValueError, match="requires cache_content"):
+        arena_model("TabPFN-3.5-Fast", cache_content="repr", kv_cache_format="int8")
+    assert arena_model("TabPFN-3", kv_cache_format="fp8").manual_configs[0]["kv_cache_format"] == "fp8"
     grouped = name_or_mapping('{"row_embedding":"fp8_per_head"}')
-    assert arena_model("TabICLv2", kv_cache_dtype=grouped).manual_configs[0]["kv_cache_dtype"] == grouped
+    assert arena_model("TabICLv2", kv_cache_format=grouped).manual_configs[0]["kv_cache_format"] == grouped
     with pytest.raises(ValueError, match="forward_numerics"):
-        arena_model("TabFM", kv_cache_dtype=grouped)
+        arena_model("TabFM", kv_cache_format=grouped)
     with pytest.raises(ValueError, match="Unknown KV cache layer"):
-        arena_model("TabICLv2", kv_cache_dtype={"typo": "native"})
-    with pytest.raises(ValueError, match="does not support kv_cache_dtype"):
-        arena_model("EXAONE-Tabular", kv_cache_dtype="fp8_per_head")
+        arena_model("TabICLv2", kv_cache_format={"typo": "native"})
+    with pytest.raises(ValueError, match="does not support kv_cache_format"):
+        arena_model("EXAONE-Tabular", kv_cache_format="fp8_per_head")
 
 
 def _check_cache_overrides(arena_model, name, native, params, recipe):
-    if "cache_mode" in recipe:
+    if "cache_content" in recipe:
         refit = params["ag.refit_hyperparameters"]
         options = refit["context_options"]
-        assert options["cache_mode"] == "auto"
+        assert options["cache_content"] == "auto"
         for mode in ("kv", "repr"):
-            selected = arena_model(name, cache_mode=mode).manual_configs[0]
+            selected = arena_model(name, cache_content=mode).manual_configs[0]
             # Switching cache content must leave the prediction recipe intact.
-            expected = refit | {"context_options": options | {"cache_mode": mode}}
+            expected = refit | {"context_options": options | {"cache_content": mode}}
             assert selected == params | {"ag.refit_hyperparameters": expected}
 
     if "fp8" in native["attention_backends_by_group"].get("icl", ()) and not native["kv_cache_requires"]:
@@ -119,9 +119,9 @@ def _check_cache_overrides(arena_model, name, native, params, recipe):
         selected = arena_model(name, attention_backend=attention).manual_configs[0]
         assert selected["attention_backend"] == attention
         assert selected["fp8_query_scaling"] == "support" and selected["fp8_min_context"] == 8193
-        assert "kv_cache_dtype" not in selected
-        automatic = arena_model(name, attention_backend=attention, kv_cache_dtype="auto")
-        assert automatic.manual_configs[0]["kv_cache_dtype"] == "fp8_per_head_centered"
+        assert "kv_cache_format" not in selected
+        automatic = arena_model(name, attention_backend=attention, kv_cache_format="auto")
+        assert automatic.manual_configs[0]["kv_cache_format"] == "fp8_per_head_centered"
 
 
 @pytest.mark.parametrize("name", list_models(interface="native"))
@@ -159,8 +159,8 @@ def test_profile_reaches_validation_warmup_and_refit(arena_model, name):
         "auto" if independent else None
     )
     assert params["family_context_sampling"]
-    assert params["estimator_batch_size"] == recipe["member_batch_size"]
-    assert refit["estimator_batch_size"] == recipe.get(
+    assert params["member_batch_size"] == recipe["member_batch_size"]
+    assert refit["member_batch_size"] == recipe.get(
         "refit_member_batch_size", recipe["member_batch_size"]
     )
     assert validation["defer_preprocessing"] == (recipe["validation_context"] == "raw")
@@ -192,7 +192,7 @@ def test_profile_reaches_validation_warmup_and_refit(arena_model, name):
             assert forced[key] == "torch"
     if "refit_member_batch_size" in recipe:
         fixed = arena_model(name, member_batch_size=2).manual_configs[0]
-        assert (fixed | fixed["ag.refit_hyperparameters"])["estimator_batch_size"] == 2
+        assert (fixed | fixed["ag.refit_hyperparameters"])["member_batch_size"] == 2
 
 
 class _SmallTableContext(ManagedCache):
@@ -217,10 +217,10 @@ class _SmallTableHead(SupportSetPredictionMixin, TabModel):
         super().__init__(config)
         self.weight = torch.nn.Parameter(torch.zeros(()), requires_grad=False)
 
-    def prepare_support(self, x, y, *, categorical_columns=None, recipe="official", query_chunk_size=None):
+    def prepare_support(self, x, y, *, categorical_columns=None, recipe="official", max_query_rows=None):
         return PreparedContext(_SmallTableContext(), owner=self, kind="support", rows=len(x))
 
-    def prepare_context(self, x, y, *, categorical_columns=None, recipe="official", stream_from_cpu=False, query_chunk_size=None):
+    def prepare_context(self, x, y, *, categorical_columns=None, recipe="official", stream_from_cpu=False, max_query_rows=None):
         return PreparedContext(_SmallTableContext(), owner=self, kind="kv", rows=len(x))
 
 
@@ -252,7 +252,7 @@ def test_new_family_small_table_bag_refit(arena_model, monkeypatch, tmp_path, na
     transform = {"Nori": "standard", "SAP-RPT-OSS": "asinh"}.get(name)
     model = arena_model(name, weights_dir=weights, target_transform=transform)
     hp = model.manual_configs[0]
-    assert hp["estimator_batch_size"] is None
+    assert hp["member_batch_size"] is None
     assert "preprocessing" not in hp and "postprocessing" not in hp
     data = pd.DataFrame({"value": np.linspace(-1, 1, 32)})
     query = pd.DataFrame({"value": [-0.8, -0.2, 0.3, 0.9]})
@@ -345,7 +345,7 @@ def test_lattice_official_scheduler_receives_the_member_override(arena_model):
     cfg = arena_model(
         "Lattice-tiny", member_batch_size=2, num_estimators=3
     ).manual_configs[0]
-    assert cfg["context_options"]["batch_size"] == cfg["estimator_batch_size"] == 2
+    assert cfg["context_options"]["batch_size"] == cfg["member_batch_size"] == 2
     assert cfg["num_estimators"] == 3 and cfg["warmup_hyperparameters"]["num_estimators"] == 1
 
 
@@ -387,7 +387,7 @@ def test_experiment_yaml_and_overrides(arena_model, selection):
     )
     assert hp["preprocessing"]["transforms"] == ["identity"]
     assert hp["postprocessing"]["temperature"] == 1.25
-    assert hp["estimator_batch_size"] == 2 and hp["ag_args_fit"]["max_batch_size"] == 10
+    assert hp["member_batch_size"] == 2 and hp["ag_args_fit"]["max_batch_size"] == 10
     assert hp["ag.refit_hyperparameters"]["ag.max_batch_size"] == 20
 
 
@@ -438,7 +438,7 @@ def test_default_processing_reaches_prediction(arena_model, name, phase, tmp_pat
     resolver = importlib.import_module(f"tabkit.models.{key}.inference")
     checkpoint = tmp_path / resolver.FILENAME
     torch.save({"config": arch, "state_dict": state}, checkpoint)
-    params["weights_dir"] = str(tmp_path)
+    params["weights"] = str(tmp_path)
     model = profile.model_cls(
         path=str(tmp_path), name=phase, problem_type="binary", hyperparameters=params
     )
@@ -474,7 +474,7 @@ def test_named_table_profile_matches_refit_and_trace(
 
     options = dict(
         num_estimators=4, member_batch_size=2, query_batch_size=3,
-        cache_device=policy, cache_mode=mode, cache_traversal=traversal,
+        cache_device=policy, cache_content=mode, cache_traversal=traversal,
     )
     if policy != "cpu_members":
         options["column_types"] = "category_codes"

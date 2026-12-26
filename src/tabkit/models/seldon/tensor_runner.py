@@ -9,7 +9,7 @@ from torch.utils._pytree import tree_leaves
 class SeldonRunner:
     def __init__(self, network, config):
         self.model = network
-        self.query_chunk_size = config.query_chunk_size
+        self.max_query_rows = config.max_query_rows
         self.budget = (
             None if config.max_cache_gb is None else config.max_cache_gb * 2**30
         )
@@ -58,7 +58,7 @@ class SeldonRunner:
         if context is None:
             context = self.model.encode_context(*state["raw"], mask)
         out = self.model.predict_query(
-            x, context, mask, chunk_size=self.query_chunk_size
+            x, context, mask, chunk_size=self.max_query_rows
         )
         if book is not None:
             out = out.unflatten(0, (book.size(0), members))

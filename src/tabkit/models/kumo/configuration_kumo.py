@@ -44,7 +44,7 @@ class KumoConfig(FP8ICLConfigMixin, MemberSamplingMixin, MemberwiseConfig):
     model_type = "kumo"
     rmsnorm_backend: str = "torch"
     size: str = "small"
-    estimator_batch_size: int = 1
+    member_batch_size: int = 1
     readout: str = "concat"
     cell_channels: int | None = None
     icl_channels: int | None = None
@@ -85,8 +85,8 @@ class KumoConfig(FP8ICLConfigMixin, MemberSamplingMixin, MemberwiseConfig):
             raise ValueError("max_features must be positive")
         if self.feature_shuffle not in ("latin", "random", "none"):
             raise ValueError("feature_shuffle must be latin, random or none")
-        if type(self.estimator_batch_size) is not int or self.estimator_batch_size < 1:
-            raise ValueError("estimator_batch_size must be a positive integer")
+        if type(self.member_batch_size) is not int or self.member_batch_size < 1:
+            raise ValueError("member_batch_size must be a positive integer")
         if self.size not in _PRESETS:
             raise ValueError(
                 f"Unknown Kumo size {self.size!r}, expected one of {tuple(_PRESETS)}"

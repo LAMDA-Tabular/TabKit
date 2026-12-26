@@ -17,7 +17,7 @@ def _warmup(problem_type, params):
         return
     from .ensemble.warmup import warmup
 
-    source = params.get("weights") or params.get("weights_dir")
+    source = params.get("weights")
     release = preset()
     kwargs = {}
     for task, role in (("classification", "classifier"), ("regression", "regressor")):

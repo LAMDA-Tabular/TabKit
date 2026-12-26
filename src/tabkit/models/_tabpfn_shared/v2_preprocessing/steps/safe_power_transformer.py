@@ -241,11 +241,6 @@ class SafePowerTransformer(_SafePowerTransformer):
         super().__init__(method=method, standardize=standardize, copy=copy)
         self.relative_to_geometric_mean = relative_to_geometric_mean
 
-    def __setstate__(self, state: dict) -> None:
-        super().__setstate__(state)
-        # An instance pickled before the option existed lacks the attribute.
-        self.__dict__.setdefault("relative_to_geometric_mean", False)
-
     def _is_centered(self) -> bool:
         return self.relative_to_geometric_mean and self.method == "yeo-johnson"
 

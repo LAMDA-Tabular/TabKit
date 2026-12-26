@@ -4,14 +4,14 @@ from dataclasses import dataclass, field
 from math import isfinite
 from typing import ClassVar
 
-from ...configuration import MemberSamplingMixin, MemberwiseConfig
+from ...configuration import QueryRowLimitMixin, MemberSamplingMixin, MemberwiseConfig
 from ...nn.attention import FP8ICLConfigMixin
 from ...preprocessing.context import DEFAULT_MEMBER_ROWS
 from .inference import REVISIONS
 
 
 @dataclass(frozen=True, kw_only=True)
-class SeldonConfig(FP8ICLConfigMixin, MemberSamplingMixin, MemberwiseConfig):
+class SeldonConfig(QueryRowLimitMixin, FP8ICLConfigMixin, MemberSamplingMixin, MemberwiseConfig):
     member_choices = {
         "class_shuffle": {"shift": True, "none": False},
         "feature_shuffle": {"latin": "latin", "random": "random", "none": None},
@@ -27,8 +27,9 @@ class SeldonConfig(FP8ICLConfigMixin, MemberSamplingMixin, MemberwiseConfig):
     rmsnorm_backend: str = "torch"
     size: str = "seldon"
     architecture: dict = field(default_factory=dict)
-    estimator_batch_size: int | str | None = "auto"
-    query_chunk_size: int = 8192
+    member_batch_size: int | str | None = "auto"
+    attention_chunk_size: int = 8192
+    max_query_rows: int = 8192
     max_context_size: int = DEFAULT_MEMBER_ROWS
     max_cache_gb: float | None = 8.0
     clip_margin: float | None = 0.1
@@ -71,9 +72,9 @@ class SeldonConfig(FP8ICLConfigMixin, MemberSamplingMixin, MemberwiseConfig):
             or self.num_estimators < 1
         ):
             raise ValueError("Invalid Seldon size, context size or ensemble count")
-        batch = self.estimator_batch_size
+        batch = self.member_batch_size
         if batch not in (None, "auto") and (type(batch) is not int or batch < 1):
-            raise ValueError("Invalid estimator_batch_size")
+            raise ValueError("Invalid member_batch_size")
         if any(
             value is not None and (not isfinite(value) or value < 0)
             for value in (self.max_cache_gb, self.clip_margin)

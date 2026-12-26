@@ -169,7 +169,7 @@ def test_native_checkpoint_roundtrip_and_cached_context(version, tmp_path, monke
             interface="native",
             network=dimensions,
             num_estimators=2,
-            estimator_batch_size=2,
+            member_batch_size=2,
         )
     ).eval()
     from tabkit.inference import inference_preset
@@ -203,10 +203,10 @@ def test_native_checkpoint_roundtrip_and_cached_context(version, tmp_path, monke
 
         monkeypatch.setattr(attention, "_BACKENDS", attention._BACKENDS.copy())
         attention.register_attention_backend(
-            "observe_icl", observe, fp8_query_scale=lambda *args, **kw: True
+            "observe_icl", observe, compute_precision="fp8", query_scale_source="support"
         )
         restored = Auto.from_pretrained(
-            tmp_path, attention_backend={"icl": "observe_icl"}, query_chunk_size=2
+            tmp_path, attention_backend={"icl": "observe_icl"}, attention_chunk_size=2
         )
         torch.testing.assert_close(restored(tensor, labels), expected)
         assert seen == {f"{head.config.model_type}.icl.rows"}
@@ -215,12 +215,12 @@ def test_native_checkpoint_roundtrip_and_cached_context(version, tmp_path, monke
         with (
             head.prepare_support(x, y) as support,
             restored.prepare_context(x, y, stream_from_cpu=True) as cached,
-            restored.prepare_context(x, y, cache_mode="kv", stream_from_cpu=True) as projected,
+            restored.prepare_context(x, y, cache_content="kv", stream_from_cpu=True) as projected,
         ):
             assert cached.kind == "repr" and projected.kind == "kv"
             assert 0 < cached.cache_bytes < projected.cache_bytes
             compact = Auto.from_pretrained(
-                tmp_path, attention_backend="observe_icl", kv_cache_dtype="fp8_per_head_centered"
+                tmp_path, attention_backend="observe_icl", kv_cache_format="fp8_per_head_centered"
             )
             with compact.prepare_context(x, y, stream_from_cpu=True) as quantized:
                 assert quantized.kind == "kv" and quantized.cache_bytes < projected.cache_bytes
@@ -271,7 +271,7 @@ def test_cached_code_or_member_group_serves_whole_window(classes, monkeypatch):
     head = Auto.from_config(AutoConfig.for_model(
         "Causilo-1.5", interface="native",
         network=dict(width=16, column_depth=1, prediction_depth=1, max_classes=10),
-        num_estimators=2, estimator_batch_size=1,
+        num_estimators=2, member_batch_size=1,
     )).eval()
     x, _, q = tables("classification")
     with head.prepare_context(x, np.arange(len(x)) % classes, stream_from_cpu=True) as ctx:

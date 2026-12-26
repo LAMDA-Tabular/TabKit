@@ -79,7 +79,7 @@ def describe_run(args, ctx, scope, model, count, default_limit, time_limits):
     )
     env.update(
         cache_policy=config.get("cache_device") if native else "official",
-        cache_mode=refit.get("context_options", {}).get("cache_mode"),
+        cache_content=refit.get("context_options", {}).get("cache_content"),
         attention_backend=config.get("attention_backend", "native") if native else None,
         inference_precision="float32" if config.get("cuda_autocast") is False else None,
         nvidia_tf32_override=os.environ.get("NVIDIA_TF32_OVERRIDE"),
@@ -94,10 +94,10 @@ def describe_run(args, ctx, scope, model, count, default_limit, time_limits):
             raise ValueError("Install the beyondarena-benchmark dependency group to run BeyondArena")
     if args.strict_attention:
         env["strict_attention"] = True
-    if args.kv_cache_dtype is not None and args.kv_cache_dtype != config.get("kv_cache_dtype"):
-        env["requested_kv_cache_dtype"] = args.kv_cache_dtype
+    if args.kv_cache_format is not None and args.kv_cache_format != config.get("kv_cache_format"):
+        env["requested_kv_cache_format"] = args.kv_cache_format
     for key in (
-        "cache_traversal", "fp8_min_context", "fp8_query_scaling", "kv_cache_dtype",
+        "cache_traversal", "fp8_min_context", "fp8_query_scaling", "kv_cache_format",
         "compile_config", "feature_transform", "target_transform", "output_transform", *FUSION_OPTIONS,
     ):
         if config.get(key) is not None:

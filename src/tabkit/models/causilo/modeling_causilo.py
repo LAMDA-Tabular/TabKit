@@ -48,9 +48,9 @@ class CausiloBackbone(CausiloTaskHead):
         self.network = Model(ModelConfig(**architecture))
         self._configure_prediction_attention()
 
-    def encode_support(self, support, labels, *, cache_mode="auto"):
+    def encode_support(self, support, labels, *, cache_content="auto"):
         return ModelRunner(self.network).build_cache(
-            support.float(), labels.float(), cache_mode=self._cache_mode(cache_mode)
+            support.float(), labels.float(), cache_content=self._cache_content(cache_content)
         )
 
     def decode_query(self, query, state):

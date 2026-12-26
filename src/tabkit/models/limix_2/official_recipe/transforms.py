@@ -1182,7 +1182,7 @@ def float_hash_arr(input_array: np.ndarray) -> float:
 class FingerprintFeatureEncoder(BasePreprocess):
     """Append a per-row hash fingerprint column. Collisions are resolved across training rows only; each query row is hashed against that frozen state."""
 
-    def __init__(self, rng_seed: int | np.random.Generator | None = None):
+    def __init__(self):
         """Initialize salt and categorical indices to empty."""
         super().__init__()
         self.salt_value = None
@@ -1289,7 +1289,6 @@ class PolynomialInteractionGenerator(BasePreprocess):
         self,
         *,
         max_interaction_features: int | None = None,
-        random_generator: int | np.random.Generator | None = None,
     ):
         """Store the interaction-column cap and enable runtime interaction generation by default."""
         super().__init__()

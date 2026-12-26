@@ -41,7 +41,7 @@ def test_task_checkpoint_and_common_context(task, tmp_path, block_model_sdks):
     )
     with pytest.raises(ValueError, match="checkpoint"):
         other.from_native_checkpoint("TabPFN-3", path)
-    head = factory.from_native_checkpoint("TabPFN-3", path, estimator_batch_size=2)
+    head = factory.from_native_checkpoint("TabPFN-3", path, member_batch_size=2)
     assert head.config.num_estimators == 3
     head.save_pretrained(tmp_path / "saved")
     restored = factory.from_pretrained(tmp_path / "saved")
@@ -68,7 +68,7 @@ def test_task_checkpoint_and_common_context(task, tmp_path, block_model_sdks):
         "TabPFN-3",
         task=task,
         recipe="common",
-        model_path=tmp_path,
+        weights=tmp_path,
         n_estimators=3,
         device="cpu",
     ).fit(x[:16], y)

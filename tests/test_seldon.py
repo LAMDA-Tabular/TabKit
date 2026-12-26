@@ -60,6 +60,14 @@ def test_seldon_preset():
         1,
     ]
 
+    model = AutoModelForTabClassification.from_name(
+        "Seldon-Mini", query_batch_size=128, max_query_rows=64, attention_chunk_size=16
+    )
+    execution = model.recipe.execution
+    assert execution["query_batch_size"] == 128
+    assert execution["max_query_rows"] == 64
+    assert execution["attention_chunk_size"] == 16
+
 
 @pytest.mark.parametrize("num_classes", [5, 0])
 def test_seldon_cache_and_snapshot(tmp_path, num_classes, monkeypatch, block_model_sdks):
@@ -79,7 +87,7 @@ def test_seldon_cache_and_snapshot(tmp_path, num_classes, monkeypatch, block_mod
         task=task,
         size="seldon",
         num_estimators=3,
-        estimator_batch_size=2,
+        member_batch_size=2,
         max_context_size=100,
         cache_traversal="member_first",
         architecture=small_seldon_architecture(task),
@@ -91,14 +99,16 @@ def test_seldon_cache_and_snapshot(tmp_path, num_classes, monkeypatch, block_mod
     calls = []
 
     def record_attention(q, k, v, **options):
+        assert options["chunk_size"] == 16
         calls.append((q.shape, k.shape, options["site"]))
         return attention.chunked_sdpa(q, k, v, **options)
 
     monkeypatch.setattr(attention, "_BACKENDS", dict(attention._BACKENDS))
     attention.register_attention_backend("test_seldon", record_attention)
     restored = factory.from_pretrained(
-        tmp_path, attention_backend="test_seldon", query_chunk_size=16
+        tmp_path, attention_backend="test_seldon", attention_chunk_size=16
     )
+    assert restored.config.max_query_rows == config.max_query_rows
     with head.prepare_context(x, y) as ctx:
         expected = ctx.predict(query)
         assert ctx.cache_bytes > 0
@@ -112,7 +122,7 @@ def test_seldon_cache_and_snapshot(tmp_path, num_classes, monkeypatch, block_mod
             np.testing.assert_allclose(actual.quantiles, expected.quantiles, atol=1e-6)
 
     check(head.predict(TabTask(x, y, query)))
-    with head.prepare_context(x, y, cache_mode="kv", stream_from_cpu=True) as ctx:
+    with head.prepare_context(x, y, cache_content="kv", stream_from_cpu=True) as ctx:
         assert ctx.kind == "kv" and ctx.cache_bytes > 0
         # Use smaller Fourier tiles than the reference for both replay paths.
         monkeypatch.setattr(modeling_seldon, "fourier_chunk_rows", lambda *args, **kwargs: 3)

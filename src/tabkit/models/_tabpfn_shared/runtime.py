@@ -17,7 +17,7 @@ class PerformanceOptions:
     force_recompute_layer: bool = False
     use_chunkwise_inference: bool = True
     enable_torch_compile: bool = False
-    kv_cache_dtype: torch.dtype | None = None
+    kv_storage_dtype: torch.dtype | None = None
     kv_cache_follows_attention_grid: bool = False
     store_icl_repr: bool = False
     kv_cache_on_host: bool | None = None
@@ -44,7 +44,7 @@ class TabPFNCacheMixin:
 
 
 @dataclass(frozen=True)
-class EstimatorBatchBudget:
+class MemberBatchBudget:
     rows: int
     cells: int
 

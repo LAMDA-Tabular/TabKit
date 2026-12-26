@@ -1,14 +1,21 @@
 """Auto factories and local checkpoints. Family modules import their backends lazily."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
 from importlib import import_module
 from pathlib import Path
+from typing import Any, Literal, overload
 
+import numpy as np
+import torch
 from safetensors import safe_open
 
+import tabkit as tk
+
 from .architecture import TabArchitectureConfig
+from .batching import BatchSize
 from .catalog import canonical_name, model_class, register_catalog_aliases
 from .configuration import TabConfig, TabEstimatorConfig
 from .hub import resolve_pretrained
@@ -17,7 +24,9 @@ from .models import registry
 from .models.registry import BY_MODEL_TYPE, BY_NAME, AttentionSite
 from .nn.attention import validate_attention_backend
 from .persistence import MANIFEST_NAME, verify_bundle
+from .processing_config import PostprocessingConfig, PreprocessingConfig, ProcessingRecipe
 from .processing_io import load_policies
+from .weights import HubWeights
 
 
 @dataclass(frozen=True)
@@ -106,7 +115,7 @@ class Family:
         return {**self.config_defaults, **options}
 
 
-_families = {}
+_families: dict[str, Family] = {}
 
 
 @lru_cache(maxsize=None)
@@ -376,12 +385,117 @@ class AutoConfig:
         return cls.for_model(**json.loads(payload))
 
 
+class _ModelDefault:
+    def __repr__(self):
+        return "<model default>"
+
+
+# None is an explicit choice for options such as random_state and query_batch_size.
+_DEFAULT: Any = _ModelDefault()
+_Task = Literal["classification", "regression"]
+
+
 class AutoModel:
-    role = "backbone"
+    role: Literal["backbone"] | _Task = "backbone"
 
     @classmethod
-    def from_name(cls, name, *, task=None, interface="estimator", **options):
-        """Construct a named, trainable or context-fitted table estimator."""
+    @overload
+    def from_name(
+        cls,
+        name: str,
+        *,
+        task: _Task | None = None,
+        interface: Literal["estimator"] = "estimator",
+        device: str | torch.device | None = "auto",
+        weights: str | Path | HubWeights | None = None,
+        num_estimators: int | Literal["auto", "checkpoint"] | dict[str, int] = ...,
+        random_state: int | np.integer | np.random.RandomState | None = 0,
+        processing: ProcessingRecipe | dict = ...,
+        preprocessing: PreprocessingConfig | dict | None = ...,
+        postprocessing: PostprocessingConfig | dict | None = ...,
+        context_selector: Callable | dict | None = ...,
+        num_contexts: int = 1,
+        member_batch_size: BatchSize | None = ...,
+        query_batch_size: BatchSize | None = ...,
+        cache_context: bool = True,
+        cache_content: Literal["auto", "kv", "repr"] = ...,
+        cache_device: Literal["device", "cpu", "cpu_members"] = ...,
+        cache_traversal: Literal["member_first", "query_first"] = ...,
+        attention_backend: str | dict[str, str] = ...,
+        attention_chunk_size: int = ...,
+        kv_cache_format: str | dict[str, str] = ...,
+        **model_kwargs: Any,
+    ) -> "tk.TabEstimator": ...
+
+    @classmethod
+    @overload
+    def from_name(
+        cls,
+        name: str,
+        *,
+        task: _Task | None = None,
+        interface: Literal["native"],
+        device: str | torch.device | None = None,
+        **model_kwargs: Any,
+    ) -> "tk.TabModel": ...
+
+    @classmethod
+    def from_name(
+        cls,
+        name: str,
+        *,
+        task: _Task | None = None,
+        interface: Literal["estimator", "native"] = "estimator",
+        device: str | torch.device | None = _DEFAULT,
+        weights: str | Path | HubWeights | None = _DEFAULT,
+        num_estimators: int | Literal["auto", "checkpoint"] | dict[str, int] = _DEFAULT,
+        random_state: int | np.integer | np.random.RandomState | None = _DEFAULT,
+        processing: ProcessingRecipe | dict = _DEFAULT,
+        preprocessing: PreprocessingConfig | dict | None = _DEFAULT,
+        postprocessing: PostprocessingConfig | dict | None = _DEFAULT,
+        context_selector: Callable | dict | None = _DEFAULT,
+        num_contexts: int = _DEFAULT,
+        member_batch_size: BatchSize | None = _DEFAULT,
+        query_batch_size: BatchSize | None = _DEFAULT,
+        cache_context: bool = _DEFAULT,
+        cache_content: Literal["auto", "kv", "repr"] = _DEFAULT,
+        cache_device: Literal["device", "cpu", "cpu_members"] = _DEFAULT,
+        cache_traversal: Literal["member_first", "query_first"] = _DEFAULT,
+        attention_backend: str | dict[str, str] = _DEFAULT,
+        attention_chunk_size: int = _DEFAULT,
+        kv_cache_format: str | dict[str, str] = _DEFAULT,
+        **model_kwargs: Any,
+    ) -> "tk.TabEstimator | tk.TabModel":
+        """Build a table estimator or an untrained PyTorch model by catalog name.
+
+        Omitted settings follow the selected model. Inspect `model.recipe` for
+        resolved estimator defaults. Built-in estimators use random_state=0
+        unless overridden. Pass None to draw from NumPy's global RNG on each fit.
+
+        With interface="native", pass architecture fields to the model config.
+        """
+        overrides = {
+            "device": device,
+            "weights": weights,
+            "num_estimators": num_estimators,
+            "random_state": random_state,
+            "processing": processing,
+            "preprocessing": preprocessing,
+            "postprocessing": postprocessing,
+            "context_selector": context_selector,
+            "num_contexts": num_contexts,
+            "member_batch_size": member_batch_size,
+            "query_batch_size": query_batch_size,
+            "cache_context": cache_context,
+            "cache_content": cache_content,
+            "cache_device": cache_device,
+            "cache_traversal": cache_traversal,
+            "attention_backend": attention_backend,
+            "attention_chunk_size": attention_chunk_size,
+            "kv_cache_format": kv_cache_format,
+        }
+        options = {key: value for key, value in overrides.items() if value is not _DEFAULT}
+        options.update(model_kwargs)
         if cls.role != "backbone":
             if task is not None and task != cls.role:
                 raise ValueError(f"{cls.__name__} requires task={cls.role!r}")
@@ -404,10 +518,8 @@ class AutoModel:
         if name in BY_NAME or name in registry.EXTRA_NATIVE:
             # A registered estimator class may serve more than one catalog name.
             options["model_name"] = name
-        from .estimator import TabEstimator
-
         estimator = model_class(name)(task=task, **options)
-        if isinstance(estimator, TabEstimator):
+        if isinstance(estimator, tk.TabEstimator):
             estimator._validate_task()
         return estimator
 
@@ -502,8 +614,8 @@ class AutoModel:
         rotary_backend=None,
         rmsnorm_backend=None,
         swiglu_backend=None,
-        query_chunk_size=None,
-        kv_cache_dtype=None,
+        attention_chunk_size=None,
+        kv_cache_format=None,
         cache_traversal=None,
         query_batch_size=None,
     ):
@@ -524,8 +636,8 @@ class AutoModel:
                 ("rotary_backend", rotary_backend),
                 ("rmsnorm_backend", rmsnorm_backend),
                 ("swiglu_backend", swiglu_backend),
-                ("query_chunk_size", query_chunk_size),
-                ("kv_cache_dtype", kv_cache_dtype),
+                ("attention_chunk_size", attention_chunk_size),
+                ("kv_cache_format", kv_cache_format),
                 ("cache_traversal", cache_traversal),
                 ("query_batch_size", query_batch_size),
             )

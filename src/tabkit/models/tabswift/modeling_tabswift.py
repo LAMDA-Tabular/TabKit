@@ -7,7 +7,7 @@ from torch.nn import functional as F
 
 from ...activation_offload import MemoryEstimator
 from ...batching import chunk_memory_limit, cuda_available_bytes, predict_chunks
-from ...context import PreparedContext, icl_cache_mode
+from ...context import PreparedContext, icl_cache_content
 from ...modeling_utils import OptionalCacheMixin, TabModel
 from ...nn.attention import (
     DEFAULT_FP8_MIN_CONTEXT,
@@ -25,8 +25,8 @@ class GatedAttention(nn.MultiheadAttention):
         super().__init__(width, config.icl_nhead, config.dropout, batch_first=True)
         self.backend = "sdpa"
         self.fp8_min_context = DEFAULT_FP8_MIN_CONTEXT
-        self.kv_cache_dtype = "native"
-        self.query_chunk_size = 256
+        self.kv_cache_format = "native"
+        self.attention_chunk_size = 256
         self.headwise = config.use_headwise_gate
         if self.headwise or config.use_elementwise_gate:
             self.attn_gate = nn.Linear(
@@ -44,7 +44,7 @@ class GatedAttention(nn.MultiheadAttention):
         )
 
     def forward(
-        self, x, support_length, *, cached_kv=None, store=None, cache_mode="kv"
+        self, x, support_length, *, cached_kv=None, store=None, cache_content="kv"
     ):
         batch, length, width = x.shape
         heads = self.num_heads
@@ -69,10 +69,10 @@ class GatedAttention(nn.MultiheadAttention):
             else (k[..., :support_length, :], v[..., :support_length, :])
         )
         entry = KVCacheEntry(*cached_kv) if cached_kv is not None else KVCacheEntry()
-        if store is not None and cache_mode == "kv":
+        if store is not None and cache_content == "kv":
             (keys, values), retained = prepare_context_kv(
                 (keys.contiguous(), values.contiguous()),
-                self.kv_cache_dtype,
+                self.kv_cache_format,
                 row_dim=-2,
                 site="tabswift.icl.rows",
             )
@@ -88,7 +88,7 @@ class GatedAttention(nn.MultiheadAttention):
                 backend=self.backend,
                 site="tabswift.icl.rows",
                 readout=self,
-                query_chunk_size=self.query_chunk_size,
+                attention_chunk_size=self.attention_chunk_size,
                 fp8_min_context=self.fp8_min_context,
                 calibration_rows=support_length if rows.start == 0 else 0,
                 scale_cache=entry,
@@ -99,7 +99,7 @@ class GatedAttention(nn.MultiheadAttention):
                 result.transpose(1, 2).reshape(batch, -1, width)
             )
         if store is not None:
-            if cache_mode == "repr":
+            if cache_content == "repr":
                 store.append(
                     (x,) if entry.query_scale is None else (x, entry.query_scale)
                 )
@@ -124,14 +124,14 @@ class GatedBlock(nn.TransformerEncoderLayer):
         zero_residual_projections(self.attn.out_proj, self.linear2)
 
     def forward(
-        self, x, support_length, *, cached_kv=None, store=None, cache_mode="kv"
+        self, x, support_length, *, cached_kv=None, store=None, cache_content="kv"
     ):
         output = self.attn(
             self.norm1(x) if self.norm_first else x,
             support_length,
             cached_kv=cached_kv,
             store=store,
-            cache_mode=cache_mode,
+            cache_content=cache_content,
         )
         x = x + self.dropout1(output)
         if self.norm_first:
@@ -156,7 +156,7 @@ class SwiftEncoder(nn.Module):
                 )
                 nn.init.normal_(self.register_token_values, std=0.02)
 
-    def forward(self, rows, support_length, *, store=None, cache_mode="kv"):
+    def forward(self, rows, support_length, *, store=None, cache_content="kv"):
         if self.register_tokens:
             registers = self.register_token_values.expand(rows.shape[0], -1, -1)
             rows = torch.cat((registers, rows), dim=1)
@@ -165,7 +165,7 @@ class SwiftEncoder(nn.Module):
                 rows,
                 support_length + self.register_tokens,
                 store=store,
-                cache_mode=cache_mode,
+                cache_content=cache_content,
             )
         return rows
 
@@ -202,18 +202,18 @@ class SwiftICL(nn.Module):
             hidden = self.ln(hidden)
         return decoder(hidden)[:, self.tf_icl.register_tokens + length :]
 
-    def prefill(self, rows, targets, regression, cache_mode):
+    def prefill(self, rows, targets, regression, cache_content):
         encoder = self.y_encoder_reg if regression else self.y_encoder
         support = rows + encoder(targets.to(rows.dtype).unsqueeze(-1))
         cache = []
-        self.tf_icl(support, targets.shape[1], store=cache, cache_mode=cache_mode)
+        self.tf_icl(support, targets.shape[1], store=cache, cache_content=cache_content)
         return cache
 
-    def query(self, rows, cache, regression, cache_mode):
+    def query(self, rows, cache, regression, cache_content):
         for block, state in zip(self.tf_icl.blocks, cache, strict=True):
             kv = (
                 (*block.attn.project_support(state[0]), *state[1:])
-                if cache_mode == "repr"
+                if cache_content == "repr"
                 else state
             )
             rows = block(rows, 0, cached_kv=kv)
@@ -345,9 +345,9 @@ class _TabSwiftHead(OptionalCacheMixin, TabSwiftBackbone):
     tensor_query_requires = {}
     supports_member_cache = True
 
-    def _cache_mode(self, requested):
+    def _cache_content(self, requested):
         attention = self.network.icl_predictor.tf_icl.blocks[0].attn
-        return icl_cache_mode(requested, attention.num_heads, kv_dtype=attention.kv_cache_dtype)
+        return icl_cache_content(requested, attention.num_heads, kv_format=attention.kv_cache_format)
 
     def _cached_rows(self, values, *, labels=None, layers=None, mode):
         rows = self.network.encode_rows(values)
@@ -359,8 +359,8 @@ class _TabSwiftHead(OptionalCacheMixin, TabSwiftBackbone):
                 return predictor.prefill(rows, labels, regression, mode)
             return predictor.query(rows, layers, regression, mode)
 
-    def encode_support(self, support, labels, *, cache_mode="auto"):
-        mode = self._cache_mode(cache_mode)
+    def encode_support(self, support, labels, *, cache_content="auto"):
+        mode = self._cache_content(cache_content)
         count = None
         if self.task == "classification":
             count = self.network.icl_predictor.class_count(labels)
@@ -392,7 +392,7 @@ class _TabSwiftHead(OptionalCacheMixin, TabSwiftBackbone):
         categorical_columns=None,
         stream_from_cpu=False,
         cache=True,
-        cache_mode="auto",
+        cache_content="auto",
         **options,
     ):
         from .processing_tabswift import TabSwiftSupport
@@ -400,7 +400,7 @@ class _TabSwiftHead(OptionalCacheMixin, TabSwiftBackbone):
         state = TabSwiftSupport(
             self, x_context, y_context, categorical_columns, **options
         )
-        kind = state.build_cache(stream_from_cpu, self._cache_mode(cache_mode)) if cache else "support"
+        kind = state.build_cache(stream_from_cpu, self._cache_content(cache_content)) if cache else "support"
         return PreparedContext(state, kind=kind, rows=len(x_context), owner=self)
 
 

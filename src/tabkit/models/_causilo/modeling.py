@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from .._table_views import with_table_views
-from ...context import CacheBlock, ManagedCache, PreparedContext, icl_cache_mode
+from ...context import CacheBlock, ManagedCache, PreparedContext, icl_cache_content
 from ...estimator import _features
 from ...modeling_utils import OptionalCacheMixin, TabModel
 from ...nn.attention import ICLRowAttention
@@ -23,12 +23,12 @@ from ...task import (
 
 class CausiloTable(ManagedCache):
     def __init__(
-        self, head, x, y, categorical_columns, cache, stream_from_cpu, *, cache_mode="auto", **options
+        self, head, x, y, categorical_columns, cache, stream_from_cpu, *, cache_content="auto", **options
     ):
         self.head = head
         self.kind = "support"
         if cache:
-            self.kind = head._cache_mode(cache_mode)
+            self.kind = head._cache_content(cache_content)
         self.schema, frame = TabSchema.fit(x, categorical_columns, preserve_tensor=True)
         self.groups = []
         self.member_ids = []
@@ -86,9 +86,9 @@ class CausiloTaskHead(OptionalCacheMixin, TabModel):
     supports_member_cache = True
     manages_autocast = True
 
-    def _cache_mode(self, requested):
+    def _cache_content(self, requested):
         attention = self.network.prediction.layers[0].attention
-        return icl_cache_mode(requested, attention.heads, kv_dtype=attention.storage)
+        return icl_cache_content(requested, attention.heads, kv_format=attention.storage)
 
     def _configure_prediction_attention(self):
         """Keep column, row and classifier readouts on their family kernels."""

@@ -122,18 +122,15 @@ def try_grouped(
         or os.environ.get("SYNTHEFY_DISABLE_PIPELINE_BATCHING", "0") == "1"
         or predictor._exact_cached_cudagraphs_requested()
         or len(predictor.features.pipelines) < 2
-        or predictor.inference_with_DDP
-        or predictor.mask_prediction
         or bool(getattr(bare_model, "mask_prediction", False))
         or not _model_supports_pipeline_batching(bare_model)
     ):
         predictor.cache.clear_groups()
         return None
 
-    chunk_size = predictor.budget.query_chunk_size(max_elements_budget, budget_n_features, n_samples_train)
+    chunk_size = predictor.budget.query_batch_size(max_elements_budget, budget_n_features, n_samples_train)
     cache_eligible = (
-        hasattr(bare_model, "forward_cached_regression")
-        and getattr(bare_model, "supports_context_cache", True)
+        bare_model.supports_context_cache
         and n_samples_test > chunk_size
         and requested.cache
     )
@@ -231,8 +228,7 @@ def try_grouped(
                                 row_chunk_size=chunk_size,
                                 adaptive_query_chunk=policy.adaptive_query_chunk,
                                 query_chunk_attempt_callback=observe_query_attempt,
-                            ),
-                            task_type="reg",
+                            )
                         )
                     finally:
                         if not policy.reuse_context_cache:
@@ -253,8 +249,7 @@ def try_grouped(
                         )
                         chunks.append(
                             predictor.decoder.unwrap(
-                                predictor.model(x=x_in, y=y_in, eval_pos=n_samples_train, task_type="reg"),
-                                task_type="reg",
+                                predictor.model(x=x_in, y=y_in, eval_pos=n_samples_train, task_type="reg")
                             )
                         )
                     group_output = torch.cat(chunks, dim=1)

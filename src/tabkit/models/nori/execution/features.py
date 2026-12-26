@@ -34,13 +34,12 @@ class QueryDependentFeatures(Exception):
 class NoriFeatures:
     """Fit column encoders on support rows and replay each member's transforms in order."""
 
-    def __init__(self, inference_config, seed, mask_prediction):
+    def __init__(self, inference_config, seed):
         if not inference_config:
             raise ValueError("Nori needs at least one preprocessing pipeline")
         self.inference_config = inference_config
         self.n_estimators = len(inference_config)
         self.seed = seed
-        self.mask_prediction = mask_prediction
         self.min_seq_len_for_category_infer = 100
         self.max_unique_num_for_category_infer = 30
         self.min_unique_num_for_numerical_infer = 4
@@ -68,20 +67,6 @@ class NoriFeatures:
         start_idx = rand_gen.integers(0, 1000)
         all_shifts = list(range(start_idx, start_idx + self.n_estimators))
         self.all_shifts = rand_gen.choice(all_shifts, size=self.n_estimators, replace=False)
-
-        if self.mask_prediction:
-            for inference_config_item in self.inference_config:
-                if "RebalanceFeatureDistribution" not in inference_config_item:
-                    continue
-                if len(inference_config_item["RebalanceFeatureDistribution"]["worker_tags"]) > 0:
-                    for i, v in enumerate(inference_config_item["RebalanceFeatureDistribution"]["worker_tags"]):
-                        if v == "power":
-                            print(
-                                "WARNING: Missing value imputation does not currently support the preprocessing method of power! Using the default worker_tags method"
-                            )
-                            inference_config_item["RebalanceFeatureDistribution"]["worker_tags"].pop(i)
-                            inference_config_item["RebalanceFeatureDistribution"]["worker_tags"].append(None)
-                inference_config_item["RebalanceFeatureDistribution"]["discrete_flag"] = True
 
         for idx in range(self.n_estimators):
             pipeline = []

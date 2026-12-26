@@ -45,7 +45,7 @@ class OfficialContext(ManagedCache):
         categorical_columns,
         *,
         exclusive=False,
-        cache_mode=None,
+        cache_content=None,
         stream_from_cpu=False,
     ):
         schema, frame = TabSchema.fit_array(
@@ -69,12 +69,12 @@ class OfficialContext(ManagedCache):
             ignore_pretraining_limits=True,
             inference_precision=getattr(torch, precision, precision),
         )
-        if cache_mode is not None:
+        if cache_content is not None:
             options.update(
                 fit_mode="fit_with_cache",
-                cache_mode=cache_mode,
+                cache_content=cache_content,
                 kv_cache_on_host=stream_from_cpu,
-                member_batch_size=head.config.estimator_batch_size,
+                member_batch_size=head.config.member_batch_size,
             )
         estimator = official_estimator(head, indices, options)
         ctx = cls()
@@ -102,7 +102,7 @@ class OfficialContext(ManagedCache):
             for indices, tree in zip(
                 self.estimator.cache_groups, cache.resident_batches(), strict=True
             ):
-                yield CacheBlock(self.estimator.cache_mode, tree, tuple(indices))
+                yield CacheBlock(self.estimator.cache_content, tree, tuple(indices))
 
     def move_cache(self, device):
         self.estimator.to(str(device))

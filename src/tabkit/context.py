@@ -19,7 +19,7 @@ from .tab_tensor import is_cuda_table
 from .task import ClassificationPrediction, TabTask, concatenate_predictions, predict_point
 
 
-def icl_cache_mode(requested, query_heads, kv_heads=None, *, kv_dtype="native"):
+def icl_cache_content(requested, query_heads, kv_heads=None, *, kv_format="native"):
     """Compare equivalent per-layer caches, ignoring state common to both.
 
     A native layer input and its projections share head width and element size,
@@ -27,12 +27,12 @@ def icl_cache_mode(requested, query_heads, kv_heads=None, *, kv_dtype="native"):
     skip reprojection. Explicit ICL quantization requires projected keys/values.
     """
     if requested not in ("auto", "kv", "repr"):
-        raise ValueError("cache_mode must be auto, kv or repr")
+        raise ValueError("cache_content must be auto, kv or repr")
     if requested == "auto":
         kv_heads = query_heads if kv_heads is None else kv_heads
-        return "kv" if kv_dtype != "native" or 2 * kv_heads <= query_heads else "repr"
-    if requested == "repr" and kv_dtype != "native":
-        raise ValueError("ICL KV quantization requires cache_mode='kv'")
+        return "kv" if kv_format != "native" or 2 * kv_heads <= query_heads else "repr"
+    if requested == "repr" and kv_format != "native":
+        raise ValueError("ICL KV quantization requires cache_content='kv'")
     return requested
 
 
@@ -573,7 +573,7 @@ class PreparedContext:
         if window_order is not None:
             return limit if window_order == "member_first" else None
         if member_limit is None and getattr(self._owner, "batches_queries_within_member", False):
-            member_limit = self._owner.config.query_chunk_size
+            member_limit = self._owner.config.max_query_rows
         if member_limit is not None:
             return min(limit, member_limit)
         return limit if (traversal or self.cache_traversal) == "member_first" else None

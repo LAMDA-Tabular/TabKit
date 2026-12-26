@@ -7,7 +7,11 @@ Choose what you want to reuse. The examples use the [Wine training and query row
 | Task head | `trainer.save_model` | Weights, model config, portable processor, decoder and optional [inference recipe](trainer.md#validate-with-the-inference-recipe). |
 | Recipe | `model.recipe.save_pretrained` | Model name, task, settings and weight reference. Reload weights and fit again. Unspecified defaults come from the installed version. |
 | Model bundle | `model.save_pretrained` | Weights, configuration and manifest. Fit a new table offline. The training table and cache stay out of the bundle. |
-| Fitted snapshot | `model.save_fitted` | Network, mappings, transforms and table context. Resume prediction in a compatible environment. |
+| Fitted snapshot | `model.save_fitted` | Network, mappings, transforms and table context. Resume prediction with the same TabKit version and dependencies. |
+
+Use an integer or `None` for `random_state` in JSON recipes. A recipe saved with `None` draws a fresh seed on the next fit. A fitted estimator's `save_pretrained` bundle records the actual integer used for that fit.
+
+When upgrading TabKit, reload the recipe or model bundle and run `fit` again to rebuild the table context.
 
 **Keep fitted snapshots private.** They can contain raw training data and use pickle, which can execute code during loading. Set `trusted=True` only for files you created or trust. Register any custom family or processing steps in the loading process first.
 

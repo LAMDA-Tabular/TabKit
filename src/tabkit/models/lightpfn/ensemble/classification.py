@@ -36,16 +36,10 @@ from ..._lightpfn_shared.preprocessing import (
     AUTO_MAX_LEVELS,
     categorical_mask,
     column_index,
-    stratified_subsample,
-)
-from ..._lightpfn_shared.preprocessing import (
     encode_frame as _encode_frame,
-)
-from ..._lightpfn_shared.preprocessing import (
     fit_categories as _fit_categories,
-)
-from ..._lightpfn_shared.preprocessing import (
     is_frame as _is_frame,
+    stratified_subsample,
 )
 from ..checkpoint import weights as release_weights
 
@@ -79,8 +73,8 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
     stratified context per member. chunk_rows bounds prediction batches;
     chunk_cells/batch_cells control cache blocking and estimator batching.
     cache_context=False builds contexts only during each prediction and releases them afterwards.
-    n_threads limits CPU threads during fit and prediction. seed is the original
-    RNG parameter; random_state is its sklearn alias (use one of them).
+    n_threads limits CPU threads during fit and prediction. random_state controls
+    the member permutations and context sampling.
     fold enables equivalent inference folding. A supplied torch model is copied
     during fit, leaving the constructor parameter and its device unchanged.
     precision="auto" uses float16 autocast on CUDA/ROCm when one member has at
@@ -94,8 +88,8 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
     """
 
     def __init__(self, model=None, checkpoint=None, device="auto", n_estimators=4, max_context=20000,
-                 chunk_rows=2048, n_threads=None, seed=0, *, chunk_cells="auto", batch_cells="auto", fold=True,
-                 random_state=None, repo_id=None, revision=None, cache_dir=None, local_files_only=False,
+                 chunk_rows=2048, n_threads=None, random_state=0, *, chunk_cells="auto", batch_cells="auto", fold=True,
+                 repo_id=None, revision=None, cache_dir=None, local_files_only=False,
                  cache_context=True, precision="auto"):
         self.model = model
         self.checkpoint = checkpoint
@@ -107,7 +101,6 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
         self.chunk_cells = chunk_cells
         self.batch_cells = batch_cells
         self.n_threads = n_threads
-        self.seed = seed
         self.random_state = random_state
         self.repo_id = repo_id
         self.revision = revision
@@ -179,8 +172,6 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
             raise ValueError("fold must be a boolean.")
         if not isinstance(self.cache_context, bool):
             raise ValueError("cache_context must be a boolean.")
-        if self.random_state is not None and self.seed not in (0, None):
-            raise ValueError("Use random_state or seed, not both.")
 
     def __sklearn_is_fitted__(self):
         return getattr(self, "_is_fitted", False)
@@ -244,9 +235,7 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
                 warnings.warn("cat does not enable native categorical handling without a categorical adapter; "
                               "columns are treated as numeric codes. Encode categories before fit.",
                               FutureWarning, stacklevel=2)
-        random_state = self.seed if self.random_state is None else self.random_state
-        if isinstance(random_state, np.random.RandomState):
-            random_state = random_state.randint(2**32)
+        random_state = self._member_seed()
         rng = np.random.default_rng(random_state)
         S = self.net_.cfg.label_slots
         plans = []

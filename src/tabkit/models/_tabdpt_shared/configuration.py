@@ -2,14 +2,14 @@
 
 from dataclasses import dataclass
 
-from ...configuration import ReleasedNetworkConfig
+from ...configuration import QueryRowLimitMixin, ReleasedNetworkConfig
 from ...nn.attention import FP8ICLConfigMixin
 
 
 @dataclass(frozen=True, kw_only=True)
-class TabDPTFamilyConfig(FP8ICLConfigMixin, ReleasedNetworkConfig):
+class TabDPTFamilyConfig(QueryRowLimitMixin, FP8ICLConfigMixin, ReleasedNetworkConfig):
     num_estimators: int = 8
-    estimator_batch_size: int = 1
+    member_batch_size: int = 1
     seed: int = 0
     context_size: int | None = None
     temperature: float = 1.0

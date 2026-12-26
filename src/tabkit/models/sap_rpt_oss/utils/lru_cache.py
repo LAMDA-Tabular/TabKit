@@ -16,12 +16,6 @@ class LRU_Cache:
         self.root = []
         self.root[:] = [self.root, self.root, None, None]
 
-    def __setstate__(self, state):
-        # Older pickles did not include the class-level cache dictionary.
-        self.__init__(state["max_size"])
-        if "cache" in state:
-            self.__dict__.update(state)
-
     def __getitem__(self, key):
         link = self.cache.get(key)
         if link is None:
