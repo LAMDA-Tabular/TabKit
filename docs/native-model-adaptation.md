@@ -14,6 +14,33 @@ Choose the smallest integration that fits your model.
 
 You can discuss an adaptation in a [model integration issue](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=model-adaptation.yml) or submit a completed implementation directly as a PR. The [model contribution checklist](../CONTRIBUTING.md#add-a-model) requires released weights and TabArena-Lite results for each new catalog entry. You can prototype a model with local weights using the external registration API below.
 
+## Start a model project
+
+From the root of a [TabKit checkout](installation.md#install-from-source), copy one of two standalone projects. Choose [Similarity](../examples/similarity/README.md) to write a network or [GatedKumo](../examples/gated_kumo/README.md) to replace one encoder. The destination must be new.
+
+```bash
+python -m pip install -e .
+tabkit init ../my-tfm --template similarity
+cd ../my-tfm
+python -m pip install -e '.[test]'
+python -m pytest -q tests
+tabkit check-model Similarity --plugin similarity --task classification
+```
+
+The folder name is independent of the registered model name. Edit the configuration, network, registration and package entry point together when naming your own model. Each project includes a training and export example. No changes to TabKit's model catalog are required.
+
+Use the same CPU check in your project's tests. It works with an installed package outside the checkout.
+
+```python
+import tabkit as tk
+
+tk.load_plugin("similarity")
+report = tk.check_model("Similarity", "classification")
+print(report["checks"], report["context_kind"])
+```
+
+The check runs a dense forward and declared gradient paths, compares repeated and cached predictions, tests query chunks for independent queries and reloads both weights and fitted state. A fresh trainable head receives a small update. Pass `pretrained_dir="results/classifier"` to check a local export without updating the weights. Use [released weights](#verify-a-model) for quality and timing comparisons.
+
 ## Register a model outside the repository
 
 Run [`python -m examples.add_model`](../examples/add_model.py) offline on CPU. It registers a numerical model for both tasks, loads local weights and differentiates a query.

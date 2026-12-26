@@ -11,30 +11,55 @@ from datetime import datetime
 from pathlib import Path
 
 from benchmarks._common import run_metadata, timing, write_json, write_scores
-from benchmarks._inference import add_inference_options, inference_overrides
+from benchmarks._inference import (
+    add_inference_options,
+    add_model_options,
+    benchmark_profile,
+    inference_overrides,
+    prepare_model,
+    weight_options,
+)
+from tabkit import model_info
+from tabkit.catalog import canonical_name
 
 EXAMPLES = ("bank", "mfeat-factors", "cpu_act")
 SUBSETS = ("examples", "tiny-diversity", "tiny-consistency", "full")
 
 
-def select_datasets(subset="examples", datasets=None):
+def select_datasets(subset="examples", datasets=None, *, tasks=None, root=None):
     """Use the published IDs, independent of the directories present on this machine."""
     if datasets:
         if len(set(datasets)) != len(datasets) or any(
             not name or Path(name).name != name or name == ".." for name in datasets
         ):
             raise ValueError("Pass unique dataset names, without directory components")
-        return list(datasets)
-    if subset == "examples":
-        return list(EXAMPLES)
-    if subset not in SUBSETS:
+    if not datasets and subset not in SUBSETS:
         raise ValueError(f"Unknown subset {subset!r}")
     with Path(__file__).with_name("datasets.csv").open(encoding="utf-8") as stream:
-        return [
-            row["dataset"]
-            for row in csv.DictReader(stream)
-            if subset == "full" or row[subset] == "1"
-        ]
+        manifest = {row["dataset"]: row for row in csv.DictReader(stream)}
+    if datasets:
+        names = list(datasets)
+    elif subset == "examples":
+        names = list(EXAMPLES)
+    else:
+        names = [name for name, row in manifest.items() if subset == "full" or row[subset] == "1"]
+    if tasks is None or len(tasks) == 2:
+        return names
+    selected = []
+    for name in names:
+        kind = manifest.get(name, {}).get("task")
+        if root is not None and (metadata := root / name / "info.json").is_file():
+            kind = json.loads(metadata.read_text())["task_type"]
+        if kind not in ("binclass", "multiclass", "regression"):
+            raise ValueError(f"Cannot determine task for {name}. Pass --dataset-path with info.json")
+        task = "regression" if kind == "regression" else "classification"
+        if task in tasks:
+            selected.append(name)
+        elif datasets:
+            raise ValueError(f"{name} requires a {task} model")
+    if not selected:
+        raise ValueError("No compatible datasets in this subset")
+    return selected
 
 
 def _evaluate(method, dataset, root, directory, *, config, device, seed_num, tune_threshold):
@@ -107,9 +132,10 @@ def _run_dataset(method, dataset, root, directory, options):
             raise
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", default="Kumo-Small")
+def main(argv=None, *, suite=None):
+    prog = f"tabkit benchmark --suite {suite}" if suite else None
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
+    add_model_options(parser)
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--subset", choices=SUBSETS, default="examples")
     source.add_argument("--datasets", nargs="+", metavar="NAME")
@@ -122,7 +148,6 @@ def main(argv=None):
     )
     parser.add_argument("--seed-num", type=int, default=1, help="Run seeds 0 through N-1")
     parser.add_argument("--device", help="Default: CUDA if available, otherwise CPU")
-    parser.add_argument("--weights-dir", type=Path, help="Local checkpoints for the selected model")
     parser.add_argument("--n-jobs", type=int)
     add_inference_options(parser)
     parser.add_argument(
@@ -132,8 +157,18 @@ def main(argv=None):
         help="Select a binary threshold by validation F1 (TALENT default)",
     )
     args = parser.parse_args(argv)
+    root = (args.dataset_path or Path("../TALENT/example_datasets")).expanduser().resolve()
     try:
-        names = select_datasets(args.subset, args.datasets)
+        recipe = prepare_model(args)
+        name = canonical_name(args.model or "Kumo-Small")
+        tasks = (recipe.task,) if recipe else model_info(name)["tasks"]
+        names = select_datasets(args.subset, args.datasets, tasks=tasks, root=root)
+        overrides = inference_overrides(args)
+        profile = benchmark_profile(name, recipe, overrides)
+        model_options = (
+            recipe.benchmark_options(**overrides)
+            if recipe else overrides | weight_options(args, recipe)
+        )
     except ValueError as exc:
         parser.error(str(exc))
     if args.list_datasets:
@@ -141,7 +176,6 @@ def main(argv=None):
         return
     if any(n is not None and n < 1 for n in (args.seed_num, args.n_jobs, args.num_estimators)):
         parser.error("Seed count, thread count and ensemble size must be positive")
-    root = (args.dataset_path or Path("../TALENT/example_datasets")).expanduser().resolve()
     missing = [d for d in names if not (root / d / "info.json").is_file()]
     if missing:
         parser.error(
@@ -157,23 +191,15 @@ def main(argv=None):
         parser.error("Install the talent-benchmark dependency group or your local TALENT checkout")
     import torch
 
-    from tabkit import resolve_inference_profile
-    from tabkit.catalog import canonical_name
     from tabkit.integrations.talent import register_talent_method
 
     method = register_talent_method()
-    try:
-        name = canonical_name(args.model)
-        overrides = inference_overrides(args)
-        profile = resolve_inference_profile(name, benchmark=True, **overrides)
-    except ValueError as exc:
-        parser.error(str(exc))
     device = args.device or ("cuda:0" if torch.cuda.is_available() else "cpu")
-    config = {"general": {"model_name": name}, "model": overrides}
+    config = {"general": {"model_name": name}, "model": model_options}
+    if args.plugin:
+        config["general"]["tabkit_plugins"] = args.plugin
     if args.n_jobs:
         config["model"]["n_jobs"] = args.n_jobs
-    if args.weights_dir:
-        config["model"]["weights"] = str(args.weights_dir.expanduser().resolve())
     output = args.output or Path("results/talent") / name / datetime.now().strftime(
         "%Y%m%d-%H%M%S"
     )

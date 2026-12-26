@@ -33,6 +33,9 @@ dependencies = [
     "filelock>=3.12",
 ]
 
+[project.scripts]
+tabkit = "tabkit.__main__:main"
+
 [project.urls]
 Repository = "https://github.com/LAMDA-Tabular/TabKit"
 Documentation = "https://lamda-tabular.github.io/TabKit/"

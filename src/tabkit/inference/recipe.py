@@ -233,9 +233,8 @@ class InferenceRecipe:
 
         return AutoModel.from_name(self.name, task=self.task, **deepcopy(self.options))
 
-    def benchmark_profile(self, **overrides):
-        """Keep the prediction recipe while taking execution policy from the benchmark."""
-        from .profiles import DEFAULT_PROFILE, profile_defaults, resolve_from_defaults
+    def _benchmark_settings(self):
+        from .profiles import profile_defaults
 
         options = self.build()._inference_options()
         if options.get("num_contexts", 1) != 1:
@@ -253,12 +252,28 @@ class InferenceRecipe:
             if key in frozen:
                 defaults[key] = frozen[key]
         selected = {key: options[key] for key in fields if key in options}
-        profile = resolve_from_defaults(self.name, DEFAULT_PROFILE, defaults, selected | overrides)
         # Derived estimator values such as label seeds follow the benchmark seed.
         explicit = {k: v for k, v in options["config_overrides"].items() if k in self.options}
+        return defaults, selected, explicit
+
+    def benchmark_profile(self, **overrides):
+        """Keep the prediction recipe while taking execution policy from the benchmark."""
+        from .profiles import DEFAULT_PROFILE, resolve_from_defaults
+
+        defaults, selected, explicit = self._benchmark_settings()
+        profile = resolve_from_defaults(self.name, DEFAULT_PROFILE, defaults, selected | overrides)
         if explicit:
             profile["config_overrides"] = explicit
         return profile
+
+    def benchmark_options(self, **overrides):
+        """Estimator arguments retaining the weight source and unresolved schedules."""
+        from ..auto import native_family
+
+        defaults, selected, explicit = self._benchmark_settings()
+        source_keys = ("pretrained_dir", "weights", *native_family(self.name).inference.weight_resolver_options)
+        source = {key: self.options[key] for key in source_keys if key in self.options}
+        return {"frozen_profile": defaults, **source, **selected, **explicit, **overrides}
 
     def diff(self, other):
         """Compare resolved settings, including fitted observations when available.

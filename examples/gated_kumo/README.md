@@ -1,45 +1,49 @@
-# Build a Kumo variant outside TabKit
+# GatedKumo
 
-[GatedKumo](gated_kumo.py) learns a sigmoid gate on each encoded row. It inherits the Kumo task heads, preprocessing, attention and cache handling. The smaller dimensions keep this example practical on CPU. Both tasks start from random weights.
+Modify an existing family. A learned sigmoid gate rescales Kumo's row embeddings. The task heads reuse Kumo's attention, caching and prediction pipeline.
 
-## Train
+## Install and test
 
-From the TabKit checkout, install the library and the example as separate packages. The [entry point](pyproject.toml) lets a fresh process find the model.
+Use Python 3.12+ and a TabKit installation with `tk.check_model`. From this project directory, run the classification and regression checks on CPU.
 
 ```bash
-python -m pip install -e . -e examples/gated_kumo
-python -m examples.pretrain --plugin gated-kumo --model GatedKumo \
-    --recipe examples/recipes/gaussian.json --device cpu --steps 2 \
-    --no-trackio --output results/gated-cls
+python -m pip install -e '.[test]'
+python -m pytest -q tests
 ```
 
-Two updates check the workflow. For regression, add `--task regression` and use a separate output directory.
+## Train and export
 
-## Predict in a new process
+Two updates exercise the workflow. For regression, change `task` and use a separate output directory.
 
 ```python
 import tabkit as tk
 
 tk.load_plugin("gated-kumo")
-model = tk.AutoModel.from_pretrained("results/gated-cls")
+task = "classification"
+head = tk.AutoModel.from_name("GatedKumo", task=task, interface="native")
+trainer = tk.Trainer(
+    head,
+    tk.TrainingArguments(max_steps=2, batch_size=2),
+    train_dataset=tk.GaussianPrior(task=task, seed=42),
+    export_recipe=tk.AutoModel.from_name("GatedKumo", task=task).recipe,
+)
+trainer.train()
+trainer.save_model("results/classifier")
+```
+
+## Predict in a fresh process
+
+```python
+import tabkit as tk
+
+tk.load_plugin("gated-kumo")
+model = tk.AutoModel.from_pretrained("results/classifier")
 model.fit([[0., 0.], [0., 1.], [3., 3.], [3., 4.]], ["A", "A", "B", "B"])
 print(model.predict_proba([[0.2, 0.3], [3.1, 3.5]]))
-
-head = tk.AutoModelForTabClassification.from_pretrained("results/gated-cls")
-print(head.components["row_encoder"])
 ```
 
-The estimator uses two ensemble members. The task head exposes a single differentiable PyTorch forward.
+## Make it your own
 
-## Share and evaluate
+Edit the [configuration](gated_kumo/configuration_gated_kumo.py), [network](gated_kumo/modeling_gated_kumo.py) and [registration](gated_kumo/__init__.py). Choose unique names for the distribution, Python package, plugin entry point, catalog entry and `model_type`. Update [pyproject.toml](pyproject.toml) and the [tests](tests/test_gated_kumo.py), then reinstall.
 
-Distribute the plugin package with your model and document its version. With the Hub extra installed, `head.push_to_hub("your-org/gated-cls")` publishes the weights, configuration and policies. Users install the plugin, call `tk.load_plugin("gated-kumo")` and replace the local path above with the Hub ID. TabKit loads only explicitly selected, installed plugins.
-
-With the [TabArena dependencies](../../benchmarks/tabarena/README.md) installed, list the compatible datasets offline.
-
-```bash
-python -m benchmarks.tabarena.main --plugin gated-kumo \
-    --pretrained-dir results/gated-cls --list-datasets
-```
-
-For a benchmark run, replace `--list-datasets` with `--datasets anneal --cache-root "$CACHE_ROOT" --output results/gated-arena`.
+To share the model, distribute the plugin package and include its version in your model card. With the Hub extra and credentials configured, `trainer.push_to_hub("your-org/your-model")` uploads the trained weights, configuration and policies. Users install the plugin and load it explicitly before opening the export.

@@ -36,7 +36,7 @@ trackio show --project tabkit
 
 [pretrain.py](pretrain.py) trains a scaled-down Kumo classifier for 600 updates using the [Kumo-Small stage 1 example recipe](recipes/kumo-stage1.json). Each update uses 64 online SCM tables of 1,024 rows. [Trainer](../docs/trainer.md) uses BF16, Muon + AdamW and cosine decay. The example compares the current weights with a random forest every 120 steps and reloads the final model for prediction on held-out rows. Set `--workers` to the number of CPU sampling processes per rank. The default is zero for inline sampling.
 
-For a quick offline CPU check with the base package, use the [lightweight comparison recipes](../docs/develop-a-model.md#compare-architectures-with-one-recipe). They also work with an [external model](similarity/).
+For a quick offline CPU check with the base package, use the [lightweight comparison recipes](../docs/develop-a-model.md#compare-architectures-with-one-recipe). They also work with an [external model](similarity/README.md).
 
 ```bash
 python -m examples.pretrain --recipe examples/recipes/gaussian.json --steps 5 --no-trackio
@@ -107,4 +107,11 @@ python -m examples.finetune --model TabICLv2 --task regression --output results/
 
 [add_model.py](add_model.py) registers one network with separate classification and regression weights. See [model integration](../docs/native-model-adaptation.md) to adapt it to your architecture.
 
-[GatedKumo](gated_kumo/README.md) replaces Kumo's row encoder in an independent Python package. Train it on CPU, reload it in a new process and use the same export for inference and TabArena.
+Create an independent project from the checkout. [Similarity](similarity/README.md) implements a new architecture. [GatedKumo](gated_kumo/README.md) replaces a single encoder. Both include classification and regression tests.
+
+```bash
+tabkit init ../my-tfm --template similarity
+tabkit init ../my-kumo --template gated-kumo
+```
+
+Follow the README in either directory to train, export and reload the model. See [benchmark options](../benchmarks/README.md#inference-options) for evaluating the export.

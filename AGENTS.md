@@ -56,7 +56,7 @@ Trace a prediction from `tk.AutoModel.from_name` through the estimator's `fit` a
 
 ## Tests and benchmarks
 
-- Reproduce a bug and cover it with a focused test of public behavior. Reuse [tiny models](tests/tiny_models.py) and [shared inference checks](tests/inference_checks.py).
+- Reproduce a bug and cover it with a focused test of public behavior. Reuse [tiny models](tests/tiny_models.py) and [shared inference checks](src/tabkit/testing.py).
 - For a performance claim, measure the same representative workload before and after, including prediction quality. Use CUDA events or synchronize at measurement boundaries when timing asynchronous GPU work.
 - Compare TabKit (`native`) and the upstream adapter (`official`) where available. Match splits, hardware, checkpoints, warmup, compilation cache state and CPU budgets. Keep test data out of warmup.
 - On [TabArena-Lite](.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md), fit includes eight validation folds and full refit. TabArena-Lite Elo requires all 51 `r0f0` splits. If reporting [BeyondArena Lite](.github/PULL_REQUEST_TEMPLATE/beyondarena-lite.md), use task-specific validation and refit and include Improvability (%).

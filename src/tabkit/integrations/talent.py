@@ -6,8 +6,7 @@ from TALENT.model.methods.foundation_base import SklearnFoundationMethod
 
 from tabkit.auto import AutoModel
 from tabkit.inference.profiles import profile_defaults
-from tabkit.nn._backends import FUSION_OPTIONS
-from tabkit.processing_config import expand_processing
+from tabkit.plugins import load_plugin
 
 
 class TabKitMethod(SklearnFoundationMethod):
@@ -17,15 +16,12 @@ class TabKitMethod(SklearnFoundationMethod):
         general = self.args.config.get("general", {})
         if "model_name" not in general:
             raise ValueError("Set config['general']['model_name'] to a TabKit model")
+        for plugin in general.get("tabkit_plugins", ()):
+            load_plugin(plugin)
         name = general["model_name"]
-        defaults = profile_defaults(name, benchmark=True)
-        options = {key: defaults[key] for key in FUSION_OPTIONS if key in defaults}
-        options.update(self.args.config.get("model", {}))
-        if "member_options" in defaults:
-            options = expand_processing(options)
-            options["member_options"] = defaults["member_options"] | (options.get("member_options") or {})
-        if options.get("cache_context", True):
-            options.setdefault("cache_device", defaults["cache_device"])
+        options = dict(self.args.config.get("model", {}))
+        if "frozen_profile" not in options:
+            options["frozen_profile"] = profile_defaults(name, benchmark=True)
         if "n_estimators" in general:
             options["num_estimators"] = general["n_estimators"]
         self.model = AutoModel.from_name(

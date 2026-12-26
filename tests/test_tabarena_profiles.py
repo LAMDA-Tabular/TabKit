@@ -41,6 +41,10 @@ def test_training_export_selects_task_and_keeps_benchmark_policy(arena_runner, t
     assert params["model_name"] == "Kumo-Tabular-Small"
     assert params["num_estimators"] == 3 and params["cache_device"] == "cpu_members"
     assert not params["cache_context"] and params["ag.refit_hyperparameters"]["cache_context"]
+    estimator = AutoModel.from_name(source.name, task=source.task, **source.benchmark_options())
+    assert estimator.options["pretrained_dir"] == params["pretrained_dir"]
+    for key in ("num_estimators", "cache_device", "rmsnorm_backend"):
+        assert estimator.recipe.execution[key] == params[key]
     args.model = "Kumo-Large"
     with pytest.raises(ValueError, match="Expected --model"):
         arena_runner.prepare_model(args)

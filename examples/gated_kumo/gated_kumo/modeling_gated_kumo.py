@@ -1,22 +1,12 @@
 """Small research model that learns a gate on Kumo's encoded row features."""
 
-from dataclasses import dataclass
-
 from torch import nn
 
 import tabkit as tk
 from tabkit.models.kumo.layers import RowEmbedding
 from tabkit.models.kumo.modeling_kumo import KumoNetwork
 
-
-@dataclass(frozen=True, kw_only=True)
-class GatedKumoConfig(tk.KumoConfig):
-    model_type = "gated_kumo"
-    cell_channels: int = 32
-    icl_channels: int = 128
-    num_embedding_layers: int = 1
-    num_icl_layers: int = 2
-    num_icl_heads: int = 4
+from .configuration_gated_kumo import GatedKumoConfig
 
 
 class GatedRows(RowEmbedding):
@@ -42,13 +32,3 @@ class GatedClassifier(tk.KumoForTabClassification):
 class GatedRegressor(tk.KumoForTabRegression):
     config_class = GatedKumoConfig
     network_class = GatedNetwork
-
-
-def register():
-    tk.register_family(
-        base="Kumo-Small",
-        catalog_name="GatedKumo",
-        classification=GatedClassifier,
-        regression=GatedRegressor,
-        profile={"num_estimators": 2},
-    )

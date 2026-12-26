@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import torch
 
 import tabkit as tk
-from examples.similarity import SimilarityConfig, SimilarityModel, register
+from examples.similarity.tabkit_similarity import SimilarityConfig, SimilarityModel, register
 
 
 def main():

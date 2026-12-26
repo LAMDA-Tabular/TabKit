@@ -32,6 +32,7 @@ except PackageNotFoundError:
 _MODULES = {
     "analysis": ("PredictionAnalysis", "analyze"),
     "plugins": ("list_plugins", "load_plugin", "register_variant"),
+    "testing": ("check_model",),
     "auto": (
         "AutoConfig",
         "AutoModel",

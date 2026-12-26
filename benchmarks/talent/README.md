@@ -20,6 +20,15 @@ python -m benchmarks.talent.main --model Kumo-Small --output results/talent/exam
 
 Repeat the command to resume. Use a fresh output directory after changing code, weights or data. See [shared inference options](../README.md#inference-options) for model settings.
 
+## Evaluate an exported model
+
+After [training Similarity](../../docs/develop-a-model.md#train-an-original-architecture), use the same installed plugin and export as in TabArena. The runner filters subsets by the exported task and rejects incompatible datasets selected explicitly.
+
+```bash
+tabkit benchmark --suite talent --plugin similarity --pretrained-dir results/similarity \
+    --datasets mfeat-factors --output results/similarity-talent
+```
+
 ## Choose a subset
 
 The two [Tiny subsets](https://github.com/LAMDA-Tabular/TALENT/blob/b6285a7da98ffac0585d69d8098d0521d9d8586a/example_datasets/dataset_names.py) share only seven datasets. Report the exact subset.

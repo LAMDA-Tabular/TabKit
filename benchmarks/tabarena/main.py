@@ -13,8 +13,8 @@ from autogluon.core.utils.exceptions import TimeLimitExceeded
 from tabarena.contexts import BeyondArenaContext, TabArenaContext
 
 from benchmarks._common import timing_totals, write_json, write_scores
-from benchmarks._inference import add_inference_options, batch_size, json_object
-from benchmarks.tabarena.models import benchmark_model, official_adapter_report, prepare_model
+from benchmarks._inference import add_inference_options, add_model_options, batch_size, prepare_model
+from benchmarks.tabarena.models import benchmark_model, official_adapter_report
 from benchmarks.tabarena.records import (
     describe_run,
     mean_split_sizes,
@@ -45,14 +45,19 @@ def dataset_time_limit(value):
     return name, int(seconds)
 
 
-def argument_parser():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--arena", choices=("tabarena", "beyondarena"), default="tabarena")
-    parser.add_argument(
-        "--subset", choices=sorted(set(TABARENA_SUBSETS) | BEYONDARENA_SUBSETS.keys()), default="lite",
-        help="TabArena: lite (r0f0) or full (all repeats and folds, alias all). "
-             "BeyondArena: lite, quickstart, core2k or all. Default: lite.",
-    )
+def argument_parser(*, suite=None):
+    prog = f"tabkit benchmark --suite {suite}" if suite else None
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
+    if suite:
+        arena, subset = suite.split("-", 1)
+        parser.set_defaults(arena=arena, subset=subset)
+    else:
+        parser.add_argument("--arena", choices=("tabarena", "beyondarena"), default="tabarena")
+        parser.add_argument(
+            "--subset", choices=sorted(set(TABARENA_SUBSETS) | BEYONDARENA_SUBSETS.keys()), default="lite",
+            help="TabArena: lite (r0f0) or full (all repeats and folds, alias all). "
+                 "BeyondArena: lite, quickstart, core2k or all. Default: lite.",
+        )
     parser.add_argument("--filter", action="append", default=[], help="Additional BeyondArena predicate")
     parser.add_argument("--list-datasets", action="store_true", help="List tasks without fetching data")
     parser.add_argument("--list-official-adapters", nargs="*", metavar="MODEL")
@@ -63,14 +68,9 @@ def argument_parser():
     parser.add_argument("--openml-cache-dir", type=Path)
     parser.add_argument("--output", "--output-dir", type=Path)
     parser.add_argument("--backend", choices=("native", "official"), default="native")
-    parser.add_argument("--model", "--model-name", help="Registered model name (default: Kumo-Small)")
+    add_model_options(parser)
     parser.add_argument("--model-class", help="Custom NativeTabArenaModel subclass as module:Class")
-    parser.add_argument("--plugin", action="append", default=[], help="Load a trusted installed TabKit plugin")
     parser.add_argument("--profile", choices=PROFILE_NAMES)
-    sources = parser.add_mutually_exclusive_group()
-    sources.add_argument("--pretrained-dir", type=Path, help="Local TabKit training export with a table recipe or estimator bundle")
-    sources.add_argument("--weights-dir", type=Path)
-    sources.add_argument("--hub-weights", type=json_object, help="HubWeights options as JSON")
     parser.add_argument(
         "--no-cv", action="store_true", help="Skip inner validation and fit once per outer split in either arena"
     )
@@ -189,8 +189,8 @@ def run_jobs(ctx, jobs, splits, run, yamls, args):
         raise SystemExit(f"{len(failures)} failed splits. See {out / 'skipped_splits.jsonl'}")
 
 
-def main(argv=None):
-    parser = argument_parser()
+def main(argv=None, *, suite=None):
+    parser = argument_parser(suite=suite)
     args = parser.parse_args(argv)
     if args.list_official_adapters is not None:
         names = args.list_official_adapters

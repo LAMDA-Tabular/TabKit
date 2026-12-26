@@ -11,7 +11,7 @@ from tiny_models import small_kumo_head
 
 import tabkit as tk
 from examples import pretrain
-from examples.similarity import SimilarityModel, register
+from examples.similarity.tabkit_similarity import SimilarityModel, register
 
 RECIPES = Path(pretrain.__file__).parent / "recipes"
 

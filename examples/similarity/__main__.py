@@ -3,8 +3,8 @@
 import sys
 
 from examples.pretrain import main
-from examples.similarity import register
+from examples.similarity.tabkit_similarity import register
 
 if __name__ == "__main__":
-    register(cell_dim=8)
+    register()
     main(["--model", "Similarity", *sys.argv[1:]])

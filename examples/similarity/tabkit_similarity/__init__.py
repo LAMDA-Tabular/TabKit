@@ -11,7 +11,7 @@ __all__ = ["SimilarityConfig", "SimilarityModel", "register"]
 def register(*, cell_dim=None):
     tk.register_family(
         catalog_name="Similarity",
-        config_defaults={"cell_dim": cell_dim},
+        config_defaults={} if cell_dim is None else {"cell_dim": cell_dim},
         classification=SimilarityModel,
         regression=SimilarityModel,
         checkpoint={

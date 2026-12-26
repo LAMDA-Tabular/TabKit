@@ -165,27 +165,22 @@ head.save_pretrained("results/pretrain/deeper-kumo")
 
 ### Train an original architecture
 
-The [Similarity example](../examples/similarity/) lives entirely outside the built-in catalog. It learns a cell encoder, compares row embeddings and retrieves support labels. The same two methods implement joint training and cached prediction. Try either task without pretrained weights.
+The [Similarity project](../examples/similarity/README.md) learns a cell encoder, compares row embeddings and retrieves support labels. Its [network](../examples/similarity/tabkit_similarity/modeling_similarity.py) implements joint training and cached prediction with the same two methods. From the TabKit checkout, train the installed plugin on CPU.
 
 ```bash
-python -m examples.similarity --recipe examples/recipes/gaussian.json --steps 5 --no-trackio
-python -m examples.similarity --recipe examples/recipes/gaussian.json --task regression --steps 5 --no-trackio
+python -m pip install -e ./examples/similarity
+python -m examples.pretrain --plugin similarity --model Similarity --device cpu \
+    --recipe examples/recipes/gaussian.json --steps 5 --no-trackio --output results/similarity
+tabkit check-model Similarity --plugin similarity --task classification --pretrained-dir results/similarity
 ```
 
-1. Copy the [configuration](../examples/similarity/configuration_similarity.py) and choose a unique `model_type`. Declare layer dimensions as dataclass fields so saved checkpoints carry them.
-2. Write a [network](../examples/similarity/modeling_similarity.py). Use `tk.NumericalICLModel.forward(x, y)` for a joint pass or implement `encode_support` and `decode_query` on `tk.CachedNumericalICLModel`. Both inherit the training loss, fine-tuning interface, table preprocessing and checkpoint support. Put family-specific transformations in `processing_<family>.py` when needed.
-3. [Register](../examples/similarity/__init__.py) the supported task heads with `tk.register_family` once in each process. The [entry point](../examples/similarity/__main__.py) supplies the registered name to the regular pretraining script. The script uses `tk.AutoConfig.for_model` for external families. No changes to the trainer, example CLI choices or built-in catalog are required.
-4. Test gradients, fine-tuning, checkpoint reload and predictions with the [external model tests](../tests/test_pretraining_recipe.py). The registration also lets you use the usual estimator in another process.
+Use the [project templates](native-model-adaptation.md#start-a-model-project) to create a separate repository. The [configuration](../examples/similarity/tabkit_similarity/configuration_similarity.py) defines the saved dimensions. The [registration function](../examples/similarity/tabkit_similarity/__init__.py) declares the task heads and inference defaults. Load the same plugin before opening an export in a new process.
 
 ```python
 import tabkit as tk
-from examples.similarity import register
 
-register(cell_dim=8)
-model = tk.AutoModel.from_name(
-    "Similarity", task="classification", device="cpu", num_estimators=1,
-    pretrained_dir="results/pretrain/Similarity-gaussian",
-)
+tk.load_plugin("similarity")
+model = tk.AutoModel.from_pretrained("results/similarity")
 model.fit([[0., 0.], [0., 1.], [3., 3.], [3., 4.]], ["A", "A", "B", "B"])
 print(model.predict_proba([[0.2, 0.3], [3.1, 3.5]]))
 ```

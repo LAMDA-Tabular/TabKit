@@ -32,7 +32,7 @@ Reinstall after moving the checkout or changing package metadata. CI runs the CP
 
 | Change | Checks and examples |
 |---|---|
-| Model or inference code | Use [fixtures](tests/conftest.py), [tiny models](tests/tiny_models.py) and [inference checks](tests/inference_checks.py) for cache replay, batching and gradients. |
+| Model or inference code | Use [fixtures](tests/conftest.py), [tiny models](tests/tiny_models.py) and [inference checks](src/tabkit/testing.py) for cache replay, batching and gradients. |
 | Registration or plugins | See [registration tests](tests/test_registration.py). |
 | Benchmark execution | Install the [TabArena dependencies](benchmarks/tabarena/README.md#run-a-benchmark) and run `python -m pytest -q -m tabarena_cpu -ra`. These CPU checks use local data and small weights. |
 

@@ -214,7 +214,7 @@ path = trainer.save_model("results/kumo-classifier")
 classifier = tk.AutoModel.from_pretrained(path)
 ```
 
-The export pairs your trained weights with Kumo-Small's inference recipe. Use `classifier.fit(X_train, y_train)` on a new table. To try a different architecture, [replace the row encoder](examples/gated_kumo/README.md) in a separate Python package and use the same training and evaluation tools.
+The export pairs your trained weights with Kumo-Small's inference recipe. Use `classifier.fit(X_train, y_train)` on a new table. To develop a new model, [start a standalone project](docs/native-model-adaptation.md#start-a-model-project) and either [write the network](examples/similarity/README.md) or [replace one encoder](examples/gated_kumo/README.md).
 
 For a longer run, try the [600-step example](examples/README.md#pretrain-a-model-from-scratch) with a random forest baseline and learning curves in Trackio. The [Trainer guide](docs/trainer.md#save-and-reuse-the-processor) covers processors, decoders and publishing.
 

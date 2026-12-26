@@ -4,15 +4,17 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
-from inference_checks import check_inference, check_tensor_query
+from inference_checks import check_tensor_query
 from tiny_models import mixed_table
 
 import tabkit as tk
+from tabkit.testing import check_inference
 
 
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_derived_model_train_export_and_cache_replay(task, tmp_path, isolated_catalog):
-    from examples.gated_kumo.gated_kumo import GatedRows, register
+    from examples.gated_kumo.gated_kumo import register
+    from examples.gated_kumo.gated_kumo.modeling_gated_kumo import GatedRows
 
     register()
     model = tk.AutoModel.from_name("GatedKumo", task=task, interface="native")
@@ -21,7 +23,7 @@ def test_derived_model_train_export_and_cache_replay(task, tmp_path, isolated_ca
     with pytest.raises(ValueError, match="Pass weights"):
         tk.inference_preset("GatedKumo").resolve_checkpoint(task)
 
-    recipe = tk.AutoModel.from_name("GatedKumo", task=task, num_estimators=3).recipe
+    recipe = tk.AutoModel.from_name("GatedKumo", task=task, num_estimators=3, member_batch_size=2).recipe
     trainer = tk.Trainer(
         model, tk.TrainingArguments(max_steps=1, output_dir=tmp_path),
         train_dataset=tk.GaussianPrior(task=task, seed=42), export_recipe=recipe,
@@ -36,9 +38,9 @@ def test_derived_model_train_export_and_cache_replay(task, tmp_path, isolated_ca
     estimator = tk.AutoModel.from_pretrained(tmp_path)
     assert estimator.recipe.execution["num_estimators"] == 3
     assert estimator.task == task
-    check_inference(
-        "GatedKumo", task, pretrained_dir=tmp_path, num_estimators=3, member_batch_size=2
-    )
+    result = tk.check_model("GatedKumo", task, pretrained_dir=tmp_path)
+    assert {"parameter_gradients", "cache_replay", "tensor_query"} <= set(result["checks"])
+    assert "update" not in result["checks"]
 
 
 def test_derived_family_keeps_checkpoint_member_schedule(isolated_catalog):
