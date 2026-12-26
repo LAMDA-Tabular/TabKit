@@ -411,6 +411,34 @@ def test_reload_rechecks_pinned_budget_once_after_completed_copies(monkeypatch):
         assert not allowed and released == [80, 20]
 
 
+@pytest.mark.parametrize("retry_budget", [0, 64])
+def test_pin_retry_rechecks_budget_and_preserves_successes(monkeypatch, retry_budget):
+    from tabkit import _pinned_memory as pin
+
+    # Simulate a transient allocation failure without requiring a CUDA device.
+    sources = [torch.arange(n, dtype=torch.float32) for n in (4, 8, 12)]
+    allocations = []
+    empty = torch.empty
+
+    def allocate(shape, **kwargs):
+        assert kwargs.pop("pin_memory")
+        allocations.append(shape.numel())
+        if len(allocations) == 2:
+            raise torch.OutOfMemoryError
+        return empty(shape, **kwargs)
+
+    monkeypatch.setattr(pin, "_configure_pinned_allocator", lambda: None)
+    monkeypatch.setattr(pin, "_host_pool_bytes", lambda: 0)
+    monkeypatch.setattr(pin, "_pin_budget", lambda: 192 if not allocations else retry_budget)
+    monkeypatch.setattr(pin, "_release_idle_blocks", lambda: None)
+    monkeypatch.setattr(torch, "empty", allocate)
+    copies = pin.try_pinned_copies(sources)
+    assert allocations == [4, 8, 12] + ([8] if retry_budget else [])
+    assert [a is b for a, b in zip(sources, copies)] == [False, not retry_budget, False]
+    assert all(torch.equal(a, b) for a, b in zip(sources, copies))
+    assert pin._pending_payload == 0
+
+
 def test_partial_host_copy_failure_does_not_append_or_retry(monkeypatch):
     import weakref
 
@@ -460,6 +488,7 @@ def test_cuda_member_placement_and_slot_reuse_on_fit_and_reload(monkeypatch, pin
         torch.testing.assert_close(first, source.T)
         assert transfers.groups == 5
         assert transfers.nbytes == 5 * (source.nbytes + source[:, ::3].nbytes)
+        assert transfers.pinned_bytes == (transfers.nbytes if pin else 0)
         for group in store.resident_batches():
             k, v = group["k"], group["v"]
             assert k.is_pinned() == v.is_pinned() == pin
@@ -471,29 +500,42 @@ def test_cuda_member_placement_and_slot_reuse_on_fit_and_reload(monkeypatch, pin
     torch.OutOfMemoryError("pinned host allocation"),
     RuntimeError("CUDA error: invalid argument\nSearch for cudaErrorInvalidValue"),
 ])
-def test_partial_pin_failure_keeps_the_whole_group_pageable(monkeypatch, error):
+def test_partial_pin_failure_retries_only_the_missing_tensor(monkeypatch, error):
+    from tabkit import _pinned_memory as pin
+
     source = torch.arange(32, device="cuda")
     empty = torch.empty
-    attempts = 0
+    copy = torch.Tensor.copy_
+    attempts, releases = [], []
 
-    def fail_second(*args, **kwargs):
-        nonlocal attempts
+    def fail_middle(shape, **kwargs):
         if kwargs.get("pin_memory"):
-            attempts += 1
-            if attempts % 2 == 0:
-                raise error
-        return empty(*args, **kwargs)
+            attempts.append(shape.numel())
+            if shape.numel() == 16:
+                raise type(error)(*error.args)
+        return empty(shape, **kwargs)
+
+    def check_transfer(dst, src, **kwargs):
+        if dst.is_cuda and src.is_cpu:
+            assert kwargs["non_blocking"] == src.is_pinned()
+        return copy(dst, src, **kwargs)
 
     cache = MemberBatchCache(stream_from_cpu=True)
-    monkeypatch.setattr(torch, "empty", fail_second)
-    cache.append((source, source[::2]))
-    assert attempts == 2
+    monkeypatch.setattr(pin, "_release_idle_blocks", lambda: releases.append(1))
+    monkeypatch.setattr(torch, "empty", fail_middle)
+    monkeypatch.setattr(torch.Tensor, "copy_", check_transfer)
+    inputs = (source, source[::2], source[:7])
+    cache.append(inputs)
+    assert attempts == [32, 16, 7, 16]
     for store in (cache, pickle.loads(pickle.dumps(cache))):
-        for _ in range(2):
-            for batch in store.iter_on("cuda"):
-                torch.testing.assert_close(batch, (source, source[::2]))
-        assert all(t.is_cpu and not t.is_pinned() for t in next(store.resident_batches()))
-    assert attempts == 4
+        with record_member_transfers() as transfers:
+            for _ in range(2):
+                for batch in store.iter_on("cuda"):
+                    torch.testing.assert_close(batch, inputs)
+        assert [t.is_pinned() for t in next(store.resident_batches())] == [True, False, True]
+        assert transfers.pinned_bytes == 2 * (source.nbytes + inputs[2].nbytes)
+        assert transfers.nbytes == transfers.pinned_bytes + 2 * inputs[1].nbytes
+    assert attempts == [32, 16, 7, 16] * 2 and len(releases) == 2
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA host pinning")
@@ -667,4 +709,5 @@ def test_layer_prefetch_reuses_two_slots_and_counts_member_payload(monkeypatch, 
                     assert len(slots) == 2
             assert transfers.groups == transfers.reads == 3
             assert transfers.nbytes == store.transfer_bytes == 18 * source.nbytes
+            assert transfers.pinned_bytes == (transfers.nbytes if pin else 0)
             assert not torch.stack(checks).any()

@@ -4,17 +4,10 @@ from contextlib import contextmanager
 
 import torch
 
-from ...._pinned_memory import pinning_fits, try_pin
+from ...._pinned_memory import allocate_cache_buffers, pinning_fits
 from .memory import execution_budget
 
 _MIN_LAYER_BYTES = 64 << 20
-
-
-def _pinned_pair(pair):
-    return try_pin(
-        pair.nbytes,
-        lambda: pair.map(lambda t: torch.empty_like(t, device="cpu", pin_memory=True)),
-    )
 
 
 @contextmanager
@@ -31,13 +24,14 @@ def host_cache_copies(device, payload_bytes):
     def to_host(pair):
         nonlocal enabled
         if enabled:
-            host = _pinned_pair(pair)
-            if host is not None:
+            buffers = allocate_cache_buffers(pair.tensors)
+            if buffers is not None:
+                host = pair.map(lambda t: buffers[id(t)])
                 stream.wait_stream(torch.cuda.current_stream(device))
                 with torch.cuda.stream(stream):
                     for dst, src in zip(host.tensors, pair.tensors, strict=True):
                         src.record_stream(stream)
-                        dst.copy_(src, non_blocking=True)
+                        dst.copy_(src, non_blocking=dst.is_pinned())
                 return host
             enabled = False
         return pair.to("cpu")

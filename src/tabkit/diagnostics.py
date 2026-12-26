@@ -39,6 +39,7 @@ def _prediction_counts(batches, transfers):
     return {
         "member_h2d_groups": transfers.groups,
         "member_h2d_bytes": transfers.nbytes,
+        "member_h2d_pinned_bytes": transfers.pinned_bytes,
         "member_cache_reads": transfers.reads,
         "member_staging_reuses": transfers.staging_reuses,
         "query_batches": len(batches),

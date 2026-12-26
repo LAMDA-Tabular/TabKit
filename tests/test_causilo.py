@@ -68,6 +68,9 @@ def test_ordered_layer_replay_shares_slots_and_counts_bytes(monkeypatch, represe
         result = CacheRunner(rows.device).query(consume, rows, cache, workload, stream_layers=True)
     assert transfers.groups == 0
     assert transfers.nbytes == sum(layer.nbytes for layer in cache.layers.values())
+    assert transfers.pinned_bytes == sum(
+        t.nbytes for layer in cache.layers.values() for t in layer.tensors if t.is_pinned()
+    )
     with record_member_transfers() as bounded:
         expected = torch.stack([
             torch.stack([t.mean() for t in layer.tensors])

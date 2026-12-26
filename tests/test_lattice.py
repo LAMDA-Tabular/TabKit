@@ -356,6 +356,7 @@ def test_tabarena_reload_prepares_lattice_network_once(
         assert trace.transfers.groups == (len(widths) if device == "cuda" else 0)
         if device == "cuda":
             assert trace.transfers.nbytes == sum(cache.size_bytes() for cache in caches.values())
+            assert trace.transfers.pinned_bytes == (trace.transfers.nbytes if expect_pin else 0)
             assert trace.batches[-1]["staged_group_sizes"] == widths
         else:
             assert "staged_group_sizes" not in trace.batches[-1]

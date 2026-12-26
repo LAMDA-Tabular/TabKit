@@ -20,6 +20,7 @@ class MemberTransfers:
 
     groups: int = 0
     nbytes: int = 0
+    pinned_bytes: int = 0
     reads: int = 0
     staging_reuses: int = 0
 
@@ -115,29 +116,34 @@ class _PackedBatch:
     def __init__(self, tree, *, layer_key=None):
         self._load_tree(tree, layer_key)
         devices = {self._leaves[i].device for i, _ in self._fields if self._leaves[i].is_cuda}
+        for device in devices:
+            _transfer_stream(device)
+        if not devices or not self._pin_leaves([i for i, _ in self._fields]):
+            for i, _ in self._fields:
+                self._leaves[i] = torch.ops.aten._to_copy.default(
+                    self._leaves[i], device=torch.device("cpu"), pin_memory=False,
+                    memory_format=torch.contiguous_format,
+                )
         if devices:
-            for device in devices:
-                _transfer_stream(device)
-            self._pin_leaves([i for i, _ in self._fields])
-            if self._pinned:
-                return
-        for i, _ in self._fields:
-            self._leaves[i] = torch.ops.aten._to_copy.default(
-                self._leaves[i], device=torch.device("cpu"), pin_memory=False,
-                memory_format=torch.contiguous_format,
-            )
+            self._record_placement()
 
     def _pin_leaves(self, indices):
-        pinned = try_pinned_copies(self._leaves[i] for i in indices)
-        if pinned is not None:
-            for i, tensor in zip(indices, pinned, strict=True):
+        copies = try_pinned_copies(self._leaves[i] for i in indices)
+        if copies is not None:
+            for i, tensor in zip(indices, copies, strict=True):
                 self._leaves[i] = tensor
-        self._pinned = pinned is not None
+        return copies is not None
+
+    def _record_placement(self):
+        # Host storage stays immutable across requests. Check pinning once per placement.
+        pinned = {i for i, field in self._fields if field.nbytes and self._leaves[i].is_pinned()}
+        self.staged_pinned_bytes = sum(field.nbytes for i, field in self._staged if i in pinned)
+        self._pinned_indices = pinned
 
     def _load_tree(self, tree, layer_key=None):
         self.layer_key = layer_key
         if layer_key is not None:
-            # Keep one host tree and one pinning decision. Stage the shared
+            # Keep one host tree for the whole group. Stage the shared
             # fields first and leave the ordered layer tensors on the host.
             tree = dict(tree)
             layers = tree.pop(layer_key)
@@ -147,7 +153,7 @@ class _PackedBatch:
         self._leaves, self._spec = tree_flatten(tree)
         self._pin_lock = Lock()
         # None means placement is undecided. Keep a pageable fallback across queries.
-        self._pinned = None
+        self._pinned_indices = None
         self._fields = []
         self.nbytes = 0
         self.payload_bytes = 0
@@ -178,7 +184,7 @@ class _PackedBatch:
         tensors = [batch._leaves[i] for i, _ in batch._fields]
         if any(not tensor.is_cpu for tensor in tensors):
             raise ValueError("Expected CPU tensors in a host cache view")
-        batch._pinned = all(t.is_pinned() for t in tensors if t.numel())
+        batch._record_placement()
         return batch
 
     def resident(self):
@@ -191,27 +197,25 @@ class _PackedBatch:
         self._load_tree(state["tree"], state.get("layer_key"))
 
     def pin(self, device):
-        if self._pinned is not None:
+        if self._pinned_indices is not None:
             return
         with self._pin_lock:
-            if self._pinned is not None:
+            if self._pinned_indices is not None:
                 return
             with torch.cuda.device(device):
                 missing = [
                     i for i, field in self._fields
                     if field.nbytes and not self._leaves[i].is_pinned()
                 ]
-                if not missing:
-                    self._pinned = True
-                    return
-
-                self._pin_leaves(missing)
+                if missing:
+                    self._pin_leaves(missing)
+                self._record_placement()
 
     def copy_to(self, buffer):
         leaves = self._leaves.copy()
         for i, field in self._staged:
             dest = field.unpack(buffer)
-            dest.copy_(leaves[i], non_blocking=self._pinned)
+            dest.copy_(leaves[i], non_blocking=i in self._pinned_indices)
             leaves[i] = dest
         return tree_unflatten(leaves, self._spec)
 
@@ -228,6 +232,7 @@ class _PackedBatch:
             if (totals := _transfers.get()) is not None:
                 totals.groups += int(count_group)
                 totals.nbytes += self.staged_payload
+                totals.pinned_bytes += self.staged_pinned_bytes
             return buffer, current, transfer.record_event()
 
 
@@ -489,9 +494,13 @@ def _stage_one_layer(layer, device):
     totals = _transfers.get()
 
     def move(tensor):
-        result = tensor.to(device, non_blocking=device.type == "cuda")
-        if totals is not None and tensor.is_cpu and result.is_cuda:
+        h2d = tensor.is_cpu and device.type == "cuda"
+        pinned = h2d and tensor.is_pinned()
+        result = tensor.to(device, non_blocking=pinned)
+        if totals is not None and h2d:
             totals.nbytes += tensor.nbytes
+            if pinned:
+                totals.pinned_bytes += tensor.nbytes
         return result
 
     return tree_map_only(torch.Tensor, move, layer)

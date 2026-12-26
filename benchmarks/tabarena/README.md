@@ -342,7 +342,7 @@ Keep test rows out of warmup. Record `compile_config` in `run.json` and `compila
 
 ### Default refit caches
 
-Validation retains support rows or fitted preprocessing. Full refit builds reusable context. For movable caches, TabKit stages member groups from pinned CPU memory during timed prediction. Check `refit_context_kind` and the transfer counters to see what each model reused.
+Validation retains support rows or fitted preprocessing. Full refit builds reusable context. For movable caches, TabKit stages member groups from CPU memory during timed prediction, using pinned memory when available. Check `refit_context_kind` and the transfer counters to see what each model reused.
 
 | Variant | Members | Row attention | Default refit state |
 |---|---|---|---|
@@ -386,6 +386,7 @@ done
 - Above [200,000 training rows](../../docs/runtime.md#large-training-tables), Kumo and Seldon distribute consecutive slices of random permutations across members. Seldon repairs missing classes when needed. Causilo-1.5 samples independently. TabSil-1.5 draws one subset per fit, stratified for classification and uniform for regression. These defaults apply to validation and refit. Test queries remain complete. Override a supported strategy with `--member-options '{"context_sampling":"independent"}'`.
 - [Batch sizing](../../src/tabkit/batching.py) considers architecture, table shape and available memory, then accounts for staging buffers after fitting. Transfer group size, parallel members and query batch size can differ. Joint decoders, distinct feature views and hierarchical classifiers constrain batching.
 - `refit_transfer_group_size` in `scores.csv` is the fitted upper bound on members per CPU-to-GPU transfer group. For Lattice and Lattice-tiny, inspect `staged_group_sizes` in `batch_sizes.jsonl` for the actual slices used by each prediction batch.
+- `test_member_h2d_pinned_bytes` counts the portion of `test_member_h2d_bytes` copied from pinned CPU memory during timed test prediction. Reusing a group already on the GPU adds no bytes to either counter.
 - `--member-options '{"feature_shuffle":"random"}'` changes the [member schedule](../../docs/processing.md#member-options) in validation and refit. The recipe still determines the count.
 - With `member_first`, a staged group can serve multiple batches within one request. The [window budget](../../docs/runtime.md#reusing-a-member-group) limits how many batches share a transfer. Compare schedules with `--cache-traversal query_first` or `--cache-traversal member_first`. Set separate limits with `--member-batch-size`, `--query-batch-size` and `--validation-query-batch-size`. Report overrides and fallback reasons.
 - [CUDA query retries](../../docs/runtime.md#cuda-memory-recovery) run inside the original timer. In `scores.csv`, `query_oom_retries` counts shared retries across all phases and `test_query_oom_retries` counts only timed test prediction. Check `batch_sizes.jsonl` for reduced limits. The original row count excludes repeated work.

@@ -63,15 +63,18 @@ PyTorch 2.13 uses `pinned_max_cached_size_mb:1` to allocate blocks larger
 than 1 MiB at their requested size and release them after use. This avoids
 reusing an undersized block on that version. PyTorch 2.14+ uses
 `pinned_max_round_threshold_mb:1` so large blocks can still be reused.
-Both policies keep the fitted cache pinned for its lifetime.
+Pinned tensors stay pinned for the lifetime of the fitted cache.
 
 If a TabArena reload exceeds the pinning budget, TabKit asks PyTorch to
 release unused pinned blocks and checks the budget once more when the host
 allocator supports it. This accounts for completed transfers from refit.
 
-If the budget or host allocator rejects a group, TabKit keeps it in ordinary
-CPU memory. Transfers can take longer, but the cache contents and predictions
-are unchanged. Errors during copying or synchronization still propagate.
+If a group exceeds the budget, its unpinned tensors stay in ordinary CPU memory.
+If an individual allocation fails, TabKit keeps the successful allocations,
+releases idle pinned blocks when supported and retries the failed tensors once
+within budget. The group can then contain both pinned and ordinary tensors.
+Only pinned tensors use asynchronous transfers. Predictions reuse this placement.
+Copy and synchronization errors still propagate.
 
 When the first member group is known, TabKit starts its transfer inside the prediction request so it can overlap query preprocessing. Later groups use the same two staging slots. A model that chooses cache slices from the query starts copying after that choice.
 
@@ -227,9 +230,9 @@ The table-level query retry excludes fitting, differentiable prediction, member 
 | Source | Meaning |
 |---|---|
 | `cache.transfer_groups`, `transfer_bytes` | One planned pass through a grouped CPU cache. Can be `None` for query-dependent layouts. `staging_buffer_bytes` includes alignment and prefetch. |
-| `trace.metrics()` | Actual transfers through the shared runtime (`member_h2d_groups`, `member_h2d_bytes`). `member_cache_reads` includes CPU reads. `member_staging_reuses` counts GPU staging hits. |
+| `trace.metrics()` | `member_h2d_groups` and `member_h2d_bytes` count actual transfers. `member_h2d_pinned_bytes` counts the bytes copied from pinned host memory. `member_cache_reads` includes CPU reads. `member_staging_reuses` counts GPU staging hits. |
 | `trace.batches` | Outer batches, thread counts and `internal_query_batch_size`. A resident group can serve several chunks in one read. |
-| [TabArena](../benchmarks/tabarena/README.md#batching-and-timing) | `test_member_h2d_bytes` counts transfers during timed test prediction only. |
+| [TabArena](../benchmarks/tabarena/README.md#batching-and-timing) | Divide `test_member_h2d_pinned_bytes` by `test_member_h2d_bytes` for the pinned share during timed test prediction. The share is undefined when no bytes moved. |
 
 For Lattice and Lattice-tiny, `transfer_group_size` is the largest group allowed by the fitted feature views and the member limit. During CUDA prediction, `staged_group_sizes` in each traced batch lists the widths delivered to the forward pass, including partial groups. For example, a limit of 2 can produce `[2, 1]` or `[1, 1, 1]` depending on query size and available memory.
 

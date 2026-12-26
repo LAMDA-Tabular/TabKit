@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import torch
 
-from ...._pinned_memory import try_pin
+from ...._pinned_memory import allocate_cache_buffers
 from ....batching import cuda_available_bytes
 from ..layers.kv_cache import LatticeCache
 from .cache_residency import on_cuda
@@ -26,13 +26,12 @@ class CacheWriter:
             (t.device for t in reference.tensors() if t.is_cuda), self.destination
         )
         self.cache = None
-        self._non_blocking = self.resident
         if self.resident and reference.train_shape[0] == members:
             return
         if not self.resident and self.copy_device.type == "cuda":
-            size = reference.size_bytes() // reference.train_shape[0] * members
-            self.cache = try_pin(size, lambda: self._allocate(reference, pin=True))
-            self._non_blocking = self.cache is not None
+            buffers = allocate_cache_buffers(reference.tensors(), members=members)
+            if buffers is not None:
+                self.cache = self._make_cache(reference, lambda t: buffers[id(t)])
         if self.cache is None:
             self.cache = self._allocate(reference)
 
@@ -40,13 +39,12 @@ class CacheWriter:
     def resident(self):
         return self.destination.type == "cuda"
 
-    def _allocate(self, reference, *, pin=False):
+    def _allocate(self, reference):
         def allocate(value):
             return torch.empty(
                 (self.members, *value.shape[1:]),
                 dtype=value.dtype,
                 device=self.destination,
-                pin_memory=pin,
             )
 
         return self._make_cache(reference, allocate)
@@ -105,7 +103,7 @@ class CacheWriter:
                 raise ValueError("Cache tensor shape or dtype changed while fitting")
         try:
             for dst, src in pairs:
-                dst.copy_(src, non_blocking=self._non_blocking)
+                dst.copy_(src, non_blocking=self.resident or dst.is_pinned())
         finally:
             if self.copy_device.type == "cuda":
                 torch.cuda.current_stream(self.copy_device).synchronize()

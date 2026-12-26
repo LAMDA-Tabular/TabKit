@@ -2,7 +2,6 @@
 
 import logging
 from contextlib import nullcontext
-from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
@@ -14,6 +13,7 @@ from autogluon.core.utils import normalize_pred_probas
 from autogluon.tabular.models.abstract.abstract_torch_model import AbstractTorchModel
 
 from tabkit import inference_preset, load_plugin
+from tabkit._pinned_memory import pin_tensors_on_load as _pin_tensors_on_load
 from tabkit._pinned_memory import reserve_pinned_memory
 from tabkit.auto import native_family
 from tabkit.diagnostics import record_batch_sizes as record_batch_sizes
@@ -26,8 +26,6 @@ from tabkit.integrations._tabarena_save import (
 )
 from tabkit.modeling_outputs import align_fitted_classes
 from tabkit.nn._backends import operator_defaults, suspend_operator_recording
-
-_pin_tensors_on_load = ContextVar("tabarena_pin_tensors_on_load", default=False)
 
 
 class _PinTensorsOnLoad:
