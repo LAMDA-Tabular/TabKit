@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { withBase } from 'vitepress'
+import { useData, withBase } from 'vitepress'
 import layers from './layers.svg'
 
+const { frontmatter } = useData()
 const cards = [
   {
     title: 'Model catalog', path: 'models',
-    text: 'Compare 36 variants across 30 model families.',
+    text: `Compare ${frontmatter.value.coverage}.`,
     shape: 'M3 3h11v11H3zM3 20h11v11H3zM20 20h11v11H20z',
     accent: 'M20 3h11v11H20z', color: '#ff543e',
   },
@@ -36,9 +37,12 @@ const cards = [
       <p class="eyebrow">TabKit documentation</p>
       <h1>Tabular Foundation<br>Models in <span>PyTorch</span></h1>
       <p class="summary">
-        Use one interface to run pretrained models, fine-tune on your own tables,
-        or design and train a new architecture.
+        Run TabPFN, TabICL, Kumo and Lattice with one Python API.
+        Fine-tune a pretrained model or train your own architecture.
       </p>
+      <a class="install" :href="withBase('/installation.html')">
+        <code>pip install tfmkit</code> <span>→</span> <code>import tabkit as tk</code>
+      </a>
       <div class="actions">
         <a class="primary" :href="withBase('/quickstart.html')">
           Get started

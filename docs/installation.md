@@ -45,7 +45,7 @@ python -m pip install 'torch>=2.9' --index-url https://download.pytorch.org/whl/
 
 ## Install from PyPI
 
-Install [`tfmkit`](https://pypi.org/project/tfmkit/) and import it as `tabkit`.
+Install TabKit from [`tfmkit`](https://pypi.org/project/tfmkit/) and use `import tabkit as tk`. The PyPI project named `tabkit` is unrelated.
 
 ```bash
 python -m pip install tfmkit

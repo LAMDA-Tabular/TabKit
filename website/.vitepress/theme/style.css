@@ -51,6 +51,8 @@
 }
 
 /* Reading pages */
+.markdown-link { display: inline-block; margin-top: 24px; color: var(--vp-c-brand-1); font-size: 14px; }
+.markdown-link:hover { text-decoration: underline; }
 #VPContent .VPDoc.has-aside .content-container { max-width: 800px; }
 .vp-doc h1 { font-size: clamp(30px, 3.2vw, 39px); line-height: 1.17; letter-spacing: -.025em; }
 .vp-doc h1 + p { font-size: 17px; line-height: 1.7; color: var(--vp-c-text-2); }
@@ -58,6 +60,9 @@
 .vp-doc a { text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); }
 .vp-doc a:hover { text-decoration-color: currentColor; }
 .vp-doc :where(th, td) { vertical-align: top; }
+.vp-doc .katex-block { overflow-x: auto; padding: 4px 0; }
+.vp-doc .katex-block .katex { display: block; min-width: max-content; }
+.vp-doc img[src*="/figures/"] { margin: 1.5rem auto; background: white; }
 
 /* Keep model names visible when scrolling wide catalogs and benchmark results. */
 .vp-doc table:has(th:nth-child(4)) :is(th, td) { padding: 9px 11px; line-height: 1.5; }
@@ -138,6 +143,16 @@
   letter-spacing: -.013em;
   text-wrap: pretty;
 }
+.hero .install {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 10px;
+  margin-top: 16px;
+  color: var(--vp-c-brand-1);
+  font-size: 14px;
+}
+.hero .install:hover code { text-decoration: underline; }
 .actions { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 31px; }
 .actions a {
   display: inline-flex;

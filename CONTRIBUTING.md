@@ -38,9 +38,11 @@ Reinstall after moving the checkout or changing package metadata. CI runs the CP
 
 ## Documentation
 
-Edit the Markdown in [docs](docs/README.md), [examples](examples/README.md) or [benchmarks](benchmarks/README.md). To add a guide, register its title and route in [the sidebar](website/.vitepress/pages.mts). Keep relative links valid on GitHub. The site resolves them to published guides or repository files.
+Edit the Markdown in [docs](docs/README.md), [examples](examples/README.md) or [benchmarks](benchmarks/README.md). To add a guide, register its title, route and search description in [the sidebar](website/.vitepress/pages.mts). Keep relative links valid on GitHub. The site resolves them to published guides or repository files.
 
-Keep notebooks in `examples/notebooks/` and link them from the [tutorial index](examples/README.md#tutorials). The documentation build embeds the five-minute notebook in the [interactive demo](website/TabKit_in_5_minutes.html). If you change the experiment, refresh the demo's saved predictions as well.
+Keep notebooks in `examples/notebooks/` and link them from the [tutorial index](examples/README.md#tutorials). Register each notebook with `tutorial(...)` in the sidebar. The site builds HTML pages and [Markdown copies](https://lamda-tabular.github.io/TabKit/llms.txt) from saved cells and outputs without running the notebooks. Save a clean run before submitting changes.
+
+The documentation build embeds the five-minute notebook in the [interactive demo](website/TabKit_in_5_minutes.html). If you change the experiment, refresh the demo's saved predictions as well.
 
 Use Node.js 24 and npm from the repository root. The documentation build is independent of the Python environment.
 

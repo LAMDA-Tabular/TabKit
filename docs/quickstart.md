@@ -2,7 +2,7 @@
 
 Predict a flower species with a pretrained classifier, switch to regression, or train a small network on CPU. Each example runs independently.
 
-<a href="https://lamda-tabular.github.io/TabKit/TabKit_in_5_minutes.html" target="_blank" rel="noopener">Explore the interactive demo</a> or [run TabKit in 5 minutes in Colab](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/TabKit_in_5_minutes.ipynb) to see how two classifiers can tie on accuracy while making different mistakes. [More tutorials](../examples/README.md#tutorials) cover model development, experiments and benchmarking.
+Read [TabKit in 5 minutes](../examples/notebooks/TabKit_in_5_minutes.ipynb), explore the [interactive demo](https://lamda-tabular.github.io/TabKit/TabKit_in_5_minutes.html) or [run the notebook in Colab](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/TabKit_in_5_minutes.ipynb) to see how two classifiers can tie on accuracy while making different mistakes. [More tutorials](../examples/README.md#tutorials) cover model development, experiments and benchmarking.
 
 ## Install TabKit
 

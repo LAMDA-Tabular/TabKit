@@ -20,12 +20,13 @@
   <a href="#supported-models">Models</a> ·
   <a href="#pretrain-and-fine-tune-models">Training</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
-  <a href="examples/README.md">Examples</a> ·
+  <a href="https://lamda-tabular.github.io/TabKit/examples.html#tutorials">Tutorials</a> ·
+  <a href="docs/faq.md">FAQ</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
   <a href="#citation">Citation</a>
 </p>
 
-**TabKit** is an open-source PyTorch framework for defining, training, and running [tabular foundation models](docs/models.md). It provides a common interface for developing new methods, evaluating them across model families, and applying them in different domains.
+**TabKit** is an open-source PyTorch framework for [tabular foundation models](docs/models.md), designed to advance TFM research and facilitate applications across diverse domains. It provides a unified interface for pretraining, fine-tuning, inference, and benchmarking.
 
 <p align="center">
   <a href="docs/assets/tabkit-animation.mp4"><img src="docs/assets/tabkit-animation.webp" width="500" alt="Thirteen model logos come together to form the TabKit icon"></a>
@@ -48,7 +49,7 @@
 
 **Tabular foundation models (TFMs)** are neural networks pretrained on a wide range of tabular prediction tasks to generalize to new datasets with different features and targets. TabKit focuses on models such as [TabPFN](https://www.nature.com/articles/s41586-024-08328-6) and [TabICL](https://proceedings.mlr.press/v267/qu25d.html) that use **in-context learning (ICL)**. Given a new table, these models use labeled rows (the *support set*) to predict a class or a continuous value for each *query row* without updating their weights.
 
-**TabKit** implements each architecture as a [PyTorch module](docs/pytorch.md) and exposes it through a [scikit-learn-style interface](docs/inference.md) for classification and regression. To switch between TabPFN, TabICL, Kumo, and Lattice, change the model name in `AutoModel.from_name`. You can also work directly with the same network to [extract representations](docs/predictions.md#query-embeddings), modify layers, or [fine-tune a checkpoint](docs/finetuning.md).
+**TabKit** implements each architecture as a [PyTorch module](docs/pytorch.md) and exposes it through a [scikit-learn-style interface](docs/inference.md) for classification and regression. To switch models, change the name passed to `AutoModel.from_name`. You can also work directly with the same network to [extract representations](docs/predictions.md#query-embeddings), modify layers, or [fine-tune a checkpoint](docs/finetuning.md).
 
 TabKit separates the network from [preprocessing, ensembling, and postprocessing](docs/processing.md). For example, you can implement a [context selection strategy](docs/inference.md#choose-support-per-query) once and study how it performs across model families under [distribution shift](examples/research/streaming_context.py). When [developing a new architecture](docs/develop-a-model.md), you can reuse the same [Trainer](docs/trainer.md), data generators, and [benchmark protocols](benchmarks/README.md).
 
@@ -142,7 +143,7 @@ FP8 attention uses compatible CUDA kernels and falls back to SDPA for other inpu
 
 ## 🚀 Quickstart
 
-[**TabKit in 5 minutes**](examples/notebooks/TabKit_in_5_minutes.ipynb) · [Interactive demo](https://lamda-tabular.github.io/TabKit/TabKit_in_5_minutes.html) · [Run in Colab](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/TabKit_in_5_minutes.ipynb) · [All tutorials](examples/README.md#tutorials)
+[**TabKit in 5 minutes**](https://lamda-tabular.github.io/TabKit/tutorials/five-minutes.html) · [Interactive demo](https://lamda-tabular.github.io/TabKit/TabKit_in_5_minutes.html) · [Run in Colab](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/TabKit_in_5_minutes.ipynb) · [All tutorials](examples/README.md#tutorials)
 
 ### Installation
 
@@ -332,7 +333,7 @@ Explore more open-source projects from our team.
 
 ## Citation
 
-If you use TabKit in your research, please cite the software using the following BibTeX entry.
+If you use TabKit in your research, please cite the software using [CITATION.cff](CITATION.cff) or the BibTeX entry below.
 
 ```bibtex
 @misc{tabkit2026,
