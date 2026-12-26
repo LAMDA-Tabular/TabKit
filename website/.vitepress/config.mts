@@ -66,11 +66,6 @@ export default defineConfig({
   themeConfig: {
     logo: '/tabkit-icon.svg',
     sidebar,
-    nav: [
-      { text: 'Tutorials', link: '/examples.html#tutorials' },
-      { text: 'Models', link: '/models.html' },
-      { text: 'FAQ', link: '/faq.html' },
-    ],
     outline: { level: [2, 3] },
     search: {
       provider: 'local',

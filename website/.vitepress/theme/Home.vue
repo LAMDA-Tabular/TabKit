@@ -11,16 +11,16 @@ const cards = [
     accent: 'M20 3h11v11H20z', color: '#ff543e',
   },
   {
-    title: 'Training', path: 'trainer',
-    text: 'Pretrain from scratch or fine-tune on your own data.',
-    shape: 'M2 17l15 8 15-8M2 24l15 8 15-8',
-    accent: 'M2 10l15-8 15 8-15 8z', color: '#5985ff',
-  },
-  {
     title: 'Inference', path: 'inference',
     text: 'Predict labels, probabilities, and continuous values.',
     shape: 'M4 5h26v24H4zM4 13h26M4 21h14M12 13v16',
     accent: 'M20 13h10v16H20z', color: '#ffcf0b',
+  },
+  {
+    title: 'Training', path: 'trainer',
+    text: 'Pretrain from scratch or fine-tune on your own data.',
+    shape: 'M2 17l15 8 15-8M2 24l15 8 15-8',
+    accent: 'M2 10l15-8 15 8-15 8z', color: '#5985ff',
   },
   {
     title: 'Benchmarks', path: 'benchmarks',
