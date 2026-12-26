@@ -7,17 +7,18 @@ from __future__ import annotations
 
 import dataclasses
 import warnings
-from typing_extensions import override
 
 import numpy as np
 from sklearn.compose import ColumnTransformer
 from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder
+from typing_extensions import override
 
+from .....preprocessing.ensemble import infer_random_state
+from ...feature_names import make_names_unique
 from ..datamodel import (
     Feature,
     FeatureModality,
     FeatureSchema,
-    make_names_unique,
 )
 from ..pipeline_interface import (
     PreprocessingStep,
@@ -28,7 +29,6 @@ from ..pipeline_interface import (
 from ..steps.preprocessing_helpers import (
     EfficientColumnTransformer,
 )
-from ..utils import infer_random_state
 
 ONE_HOT_ENCODER_NAME = "one_hot_encoder"
 ORDINAL_ENCODER_NAME = "ordinal_encoder"

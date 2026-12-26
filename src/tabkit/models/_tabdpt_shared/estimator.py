@@ -2,7 +2,6 @@
 
 import numpy as np
 import torch
-from sklearn.base import BaseEstimator
 from sklearn.impute import SimpleImputer
 from sklearn.preprocessing import (
     MinMaxScaler,
@@ -11,13 +10,16 @@ from sklearn.preprocessing import (
     RobustScaler,
     StandardScaler,
 )
-from sklearn.utils.validation import check_is_fitted
 
-from .ensemble import member_seeds
-from .utils import FAISS, Log1pScaler, convert_to_torch_tensor, generate_random_permutation
+from .utils import (
+    FAISS,
+    Log1pScaler,
+    convert_to_torch_tensor,
+    generate_random_permutation,
+)
 
 
-class BaseTabDPTEstimator(BaseEstimator):
+class BaseTabDPTEstimator:
     mode: str
 
     def __init__(
@@ -30,8 +32,6 @@ class BaseTabDPTEstimator(BaseEstimator):
         faiss_metric,
         clip_sigma,
         device,
-        compile,
-        verbose,
     ):
         if not isinstance(model, torch.nn.Module):
             raise TypeError("Expected a preloaded TabDPT network")
@@ -43,13 +43,11 @@ class BaseTabDPTEstimator(BaseEstimator):
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.max_features = self.model.num_features
         self.max_num_classes = self.model.n_out
-        self.compile = compile and self.device == "cuda"
         self.missing_indicators = missing_indicators
         self.feature_reduction = feature_reduction
         self.clip_sigma = clip_sigma
         self.faiss_metric = faiss_metric
         self.faiss_knn = None
-        self.verbose = verbose
         self.normalizer = normalizer
         self.scaler = _scaler(normalizer)
         self.V = None
@@ -88,9 +86,6 @@ class BaseTabDPTEstimator(BaseEstimator):
         # Reset in case the model was previously fit, this will be lazily initialized
         self.faiss_knn = None
 
-        self.is_fitted_ = True
-        if self.compile:
-            self.model.compile()
         return self
 
     def to(self, device: str):
@@ -111,8 +106,6 @@ class BaseTabDPTEstimator(BaseEstimator):
     def _prepare_prediction(
         self, X: np.ndarray, class_perm: np.ndarray | None = None, seed: int | None = None
     ):
-        check_is_fitted(self)
-
         if self.missing_indicators:
             inds = np.isnan(X)[:, self.has_missing_indicator].astype(float)
             X = np.hstack((X, inds))
@@ -154,15 +147,6 @@ class BaseTabDPTEstimator(BaseEstimator):
         if execution is not None:
             return execution.forward(self.model, *args, **kwargs)
         return self.model(*args, **kwargs)
-
-    def _get_ensemble_iterator(self, n_ensembles: int, seed: int | None = None):
-        generator = np.random.SeedSequence(seed)
-        ensemble_iterator = generator.generate_state(n_ensembles)
-        if self.verbose:
-            from tqdm import tqdm
-
-            ensemble_iterator = tqdm(ensemble_iterator, desc="ensembles")
-        return member_seeds(ensemble_iterator, getattr(self, "member_execution", None))
 
 
 def _scaler(name):

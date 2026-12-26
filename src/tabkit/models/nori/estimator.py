@@ -1,7 +1,5 @@
-import json
-from pathlib import Path
-
 from ...estimator import NativeTabEstimator
+from .configs import resolve_members
 
 
 class NoriModel(NativeTabEstimator):
@@ -12,16 +10,16 @@ class NoriModel(NativeTabEstimator):
     size = "6m"
     config_keys = ("inference_members", "memory_policy", "augmentations")
 
-    def __init__(self, *, inference_config=None, **options):
-        if isinstance(inference_config, (str, Path)):
-            inference_config = json.loads(
-                Path(inference_config).read_text(encoding="utf-8")
+    @classmethod
+    def _normalize_options(cls, options):
+        options = super()._normalize_options(options)
+        if "inference_config" in options:
+            raise ValueError("Use inference_members for the Nori member list or JSON file")
+        if options.get("inference_members") is not None:
+            options["inference_members"], options["num_estimators"] = resolve_members(
+                options["inference_members"], options.get("num_estimators")
             )
-        if inference_config is not None:
-            options["inference_members"] = inference_config
-            if "n_estimators" not in options:
-                options.setdefault("num_estimators", len(inference_config))
-        super().__init__(**options)
+        return options
 
 
 class Nori30MModel(NoriModel):

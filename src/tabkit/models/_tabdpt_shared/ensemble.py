@@ -20,11 +20,11 @@ from .table import frame_matrix
 from .utils import generate_random_permutation
 
 
-def ensemble_probabilities(estimator, x, count, seed, temperature, permute_classes, **options):
+def ensemble_probabilities(estimator, x, n_ensembles, seed, temperature, permute_classes, **options):
     """Share class alignment and pooling across all TabDPT retrieval implementations."""
     policy = getattr(estimator, "member_policy", None)
     reducer = policy.member_reducer if policy else None
-    if count == 1:
+    if n_ensembles == 1:
         if policy is not None:
             logits = estimator.predict_proba(x, seed=seed, return_logits=True, **options)
             # The task head can have more output slots than fitted labels.
@@ -36,7 +36,7 @@ def ensemble_probabilities(estimator, x, count, seed, temperature, permute_class
 
     def aligned():
         width = estimator.num_classes
-        for member_seed in estimator._get_ensemble_iterator(count, seed):
+        for member_seed in member_seeds(estimator, n_ensembles, seed):
             member_seed = int(member_seed)
             perm = (
                 generate_random_permutation(width, member_seed).numpy()
@@ -63,7 +63,7 @@ def ensemble_regression(estimator, x, count, seed, *, return_logits=False, **opt
 
     def predictions():
         nonlocal center, scale
-        seeds = (seed,) if count == 1 else estimator._get_ensemble_iterator(count, seed)
+        seeds = (seed,) if count == 1 else member_seeds(estimator, count, seed)
         for member_seed in seeds:
             member_seed = None if member_seed is None else int(member_seed)
             if return_logits:
@@ -103,8 +103,8 @@ class StackedTabDPTRecipe(FittedTabDPTRecipe):
     def __init__(self, estimator, config, network, **options):
         device = options.pop("device", str(next(network.parameters()).device))
         self.predict_options = dict(
-            n_ensembles=int(options.pop("n_estimators", config.num_estimators)),
-            seed=int(options.pop("random_state", config.seed)),
+            n_ensembles=config.num_estimators,
+            seed=config.seed,
             context_size=options.pop("context_size", config.context_size),
             batch_size=options.pop("inf_batch_size", None),
         )
@@ -119,15 +119,13 @@ class StackedTabDPTRecipe(FittedTabDPTRecipe):
             faiss_metric=options.pop("faiss_metric", "l2"),
             device=str(device),
             use_flash=options.pop("use_flash", False),
-            compile=False,
             model=network,
-            verbose=False,
         )
         self.estimator.member_policy = config.postprocessing
 
     def predict_proba(self, frame):
-        return self.estimator.ensemble_predict_proba(
-            self.encode(frame), temperature=self.temperature,
+        return ensemble_probabilities(
+            self.estimator, self.encode(frame), temperature=self.temperature,
             permute_classes=self.permute_classes, **self.predict_options,
         )
 
@@ -164,8 +162,9 @@ class MemberExecution:
         return network(*args, **kwargs, kv=self.current)
 
 
-def member_seeds(seeds, execution):
-    for seed in seeds:
+def member_seeds(estimator, count, seed):
+    execution = getattr(estimator, "member_execution", None)
+    for seed in np.random.SeedSequence(seed).generate_state(count):
         if execution is not None:
             execution.select()
         yield seed

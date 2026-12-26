@@ -2,39 +2,12 @@ import math
 
 import numpy as np
 import torch
-from sklearn.base import ClassifierMixin
 
 from .estimator import TabDPTEstimator
-from ..._tabdpt_shared.ensemble import ensemble_probabilities
 
 
-class TabDPTClassifier(TabDPTEstimator, ClassifierMixin):
+class TabDPTClassifier(TabDPTEstimator):
     mode = "cls"
-
-    def _predict_large_cls(self, X_context, X_eval, y_context, num_features):
-        # X_context/X_eval follow the model's (B, T, F) layout; the model returns (T_eval, B, ...).
-        num_digits = math.ceil(math.log(self.num_classes, self.max_num_classes))
-        batch_size = X_context.shape[0]
-        n_eval = X_eval.shape[1]
-        digit_log_probs = []
-        for digit_index in range(num_digits):
-            y_digit = (y_context // (self.max_num_classes**digit_index)) % self.max_num_classes
-            forward_out = self._forward_network(
-                x_src=torch.cat([X_context, X_eval], dim=1),
-                y_src=y_digit,
-                is_cls=True
-            )
-            chunk = forward_out[-n_eval:, :, : self.max_num_classes].float().detach()
-            digit_log_probs.append(torch.nn.functional.log_softmax(chunk, dim=-1))
-            del forward_out
-        log_prob_per_class = torch.zeros((n_eval, batch_size, self.num_classes), device=X_context.device)
-        for class_index in range(self.num_classes):
-            acc = torch.zeros((n_eval, batch_size), device=X_eval.device)
-            for digit_index, digit_lp in enumerate(digit_log_probs):
-                digit_value = (class_index // (self.max_num_classes**digit_index)) % self.max_num_classes
-                acc = acc + digit_lp[:, :, digit_value]
-            log_prob_per_class[:, :, class_index] = acc
-        return log_prob_per_class
 
     @torch.inference_mode()
     def predict_proba(
@@ -66,7 +39,6 @@ class TabDPTClassifier(TabDPTEstimator, ClassifierMixin):
         """
         prep = self._preprocess(X, context_size=context_size, seed=seed, class_perm=class_perm)
         X_ctx, y_ctx, X_query = prep.X_ctx, prep.y_ctx, prep.X_query
-        num_features = torch.tensor([X_ctx.shape[-1]], dtype=torch.long, device=X_ctx.device)
 
         if context_size is None:
             context_size = np.inf
@@ -95,7 +67,7 @@ class TabDPTClassifier(TabDPTEstimator, ClassifierMixin):
                 )
                 pred = torch.nn.functional.log_softmax(pred[..., : self.num_classes].float(), dim=-1)
             else:
-                pred = self._predict_large_cls(X_ctx_batch, X_query_batch, y_ctx_batch, num_features)
+                pred = self._predict_large_cls(X_ctx_batch, X_query_batch, y_ctx_batch)
 
             if not return_logits:
                 pred = pred[..., :self.num_classes] / temperature
@@ -115,81 +87,3 @@ class TabDPTClassifier(TabDPTEstimator, ClassifierMixin):
         if pred_val.ndim == 1:
             pred_val = pred_val[None, :]  # (n_classes,) -> (1, n_classes)
         return pred_val
-
-    def ensemble_predict_proba(
-        self,
-        X,
-        n_ensembles: int = 8,
-        temperature: float = 1.,
-        context_size: int | None = None,
-        batch_size: int | None = None,
-        permute_classes: bool = True,
-        seed: int | None = None,
-    ) -> np.ndarray:
-        """Predict classification output using an ensemble of models, returning class probabilities
-
-        Args:
-            X: Input inference instances, `n_instances` x `n_features`.
-            n_ensembles: Number of TabDPT runs to ensemble together.
-            temperature: Temperature scaling applied before softmax, can be used to calibrate probability outputs.
-            context_size: Maximum number of train points in the context. Uses all points if `None`, which can lead to
-                GPU OOMs. Otherwise reduces context size based on `context_reduction` setting.
-            batch_size: Number of inference points to use in each batch. If `None`, defaults to 4096 on CPU and 128k on
-                GPU. Can be increased for faster inference, or decreased to prevent OOMs.
-            permute_classes: Whether to permute classes during ensembled prediction.
-            seed: Seed used for permuting feature/class order during ensembling.
-
-        Returns:
-            A class probability array of size `n_instances` x `n_classes`.
-        """
-        return ensemble_probabilities(
-            self, X, n_ensembles, seed, temperature, permute_classes,
-            context_size=context_size, batch_size=batch_size,
-        )
-
-    def predict(
-        self,
-        X,
-        n_ensembles: int = 8,
-        temperature: float = 1.,
-        context_size: int | None = None,
-        batch_size: int | None = None,
-        permute_classes: bool = True,
-        seed: int | None = None,
-    ) -> np.ndarray:
-        """Predict classification output, returning class indices
-
-        Args:
-            X: Input inference instances, `n_instances` x `n_features`.
-            n_ensembles: Number of TabDPT runs to ensemble together.
-            temperature: Temperature scaling applied before softmax, can be used to calibrate probability outputs. Does
-                not affect class index predictions.
-            context_size: Maximum number of train points in the context. Uses all points if `None`, which can lead to
-                GPU OOMs. Otherwise reduces context size based on `context_reduction` setting.
-            batch_size: Number of inference points to use in each batch. If `None`, defaults to 4096 on CPU and 128k on
-                GPU. Can be increased for faster inference, or decreased to prevent OOMs.
-            permute_classes: Whether to permute classes during ensembled prediction.
-            seed: Seed used for permuting feature/class order during ensembling. If `n_ensembles` is 1, then feature
-                permutation will only be done if this is set to a non-`None` value.
-
-        Returns:
-            A class index vector of length `n_instances`.
-        """
-        if n_ensembles == 1:
-            return self.predict_proba(
-                X,
-                temperature=temperature,
-                context_size=context_size,
-                batch_size=batch_size,
-                seed=seed
-            ).argmax(axis=-1)
-        else:
-            return self.ensemble_predict_proba(
-                X,
-                n_ensembles=n_ensembles,
-                temperature=temperature,
-                context_size=context_size,
-                batch_size=batch_size,
-                permute_classes=permute_classes,
-                seed=seed,
-            ).argmax(axis=-1)

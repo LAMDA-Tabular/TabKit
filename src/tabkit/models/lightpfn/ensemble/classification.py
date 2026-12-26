@@ -6,7 +6,6 @@ their probabilities are averaged. Training sets larger than max_context are subs
 estimator with stratification, so every class (even one with a single row) stays in the context.
 """
 
-import copy
 import dataclasses
 import warnings
 from numbers import Integral
@@ -17,20 +16,17 @@ from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.utils.multiclass import check_classification_targets
 from sklearn.utils.validation import check_is_fitted, validate_data
 
-from tabkit.models.lightpfn.device import kind, resolve_device
-
 from ....batching import request_batch_rows
 from ....callbacks import grouped_members
 from ....inference.threads import estimator_threads
 from ..._lightpfn_shared.classification import LightPFNClassifierMixin
+from ..._lightpfn_shared.device import kind, resolve_device
 from ..._lightpfn_shared.layers import fuse_enabled
 from ..._lightpfn_shared.precision import (
     context_isfinite,
     execution_device,
     fast_fp16,
     owned_for_move,
-    shared_inference_nets,
-    source_state,
 )
 from ..._lightpfn_shared.preprocessing import (
     AUTO_MAX_LEVELS,
@@ -41,7 +37,6 @@ from ..._lightpfn_shared.preprocessing import (
     is_frame as _is_frame,
     stratified_subsample,
 )
-from ..checkpoint import weights as release_weights
 
 CPU_BATCH_CELLS = 0  # one estimator at a time: batching saves nothing once pieces fit the cache
 GPU_BATCH_CELLS = 1 << 22
@@ -53,46 +48,12 @@ def auto_categorical(X, max_levels=AUTO_MAX_LEVELS):
 
 
 class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator):
-    """device: "auto" (default: CUDA/ROCm through torch, else a Vulkan GPU of any vendor, else the CPU; the
-    environment variable LIGHTPFN_DEVICE can replace it), or explicitly "cuda[:i]", "vulkan[:i]", "cpu".
-    On "vulkan" the network runs on lightpfn.vulkan (wgpu); a training set too large for the GPU's buffers
-    falls back to the CPU with a warning when the device was chosen by "auto", and raises otherwise.
-    Weights and devices are initialized on fit, so construction and sklearn clone
-    perform no downloads or GPU work. Without model/checkpoint the pinned release
-    is downloaded from Hugging Face. X is a numeric array or
-    a pandas DataFrame; NaN is supported. In a DataFrame, columns of category, string,
-    object or bool dtype become ordinal codes of the categories seen in fit, with
-    missing and unseen values as NaN (categories_, is_categorical_). The model was
-    trained for 2-10 classes.
+    """First-generation classification views bound to a TabKit task head."""
 
-    fit(cat="auto") also marks numeric columns with 2-20 distinct integer values as
-    categorical, using only the fit rows. This heuristic is active only with a
-    categorical adapter; cat=None preserves dtype-based DataFrame handling.
-
-    n_estimators averages feature/label permutations; max_context bounds the
-    stratified context per member. chunk_rows bounds prediction batches;
-    chunk_cells/batch_cells control cache blocking and estimator batching.
-    cache_context=False builds contexts only during each prediction and releases them afterwards.
-    n_threads limits CPU threads during fit and prediction. random_state controls
-    the member permutations and context sampling.
-    fold enables equivalent inference folding. A supplied torch model is copied
-    during fit, leaving the constructor parameter and its device unchanged.
-    precision="auto" uses float16 autocast on CUDA/ROCm when one member has at
-    least FP16_MIN_CELLS context cells, otherwise float32. "fp32" forces the
-    original path; "fp16" requires CUDA/ROCm. The retrieval decoder stays float32.
-    Reduced precision can change probabilities and predicted classes. precision_
-    records the fitted precision; changing precision takes effect only on refit.
-    to("cpu") converts cached tensors to float32 and sets precision_="fp32".
-    Non-finite groups/chunks silently retry in float32 (n_precision_fallbacks_,
-    cumulative since fit, with DEBUG records on the "lightpfn" logger).
-    """
-
-    def __init__(self, model=None, checkpoint=None, device="auto", n_estimators=4, max_context=20000,
+    def __init__(self, model, device="auto", n_estimators=4, max_context=20000,
                  chunk_rows=2048, n_threads=None, random_state=0, *, chunk_cells="auto", batch_cells="auto", fold=True,
-                 repo_id=None, revision=None, cache_dir=None, local_files_only=False,
                  cache_context=True, precision="auto"):
         self.model = model
-        self.checkpoint = checkpoint
         self.device = device
         self.fold = fold
         self.n_estimators = n_estimators
@@ -102,57 +63,8 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
         self.batch_cells = batch_cells
         self.n_threads = n_threads
         self.random_state = random_state
-        self.repo_id = repo_id
-        self.revision = revision
-        self.cache_dir = cache_dir
-        self.local_files_only = local_files_only
         self.cache_context = cache_context
         self.precision = precision
-
-    def __sklearn_tags__(self):
-        tags = super().__sklearn_tags__()
-        tags.input_tags.allow_nan = True
-        # A pretrained network is not optimized on sklearn's toy check datasets.
-        tags.classifier_tags.poor_score = True
-        return tags
-
-    def _initialize_backend(self):
-        state, signature = source_state(self.model)
-        key = (id(self.model), self.checkpoint, self.device, self.fold, self.repo_id,
-               self.revision, self.cache_dir, self.local_files_only, state)
-        # a pickle without the network (AutoGluon shared weights) keeps the key but not model_ and net_
-        if getattr(self, "_backend_key", None) == key and getattr(self, "net_", None) is not None:
-            return
-        self._clear_fp16_net()
-        self.device_ = resolve_device(self.device)
-        if self.precision == "fp16" and kind(self.device_) != "cuda":
-            raise ValueError('precision="fp16" requires a CUDA/ROCm fit device.')
-        torch_device = "cpu" if kind(self.device_) == "vulkan" else self.device_
-        if self.model is not None and self.checkpoint is not None:
-            raise ValueError("Provide either model or checkpoint, not both.")
-        self.cpu_net_ = None
-        if isinstance(self.model, torch.nn.Module) and kind(self.device_) != "vulkan":
-            self.model_, self.net_ = shared_inference_nets(self.model, torch_device, self.fold, signature=signature)
-            self._backend_key = key
-            return
-        if self.model is not None:
-            self.model_ = copy.deepcopy(self.model) if isinstance(self.model, torch.nn.Module) else self.model
-        elif self.checkpoint is not None:
-            self.model_ = release_weights.load_model(self.checkpoint, torch_device)
-        else:
-            self.model_ = release_weights.load_pretrained(repo_id=self.repo_id, revision=self.revision, device=torch_device,
-                                         cache_dir=self.cache_dir, local_files_only=self.local_files_only)
-        if isinstance(self.model_, torch.nn.Module):
-            self.model_ = self.model_.to(torch_device).eval()
-        # fold=True predicts with LightPFN.folded(), the same function with fewer memory passes
-        if kind(self.device_) == "vulkan":
-            from tabkit.models.lightpfn.vulkan import VulkanLightPFN
-
-            index = self.device_.partition(":")[2]
-            self.net_ = VulkanLightPFN(self.model_, adapter=int(index) if index else None)
-        else:
-            self.net_ = self.model_.folded() if self.fold else self.model_
-        self._backend_key = key
 
     def _validate_parameters(self):
         if self.precision not in ("auto", "fp32", "fp16"):
@@ -172,9 +84,6 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
             raise ValueError("fold must be a boolean.")
         if not isinstance(self.cache_context, bool):
             raise ValueError("cache_context must be a boolean.")
-
-    def __sklearn_is_fitted__(self):
-        return getattr(self, "_is_fitted", False)
 
     def _auto(self, value, cpu, gpu):
         if value != "auto":
@@ -235,7 +144,7 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
                 warnings.warn("cat does not enable native categorical handling without a categorical adapter; "
                               "columns are treated as numeric codes. Encode categories before fit.",
                               FutureWarning, stacklevel=2)
-        random_state = self._member_seed()
+        random_state = self.random_state
         rng = np.random.default_rng(random_state)
         S = self.net_.cfg.label_slots
         plans = []
@@ -250,7 +159,7 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
             # the row order of the categorical adapter's ordered statistics, per estimator, drawn after the
             # plans: the plain model's draws stay the same
             plans = [(rows, feats, slots, rng.permutation(len(rows))) for rows, feats, slots, _ in plans]
-        self._choose_backend(len(plans[0][0]), X.shape[1])
+        self.fit_device_, self.fit_net_ = self.device_, self.net_
         if self.precision == "fp16" and kind(self.fit_device_) != "cuda":
             raise ValueError('precision="fp16" requires a CUDA/ROCm fit device.')
         self.precision_ = "fp16" if kind(self.fit_device_) == "cuda" and (
@@ -268,41 +177,13 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
         self._is_fitted = True
         return self
 
-    def _build_members(self, X, y, plans):
-        try:
-            self._encode_members(X, y, plans)
-        except MemoryError as exc:
-            if kind(self.fit_device_) != "vulkan":
-                raise
-            # Drop partial contexts and unsubmitted work before a retry or a later fit.
-            msg = str(exc)
-            exc.__traceback__ = None
-            self.members_.clear()
-            eng = self.fit_net_.eng
-            eng.ops.clear()
-            eng.pending = 0.0
-            eng.scratch.clear()
-            eng.finish()
-            self._use_cpu(msg)
-            self._encode_members(X, y, plans)
-        if kind(self.fit_device_) == "cuda":
-            torch.cuda.synchronize(self.fit_device_)  # fit time includes the GPU work, not only its launch
-        elif kind(self.fit_device_) == "vulkan":
-            self.fit_net_.eng.finish()
-
     def _clear_fp16_net(self):
         self.__dict__.pop("_fp16_net", None)
         self.__dict__.pop("_fp16_source", None)
 
-    def _encode_members(self, X, y, plans):
-        with self._autocast():
-            self._encode_members_impl(X, y, plans)
-
     def _encode_members_impl(self, X, y, plans):
         net = self._inference_net()
         group = self._group(len(plans[0][0]), X.shape[1])
-        if kind(self.fit_device_) == "vulkan":
-            group = min(group, self.fit_net_.train_capacity(len(plans[0][0]), X.shape[1]))
         tdev = self._tensor_device()
         self.members_ = []
         for g in range(0, len(plans), group):
@@ -414,19 +295,11 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
                 self._accumulate_logits(P, logits, slice(i, i + step))
         return self._finalize_proba(P, n_members)
 
-    def predict(self, X):
-        probabilities = self.predict_proba(X)
-        return self.classes_[probabilities.argmax(1)]
-
     @torch.inference_mode()
     def to(self, device):
-        """Move a fitted classifier (network and encoded training contexts) to a PyTorch device, "cpu" or
-        "cuda[:i]", and return it. The constructor's device parameter is unchanged; the next fit
-        resolves it again. A classifier on the Vulkan backend cannot be moved: refit it instead."""
+        """Move the fitted network and encoded contexts together."""
         check_is_fitted(self)
         requested = str(device).strip().lower()
-        if kind(self.device_) == "vulkan" or kind(requested) == "vulkan":
-            raise ValueError("Vulkan contexts live in GPU buffers; refit with the device you need.")
         if kind(requested) not in ("cpu", "cuda"):
             raise ValueError("to() supports only 'cpu' or 'cuda[:i]'.")
         device = resolve_device(requested)

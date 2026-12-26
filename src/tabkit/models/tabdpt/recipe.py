@@ -2,7 +2,7 @@
 
 import torch
 
-from .._tabdpt_shared.ensemble import FittedTabDPTRecipe
+from .._tabdpt_shared.ensemble import FittedTabDPTRecipe, ensemble_probabilities
 from .._tabdpt_shared.utils import flash_context
 from .ensemble import TabDPTClassifier, TabDPTRegressor
 
@@ -12,31 +12,25 @@ class _ReleasedRecipe(FittedTabDPTRecipe):
 
     estimator_class = None
 
-    def __init__(self, **options):
-        self.n_ensembles = int(options.pop("n_estimators", 8))
-        self.seed = int(options.pop("random_state", 0))
-        self.context_size = options.pop("context_size", 2048)
-        self.temperature = float(options.pop("temperature", 0.8))
-        self.permute_classes = bool(options.pop("permute_classes", True))
-        self.flash_enabled = options.pop("use_flash", False)
-        self.inf_batch_size = options.pop("inf_batch_size", None)
-        device = options.pop("device", "cpu")
-        options.pop("recipe", None)
-        kwargs = dict(
-            normalizer=options.pop("normalizer", "standard"),
-            missing_indicators=options.pop("missing_indicators", False),
-            clip_sigma=options.pop("clip_sigma", 4.0),
-            feature_reduction=options.pop("feature_reduction", "pca"),
-            faiss_metric=options.pop("faiss_metric", "l2"),
-            device=str(device),
-            use_flash=False,
-            compile=False,
-            verbose=False,
+    def __init__(self, config, network, **options):
+        self.n_ensembles = config.num_estimators
+        self.seed = config.seed
+        self.context_size = options.get("context_size", config.context_size)
+        self.temperature = float(options.get("temperature", config.temperature))
+        self.permute_classes = bool(options.get("permute_classes", True))
+        self.flash_enabled = options.get("use_flash", False)
+        batch_size = options.get("inf_batch_size")
+        self.estimator = self.estimator_class(
+            model=network,
+            normalizer=options.get("normalizer", "standard"),
+            missing_indicators=options.get("missing_indicators", False),
+            clip_sigma=options.get("clip_sigma", config.clip_sigma),
+            feature_reduction=options.get("feature_reduction", "pca"),
+            faiss_metric=options.get("faiss_metric", "l2"),
+            device=str(options.get("device", next(network.parameters()).device)),
+            inf_batch_size=None if batch_size is None else int(batch_size),
         )
-        if self.inf_batch_size is not None:
-            kwargs["inf_batch_size"] = int(self.inf_batch_size)
-        kwargs["model"] = options.pop("model")
-        self.estimator = self.estimator_class(**kwargs)
+        self.estimator.member_policy = config.postprocessing
 
     @property
     def use_flash(self):
@@ -48,8 +42,9 @@ class Classifier(_ReleasedRecipe):
 
     @flash_context
     def predict_proba(self, frame):
-        return self.estimator.ensemble_predict_proba(
-            self.encode(frame),
+        return ensemble_probabilities(
+            self.estimator, self.encode(frame),
+            _neighbor_cache={},
             n_ensembles=self.n_ensembles,
             temperature=self.temperature,
             context_size=self.context_size,

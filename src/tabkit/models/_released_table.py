@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from ..configuration import validate_context_options
 from ..context import CacheBlock, MemberBatchContext, PreparedContext
 from ..estimator import TabEstimator, _FittedContext
 from ..modeling_utils import SupportSetPredictionMixin, TabModel
@@ -46,6 +47,7 @@ class ReleasedMemberContext(_ReleasedContext, MemberBatchContext):
 
 class _ReleasedTabEstimator(TabEstimator):
     def __init__(self, head, options):
+        validate_context_options(options)
         super().__init__(task=head.config.task, **options)
         self.head = head
         self._preserve_tensor = getattr(head, "supports_tab_tensor", False)

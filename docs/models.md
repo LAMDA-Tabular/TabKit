@@ -158,7 +158,7 @@ See [weights and inputs](inference.md#weights-and-inputs) for local files and Hu
 After installing a model's extra, run the [smoke test](../scripts/check_model.py) from the [repository root](installation.md#install-from-source). Use `regression` for the other task and supply paths in `--options` for local weights.
 
 ```bash
-python scripts/check_model.py TabICLv2 classification --options '{"n_estimators":1,"device":"cpu"}'
+python scripts/check_model.py TabICLv2 classification --options '{"num_estimators":1,"device":"cpu"}'
 ```
 
 ## Further reading

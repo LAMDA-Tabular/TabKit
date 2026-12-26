@@ -10,11 +10,11 @@ import pandas as pd
 from sklearn.exceptions import NotFittedError
 from skrub import StringEncoder
 
+from ..feature_names import make_names_unique
 from .columns import (
-    drop_and_append,
     _get_unique_with_sklearn_compatible_error,
     _is_numeric_pandas_series,
-    make_names_unique,
+    drop_and_append,
 )
 
 XType = pd.DataFrame | np.ndarray

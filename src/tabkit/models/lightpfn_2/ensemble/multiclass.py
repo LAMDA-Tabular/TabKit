@@ -136,7 +136,7 @@ def loo_confusion_from_keys(dec_k: torch.Tensor, y: np.ndarray, n_classes: int, 
 
 
 def loo_confusion_from_features(X: np.ndarray, y: np.ndarray, n_classes: int, max_rows: int = 2048) -> np.ndarray:
-    """Fast train-only fallback confusion matrix (C, C) from standardized input features (used on Vulkan)."""
+    """Fast train-only fallback confusion matrix (C, C) from standardized input features."""
     n = len(y)
     if n < 2:
         return np.zeros((n_classes, n_classes), dtype=np.float64)
@@ -205,7 +205,7 @@ def bucket_pairs(
 ) -> list[list[tuple[int, np.ndarray, np.ndarray]]]:
     """Group OvO pairs sorted by length into uniform-length buckets for batched GPU inference.
 
-    With max_batch == 1 (CPU/Vulkan) no pair is trimmed. On GPU, consecutive pairs within `ratio`
+    With max_batch == 1 (CPU) no pair is trimmed. On GPU, consecutive pairs within `ratio`
     of the bucket's shortest length (when >= min_trim_n) are stratified-trimmed to that length so
     up to max_batch pairs execute in one batched GPU forward pass.
     """

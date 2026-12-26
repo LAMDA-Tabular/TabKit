@@ -2,7 +2,6 @@
 """LightPFN classifier execution devices, mixed precision and ensemble pooling."""
 
 import logging
-import warnings
 from contextlib import nullcontext
 
 import numpy as np
@@ -10,10 +9,10 @@ import torch
 
 from ...callbacks import member_block
 from ...postprocessing import classification_probabilities
-from ..lightpfn.device import kind
 from .batching import cell_chunk_size
+from .device import kind, resolve_device
 from .layers import fuse_enabled
-from .precision import resolve_device_was_auto, shared_fp16_view
+from .precision import shared_fp16_view, shared_inference_nets, source_state
 
 
 class LightPFNClassPooling:
@@ -62,17 +61,18 @@ class LightPFNClassPooling:
 class LightPFNClassifierMixin(LightPFNClassPooling):
     """Share execution weights, precision fallback and class pooling across generations."""
 
-    def _member_seed(self):
-        state = self.random_state
-        if isinstance(state, np.random.RandomState):
-            return state.randint(2**32)
-        return 0 if state is None else state
+    def __sklearn_tags__(self):
+        tags = super().__sklearn_tags__()
+        tags.input_tags.allow_nan = True
+        return tags
+
+    def __sklearn_is_fitted__(self):
+        return getattr(self, "_is_fitted", False)
 
     def _chunk_cells(self):
         return cell_chunk_size(self.chunk_cells, self.fit_device_, self.model_)
 
     def _autocast(self):
-        # No autocast context at all on the original fp32/CPU/Vulkan paths.
         return torch.autocast("cuda", dtype=torch.float16) if self.precision_ == "fp16" else nullcontext()
 
     def __getstate__(self):
@@ -103,24 +103,29 @@ class LightPFNClassifierMixin(LightPFNClassPooling):
         self.n_precision_fallbacks_ += 1
         logging.getLogger("lightpfn").debug("Non-finite fp16 %s; retrying in fp32", block)
 
-    def _choose_backend(self, n, m):
-        """The network and device of this fit: the classifier's, or the CPU when a Vulkan device chosen by
-        "auto" cannot hold one estimator's caches and scratch buffers."""
-        self.fit_device_, self.fit_net_ = self.device_, self.net_
-        if kind(self.device_) == "vulkan" and self.net_.train_capacity(n, m) < 1:
-            self._use_cpu(f"{n} x {m} training cells exceed a Vulkan cache/scratch buffer limit; "
-                          "lower max_context or use device='cpu'")
+    def _initialize_backend(self):
+        device = resolve_device(self.device)
+        state, signature = source_state(self.model)
+        key = (id(self.model), device, self.fold, state)
+        if getattr(self, "_backend_key", None) == key and getattr(self, "net_", None) is not None:
+            return
+        self._clear_fp16_net()
+        if self.precision == "fp16" and kind(device) != "cuda":
+            raise ValueError('precision="fp16" requires a CUDA/ROCm fit device.')
+        self.model_, self.net_ = shared_inference_nets(self.model, device, self.fold, signature=signature)
+        self.device_, self._backend_key = device, key
 
-    def _use_cpu(self, msg):
-        if not resolve_device_was_auto(self.device):
-            raise MemoryError(msg)
-        warnings.warn(msg + ": running this fit on the CPU", RuntimeWarning, stacklevel=3)
-        if self.cpu_net_ is None:
-            self.cpu_net_ = self.model_.folded() if self.fold else self.model_
-        self.fit_device_, self.fit_net_ = "cpu", self.cpu_net_
+    def _build_members(self, X, y, plans):
+        self._encode_members(X, y, plans)
+        if kind(self.fit_device_) == "cuda":
+            torch.cuda.synchronize(self.fit_device_)
+
+    def _encode_members(self, X, y, plans):
+        with self._autocast():
+            self._encode_members_impl(X, y, plans)
 
     def _tensor_device(self):
-        return "cpu" if kind(self.fit_device_) == "vulkan" else self.fit_device_
+        return self.fit_device_
 
 
 def configure_class_pooling(estimator, policy):

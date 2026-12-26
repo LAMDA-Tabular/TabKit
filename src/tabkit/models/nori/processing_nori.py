@@ -4,7 +4,6 @@ from contextlib import contextmanager
 from threading import RLock
 
 import numpy as np
-import pandas as pd
 import torch
 
 from ...context import CacheBlock, ManagedCache, PreparedContext
@@ -14,7 +13,6 @@ from ...task import RegressionPrediction, TabSchema, quantile_levels, regression
 from .._numerical_support import EncodedNumericalSupport
 from .configs import inference_members
 from .layers.quantile_dist import quantile_dist_mean_numpy, quantile_dist_mean_simple
-
 
 _INFERENCE_LOCK = RLock()
 
@@ -60,8 +58,6 @@ class NoriSupport(ManagedCache):
 
     def _encode_category(self, frame, name):
         values = column_series(frame, name)
-        if getattr(self, "category_maps", None) is None:
-            return pd.Categorical(values, categories=self.categories[name]).codes
         mapping = self.category_maps[name]
         present = values.notna().to_numpy()
         codes = np.full(len(values), np.nan, dtype=np.float32)

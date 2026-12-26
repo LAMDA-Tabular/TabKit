@@ -3,7 +3,6 @@
 """Shared release layout for LightPFN generations with separate task weights."""
 
 import json
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from importlib.resources import files
@@ -91,25 +90,3 @@ class LightPFNWeights:
         model = self.network_type(self.config(config))
         model.load_state_dict(state, strict=True)
         return model.to(device).eval()
-
-    def load_pretrained(
-        self,
-        *,
-        repo_id=None,
-        revision=None,
-        device="cpu",
-        cache_dir=None,
-        local_files_only=False,
-        task="classifier",
-    ):
-        kind = {"classifier": "classification", "regressor": "regression"}[task]
-        local = (
-            os.environ.get("LIGHTPFN_WEIGHTS_DIR") if repo_id is None and revision is None else None
-        )
-        source = local or HubWeights(
-            repo_id=repo_id,
-            revision=revision,
-            cache_dir=cache_dir,
-            local_files_only=local_files_only,
-        )
-        return self.load_model(self.resolve(kind, source), device)

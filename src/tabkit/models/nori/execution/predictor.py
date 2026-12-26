@@ -266,7 +266,7 @@ class NoriPredictor:
         except (TypeError, RuntimeError):
             return False
         layers = getattr(getattr(bare_model, "transformer_encoder", None), "layers", None)
-        if device.type != "cuda" or not layers or not hasattr(torch, "compile"):
+        if device.type != "cuda" or not layers:
             return False
         # Torch's backend discovery imports setuptools through its CPU ISA probe.
         # Serving-minimal environments may intentionally omit it; exact mode must

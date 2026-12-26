@@ -1,5 +1,6 @@
 """Nori transforms and independent fitted contexts."""
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -8,10 +9,27 @@ import numpy as np
 import pytest
 import torch
 
-from tabkit import AutoModelForTabRegression
+from tabkit import AutoConfig, AutoModelForTabRegression
 
 
 NAMES = ("Nori", "Nori-30M")
+
+
+def test_custom_members_determine_ensemble_size(tmp_path):
+    members = [{}, {}]
+    path = tmp_path / "members.json"
+    path.write_text(json.dumps(members))
+    native = AutoConfig.for_model("Nori", interface="native", inference_members=members)
+    assert native.num_estimators == 2
+    config = AutoConfig.for_model("Nori", interface="estimator", inference_members=path)
+    assert config.options == {"inference_members": members, "num_estimators": 2}
+    model = AutoModelForTabRegression.from_name("Nori", **config.options)
+    assert model.recipe.execution["num_estimators"] == 2
+    assert model.set_params(inference_members=[{}]).recipe.execution["num_estimators"] == 1
+    with pytest.raises(ValueError, match="number of inference_members"):
+        model.set_params(num_estimators=2)
+    with pytest.raises(ValueError, match="Use inference_members"):
+        model.set_params(inference_config=members)
 
 
 @torch.inference_mode()

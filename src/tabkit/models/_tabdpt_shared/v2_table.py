@@ -1,5 +1,6 @@
 """Stacked-context table preparation for TabDPT 1.2 and 1.3."""
 
+import math
 from typing import Literal
 
 import numpy as np
@@ -23,14 +24,11 @@ class TabDPTEstimator(BaseTabDPTEstimator):
         faiss_metric: Literal["l2", "ip"] = "l2",
         device: str = None,
         use_flash: bool = True,
-        compile: bool = True,
-        verbose: bool = True,
     ):
         super().__init__(
             model=model, normalizer=normalizer,
             missing_indicators=missing_indicators, feature_reduction=feature_reduction,
             faiss_metric=faiss_metric, clip_sigma=clip_sigma, device=device,
-            compile=compile, verbose=verbose,
         )
         self.flash_enabled = use_flash
         self.context_reduction = context_reduction
@@ -114,3 +112,40 @@ class TabDPTEstimator(BaseTabDPTEstimator):
         X_ctx = pad_x(ctx_x[None, :, :], self.max_features).to(self.device)
         y_ctx = ctx_y[None, :].float()
         return X_ctx, y_ctx
+
+    def _predict_large_cls(self, X_context, X_eval, y_context):
+        # X_context/X_eval follow the model's (B, T, F) layout; the model returns (T_eval, B, ...).
+        num_digits = math.ceil(math.log(self.num_classes, self.max_num_classes))
+        batch_size = X_context.shape[0]
+        n_eval = X_eval.shape[1]
+        digit_log_probs = []
+        for digit_index in range(num_digits):
+            y_digit = (y_context // (self.max_num_classes**digit_index)) % self.max_num_classes
+            forward_out = self._forward_network(
+                x_src=torch.cat([X_context, X_eval], dim=1),
+                y_src=y_digit,
+                is_cls=True,
+            )
+            chunk = forward_out[-n_eval:, :, : self.max_num_classes].float().detach()
+            digit_log_probs.append(torch.nn.functional.log_softmax(chunk, dim=-1))
+            del forward_out
+        log_prob_per_class = torch.zeros((n_eval, batch_size, self.num_classes), device=X_context.device)
+        for class_index in range(self.num_classes):
+            acc = torch.zeros((n_eval, batch_size), device=X_eval.device)
+            for digit_index, digit_lp in enumerate(digit_log_probs):
+                digit_value = (class_index // (self.max_num_classes**digit_index)) % self.max_num_classes
+                acc = acc + digit_lp[:, :, digit_value]
+            log_prob_per_class[:, :, class_index] = acc
+        return log_prob_per_class
+
+    def _expectation_from_regression_logits(self, reg_logits: torch.Tensor) -> torch.Tensor:
+        edges = torch.linspace(
+            self.model.regression_bin_min,
+            self.model.regression_bin_max,
+            self.model.regression_bin_count + 1,
+            device=reg_logits.device,
+            dtype=reg_logits.dtype
+        )
+        bin_centres = 0.5 * (edges[:-1] + edges[1:])
+        weights = torch.softmax(reg_logits.float(), dim=-1)
+        return (weights * bin_centres).sum(dim=-1)

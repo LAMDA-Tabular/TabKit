@@ -6,17 +6,17 @@
 from __future__ import annotations
 
 from typing import Literal
-from typing_extensions import override
 
 import numpy as np
 from sklearn.decomposition import TruncatedSVD
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from typing_extensions import override
 
+from .....preprocessing.ensemble import infer_random_state
 from ...scaling import make_scaler_safe
 from ..datamodel import FeatureModality, FeatureSchema
 from ..pipeline_interface import PreprocessingStep
-from ..utils import infer_random_state
 
 
 def _pin_layout(X: np.ndarray) -> np.ndarray:

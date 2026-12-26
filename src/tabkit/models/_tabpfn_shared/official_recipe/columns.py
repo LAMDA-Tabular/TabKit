@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
 from enum import Enum
 
 import numpy as np
@@ -25,38 +24,6 @@ def drop_and_append(frame, expanded, blocks):
     )
     result.columns = [col.name for col in columns]
     return result
-
-
-def make_names_unique(
-    names: Iterable[str],
-    *,
-    existing: Iterable[str] = (),
-) -> list[str]:
-    """Return ``names`` made unique w.r.t. each other and ``existing``.
-
-    Collisions are resolved deterministically by appending ``_1``, ``_2``, ...
-    until the name is free. This is the single mechanism used to guarantee
-    feature-name uniqueness by construction (see module-level naming docs).
-
-    Args:
-        names: The candidate names, in order.
-        existing: Names already in use that the result must not collide with.
-
-    Returns:
-        A list the same length as ``names`` with all entries distinct and
-        distinct from ``existing``.
-    """
-    seen: set[str] = set(existing)
-    out: list[str] = []
-    for name in names:
-        candidate = name
-        suffix = 1
-        while candidate in seen:
-            candidate = f"{name}_{suffix}"
-            suffix += 1
-        seen.add(candidate)
-        out.append(candidate)
-    return out
 
 
 class FeatureModality(str, Enum):

@@ -80,9 +80,7 @@ Resolution uses device capacities without allocating tensors.
 
 from __future__ import annotations
 
-import contextlib
 import os
-import threading
 import warnings
 from typing import Annotated, Literal
 
@@ -233,131 +231,7 @@ def warn_once(message: str) -> None:
 
 
 class ContextTooLargeError(RuntimeError):
-    """The context cannot fit without a fallback the caller's policy forbids.
-
-    A **caller** condition, not a server fault. This covers both a context that exceeds
-    ``elements_budget`` while ``allow_subsample=False`` and an explicitly streamed
-    context whose cache exceeds the permitted host budget. In each case the message
-    names which caller-controlled setting to change.
-
-    Typed so that a server can tell it apart from the other ``RuntimeError`` that reaches
-    the same place -- a CUDA OOM, which really is a server condition. Without the
-    distinction a server has to choose between turning its own faults into 4xx or
-    reporting a caller's own configuration back to them as a 500 with the remedy buried
-    in it.
-
-    Subclasses ``RuntimeError`` because that is what this used to raise, so code already
-    catching ``RuntimeError`` keeps working.
-    """
-
-
-#: The one field family a shared server must bound rather than honour verbatim, named
-#: here beside the fields themselves so a serving target cannot go stale: adding a
-#: budget field means editing this tuple, not every server.
-HOST_BUDGET_FIELDS: tuple[str, ...] = ("host_budget_frac", "host_budget_absolute_gb")
-
-#: Field a shared server must FLOOR rather than honour verbatim. Unlike the budgets above,
-#: whose cost is memory, this one's cost is TIME: it is the step size of the prefill loop
-#: that builds the K/V cache, so ``context_row_chunk=1`` turns one request into O(N) kernel
-#: launches per layer over the caller's own context rows. That runs while holding the
-#: inference lock, so it delays every other caller rather than only its own -- which is
-#: exactly the "hurts nobody else" premise the other fields rely on, and the reason this
-#: one cannot ride along with them.
-CONTEXT_ROW_CHUNK_FIELD = "context_row_chunk"
-
-#: Guards the warning capture in :func:`capture_policy_notes`.
-#: ``warnings.catch_warnings`` swaps process-global filter state, so two callers
-#: capturing at once would otherwise cross-attribute each other's notes.
-#:
-#: Reentrant because a caller legitimately nests: a server holds one capture across a
-#: whole request and :meth:`MemoryPolicy.coerce_for_service` opens its own inside that.
-#: A plain Lock deadlocks on that nesting -- and it deadlocks while holding the
-#: inference lock, so the replica stops answering rather than failing one request.
-_WARNING_CAPTURE_LOCK = threading.RLock()
-
-
-@contextlib.contextmanager
-def capture_policy_notes():
-    """Collect the policy warnings emitted in this block, instead of logging them.
-
-    A memory-policy warning is *advice to whoever set the policy*. In a script that is
-    the person reading stderr, so :func:`warn_once` is right. In a server the person
-    who set it is on the other end of an HTTP request and never sees stderr, so the
-    warnings have to be captured and returned -- as ``memory_report.notes``.
-
-    Yields the list the notes accumulate into, so a caller reads it after the block:
-
-        with capture_policy_notes() as notes:
-            ...
-        return tuple(notes)
-
-    Two things this handles that an inline ``catch_warnings`` does not:
-
-    - **Per-request de-duplication.** :func:`warn_once` suppresses repeats for the
-      life of the process, which is right for a script and wrong for a server: the
-      first caller to misconfigure something absorbs the only warning and everyone
-      after them is told nothing about their own policy. So the registry is cleared
-      on entry.
-    - **Serialisation.** The filter state this swaps is process-global, so overlapping
-      captures cross-attribute. Note the lock alone is NOT sufficient for a server:
-      it serialises captures against each other, but not a capture against a
-      concurrent forward pass, which also emits warnings. A server must therefore
-      hold this INSIDE its inference lock -- see ``serving/nori_serving/engine.py``.
-
-    Yields:
-        The list of warning messages, filled as the block runs.
-    """
-    with _WARNING_CAPTURE_LOCK:
-        forget_emitted_warnings()
-        notes: list = []
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            try:
-                yield notes
-            finally:
-                # In the finally so a raising block still reports the warnings that
-                # preceded it: an incoherent policy is exactly the case where the
-                # notes explain the error.
-                notes.extend(str(entry.message) for entry in caught)
-
-
-def _as_pydantic_would_coerce(value) -> "float | None":
-    """The float pydantic's lax mode will produce for ``value``, or None if it will not.
-
-    Exists because clamping has to reason about the value that ENDS UP in the model, and
-    an ``isinstance(value, (int, float))`` test does not: pydantic v2 without
-    ``strict=True`` accepts ``"0.95"`` and ``True`` and turns them into ``0.95`` and
-    ``1.0``. Bools are deliberately included rather than skipped -- ``True`` became 100%
-    of host RAM, unclamped and reported as honoured.
-    """
-    if value is None or isinstance(value, (list, tuple, dict, set)):
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def forget_emitted_warnings() -> None:
-    """Clear the once-per-process registry behind :func:`warn_once`.
-
-    Process-lifetime de-duplication is right for a script or a notebook: one copy of
-    "this budget cannot bite", not one per inference chunk. It is wrong for a
-    **long-lived server**, where each request carries a different caller's config —
-    the first caller to make a mistake absorbs the only warning, and every caller
-    after them is told nothing about their own. Worse, the warning goes to the
-    server's log, not to the caller who could act on it.
-
-    So a server calls this once per request, captures the warnings that follow, and
-    returns them to that request. ``serving/nori_serving/engine.py`` does exactly
-    that, surfacing them as ``memory_report.notes``. Tests use it for the same reason
-    in miniature: without it, a ``pytest.warns`` assertion passes or fails depending
-    on what an earlier test in the session already emitted.
-
-    Safe to call at any time; it only forgets what has been *said*, never any
-    configuration.
-    """
-    _WARNED_ONCE.clear()
+    """The context cannot fit without a fallback the caller's policy forbids."""
 
 
 def estimate_cache_gb(
@@ -668,7 +542,7 @@ class MemoryPolicy(BaseModel):
     # --- populated by resolve(); None on an unresolved policy ----------------
     rung: str | None = Field(
         None,
-        description="Which fallback the server used, in decreasing memory cost: "
+        description="Which fallback the predictor used, in decreasing memory cost: "
         "resident_bf16 (cache in GPU memory, exact), resident_int8 (quantized), "
         "offload_bf16 / offload_int8 (cache in host RAM, streamed back per layer, "
         "exact transport), stream_bf16 / stream_int8 (explicit bounded host-only "
@@ -959,111 +833,6 @@ class MemoryPolicy(BaseModel):
                 return cls(cache_dtype="int8")
             return cls(cache=False, reuse_context_cache=False)  # "off"
         raise TypeError(f"memory must be a preset name, dict, MemoryPolicy or None, got {type(value).__name__}")
-
-    @classmethod
-    def coerce_for_service(
-        cls,
-        value: "MemoryPreset | dict | MemoryPolicy | None",
-        *,
-        max_host_budget_frac: float,
-        min_context_row_chunk: int | None = None,
-        total_ram_gb: float | None = None,
-    ) -> "tuple[MemoryPolicy | None, tuple[str, ...], tuple[str, ...]]":
-        """Coerce a policy that arrived from a caller who does not own this process.
-
-        :meth:`coerce` is enough when the policy was written by whoever runs the
-        process: a bad value is their own problem, and a warning goes to a terminal
-        they are looking at. A **server** taking policies from requests needs three
-        more things, and all three depend on this module's own fields — which is why
-        they live here rather than in each serving target:
-
-        1. **Bound the host-RAM budgets** (:data:`HOST_BUDGET_FIELDS`). Every other
-           field spends only the requesting caller's GPU memory, so overspending is
-           self-inflicted and passed through. Host RAM is different in kind:
-           exceeding the container's cgroup limit is a SIGKILL, not a catchable
-           error, so it takes down the replica and charges the *next* caller a cold
-           start. Clamped values are returned by name so the server can report them
-           instead of applying them silently.
-        2. **Clamp before validating**, so the coherence rules below run against the
-           numbers that will actually be used — a warning about a budget that cannot
-           bite is only true of the clamped figure.
-        3. **Capture the warnings for this caller.** :func:`warn_once` de-duplicates
-           for the life of the process, so on a long-lived server the first caller to
-           make a given mistake absorbs the only copy and everyone after them is told
-           nothing — and it goes to the server's log either way, never to the person
-           who could act on it. The registry is cleared and the warnings collected
-           per call, for the server to return in its response.
-
-        Args:
-            value: what the request carried, unchanged. ``None`` means the request
-                said nothing, and is returned as ``None`` rather than as the default
-                policy, so a server can tell "not asked for" from "asked for the
-                defaults" and keep its response unchanged in the first case.
-            max_host_budget_frac: the largest share of host RAM this deployment will
-                grant. A deployment-shaped decision (it depends on what else lives in
-                the container), so it has no default here.
-            min_context_row_chunk: the smallest prefill step this deployment will run.
-                ``None`` leaves it unbounded, which is right in-process and wrong on a
-                shared server: a tiny value costs TIME rather than memory, and it spends
-                that time holding the inference lock. Also deployment-shaped, hence no
-                default.
-            total_ram_gb: host RAM to size an absolute budget against.
-                ``None`` measures it with :func:`total_host_ram_gb`, which is
-                cgroup-aware — a container sees its limit, not the machine's.
-
-        Returns:
-            ``(policy, clamped_field_names, notes)``. ``policy`` is None only when
-            ``value`` was. ``notes`` are the coherence warnings, already formatted.
-
-        Raises:
-            ValueError, TypeError: exactly as :meth:`coerce` — the caller maps them
-                onto its own status code, keeping the message, which already names
-                the offending field.
-        """
-        if value is None:
-            return None, (), ()
-
-        clamped: list[str] = []
-        ceilings = {
-            "host_budget_frac": max_host_budget_frac,
-            "host_budget_absolute_gb": max_host_budget_frac
-            * (total_host_ram_gb() if total_ram_gb is None else total_ram_gb),
-        }
-        if isinstance(value, dict):
-            value = dict(value)  # never mutate the caller's parsed request body
-            for field in HOST_BUDGET_FIELDS:
-                numeric = _as_pydantic_would_coerce(value.get(field))
-                # Compare what VALIDATION will produce, not what the JSON happens to look
-                # like. An isinstance check here let `"0.95"` and `true` straight through:
-                # pydantic runs in lax mode, so it coerces both to floats AFTER the clamp
-                # has already skipped them -- and `clamped` then came back empty, which the
-                # response documents as "honoured verbatim". A quote mark defeated the rail.
-                if numeric is None:
-                    continue  # not numeric at all -> pydantic's error
-                if numeric > ceilings[field]:
-                    value[field] = ceilings[field]
-                    clamped.append(field)
-
-            if min_context_row_chunk is not None:
-                # A FLOOR, not a ceiling: small is the dangerous direction here, because
-                # the cost is one prefill step per `context_row_chunk` rows and the loop
-                # holds the lock. Same reporting as the budgets -- capped, never silent.
-                given = _as_pydantic_would_coerce(value.get(CONTEXT_ROW_CHUNK_FIELD))
-                if given is not None and given < min_context_row_chunk:
-                    value[CONTEXT_ROW_CHUNK_FIELD] = min_context_row_chunk
-                    clamped.append(CONTEXT_ROW_CHUNK_FIELD)
-        # A preset needs no clamping: none of them sets a host budget (they set
-        # allow_quantization / cache_dtype / cache), so the safe default fraction
-        # applies. Asserted by a test, so a new preset cannot quietly break it.
-
-        # Construction-time warnings only -- coherence checks that pydantic runs during
-        # validation. The ones resolve() emits fire later, during predict, and a server
-        # that wants those too holds its own capture across the whole request.
-        with capture_policy_notes() as notes:
-            policy = cls.coerce(value)
-        return policy, tuple(clamped), tuple(notes)
-
-    # --------------------------------------------------------------- resolve
 
     def gpu_budget(self, total_vram_gb: float) -> float:
         """GPU budget in GiB: the absolute override if set, else the fraction."""
@@ -1430,30 +1199,3 @@ class MemoryPolicy(BaseModel):
         if self.dropped_context_rows:
             parts.append(f"DROPPED {self.dropped_context_rows} context rows")
         return " ".join(parts)
-
-
-def _require_every_report_field(schema: dict) -> None:
-    """Mark every field that ``model_dump()`` emits as required in the response schema."""
-    schema["required"] = list(schema["properties"])
-
-
-class MemoryReport(MemoryPolicy):
-    """Reports how Nori applied the requested memory policy."""
-
-    model_config = ConfigDict(
-        frozen=True,
-        extra="forbid",
-        json_schema_extra=_require_every_report_field,
-    )
-
-    attempt_history: list[MemoryAttempt] = Field(
-        default_factory=list,
-        description="Chronological execution attempts across every preprocessing "
-        "pipeline in this predict call, including cache-build OOMs, decode "
-        "query-chunk retries, fit-row retries, unsupported cached paths, "
-        "and the successful fallback. This "
-        "distinguishes a requested cached mechanism that recovered via "
-        "plain_loop from a request that selected plain_loop initially.",
-    )
-    clamped: list[str]
-    notes: list[str]

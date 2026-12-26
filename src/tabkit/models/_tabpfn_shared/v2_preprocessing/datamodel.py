@@ -7,50 +7,8 @@ from __future__ import annotations
 
 import dataclasses
 from enum import Enum
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-
-
-#: Prefix applied to feature names derived from the input data (DataFrame columns
-#: or positional ``f{i}`` names for plain arrays). Namespacing input-derived names
-#: keeps them from colliding with names generated for features that preprocessing
-#: steps add (e.g. ``svd_0``, ``fingerprint``), so the full schema can stay unique
-#: by construction without runtime checks.
-INPUT_FEATURE_PREFIX = "input_"
-
-
-def make_names_unique(
-    names: Iterable[str],
-    *,
-    existing: Iterable[str] = (),
-) -> list[str]:
-    """Return ``names`` made unique w.r.t. each other and ``existing``.
-
-    Collisions are resolved deterministically by appending ``_1``, ``_2``, ...
-    until the name is free. This is the single mechanism used to guarantee
-    feature-name uniqueness by construction (see module-level naming docs).
-
-    Args:
-        names: The candidate names, in order.
-        existing: Names already in use that the result must not collide with.
-
-    Returns:
-        A list the same length as ``names`` with all entries distinct and
-        distinct from ``existing``.
-    """
-    seen: set[str] = set(existing)
-    out: list[str] = []
-    for name in names:
-        candidate = name
-        suffix = 1
-        while candidate in seen:
-            candidate = f"{name}_{suffix}"
-            suffix += 1
-        seen.add(candidate)
-        out.append(candidate)
-    return out
+from ..feature_names import make_names_unique
 
 
 def _default_input_feature_names(num_features: int) -> list[str]:
@@ -63,28 +21,6 @@ def _default_input_feature_names(num_features: int) -> list[str]:
         ["f0", "f1", ... ,"f{num_features-1}"]
     """
     return [f"f{i}" for i in range(num_features)]
-
-
-def build_input_feature_names(
-    feature_names: list[str] | None,
-    num_features: int,
-) -> list[str]:
-    """Build unique names for the original input features.
-
-    Args:
-        feature_names: Names of the input columns (e.g. from a DataFrame), or
-            ``None`` when the input was a plain array with no column names.
-        num_features: Number of input features.
-
-    Returns:
-        For DataFrame input, each column name prefixed with
-        :data:`INPUT_FEATURE_PREFIX` and de-duplicated (pandas allows duplicate
-        column names). For array input, positional ``f0``, ``f1``, ... names.
-    """
-    if feature_names is None:
-        return _default_input_feature_names(num_features)
-    prefixed = [f"{INPUT_FEATURE_PREFIX}{name}" for name in feature_names]
-    return make_names_unique(prefixed)
 
 
 class FeatureModality(str, Enum):
@@ -139,7 +75,7 @@ class FeatureSchema:
 
     Feature-name uniqueness is an invariant of any schema, guaranteed by
     construction (names come from the input columns or from a transform plus an
-    index; see ``build_input_feature_names`` and ``append_columns``). Prefer the
+    index, see ``append_columns``). Prefer the
     methods that return new instances (``append_columns``, ``remove_columns``,
     ``apply_permutation``, ...) over mutating ``features`` in place, so the
     invariant stays easy to verify at construction time in tests.

@@ -5,8 +5,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, ClassVar, overload
-from typing_extensions import Self, override
+from typing import TYPE_CHECKING, Any, overload
 
 import numpy as np
 import pandas as pd
@@ -15,12 +14,11 @@ from sklearn import get_config
 from sklearn.base import (
     OneToOneFeatureMixin,
     TransformerMixin,
-    check_is_fitted,
 )
 from sklearn.compose import ColumnTransformer, make_column_selector
-from sklearn.preprocessing import FunctionTransformer, OrdinalEncoder
+from sklearn.preprocessing import FunctionTransformer
+from typing_extensions import Self, override
 
-from ..utils import DEFAULT_NUMPY_PREPROCESSING_DTYPE
 from ..pipeline_interface import (
     ROW_SCAN_BLOCK_BYTES,
     SharedColumnsTable,
@@ -96,26 +94,11 @@ def _columns_to_encode(X: SharedColumnsTable, selected: list[Any]) -> np.ndarray
 
 
 class EfficientColumnTransformer(ColumnTransformer):
-    """A `ColumnTransformer` that assembles its output into one preallocated array.
+    """Write transformed columns and passthrough columns into a single output array.
 
-    Saves the two extra full-size arrays its parent reaches a result through -- the
-    stack and, when preserving column order, the reorder -- by writing every column
-    straight to its final place. `fit` goes further and builds no output at all.
-
-    Only the narrow shape this codebase needs can be assembled: at most one named
-    transformer, one-to-one, over a subset of the columns, plus
-    a remainder that hands the rest through untouched. Anything else falls back to
-    `ColumnTransformer`, so this stays a drop-in replacement for it.
-
-    `transform` is left to `ColumnTransformer` for its checks against the input seen at
-    fit, except where those are settled in advance and there is provably nothing to do.
+    This path handles one one-to-one transformer with a passthrough remainder.
+    Other configurations use scikit-learn's standard fit and transform.
     """
-
-    # Whether the output keeps the input's column order rather than
-    # `ColumnTransformer`'s `[transformed, remainder]` one. A class attribute rather
-    # than a constructor parameter, so sklearn's `clone` and `get_params` stay exactly
-    # its parent's.
-    preserves_column_order: ClassVar[bool] = False
 
     @override
     def fit(self, X: XType, y: YType = None, **params: Any) -> Self:
@@ -140,11 +123,8 @@ class EfficientColumnTransformer(ColumnTransformer):
     @override
     def fit_transform(self, X: XType, y: YType = None, **params: Any) -> XType:
         """Fit and transform, writing each column straight to its final place."""
-        original_columns = _input_columns(X)
         if not self._may_assemble_a_fit(X, y, params):
-            return self._maybe_in_input_order(
-                super().fit_transform(X, y, **params), original_columns
-            )
+            return super().fit_transform(X, y, **params)
 
         probe = self._fit_column_bookkeeping(X)
         name, selected = self._named_selection()
@@ -152,9 +132,7 @@ class EfficientColumnTransformer(ColumnTransformer):
             # Bail before the named transformer has learned anything from the values:
             # the fallback learns them again anyway, so a pass over the data here would
             # be wasted. Only the one-row fit is lost, which costs no pass at all.
-            return self._maybe_in_input_order(
-                super().fit_transform(X, y, **params), original_columns
-            )
+            return super().fit_transform(X, y, **params)
 
         return self._assemble(X, name, selected)
 
@@ -284,10 +262,7 @@ class EfficientColumnTransformer(ColumnTransformer):
         """
         if self._changes_no_value(X, params):
             return self._assemble(X, None, [])
-        original_columns = _input_columns(X)
-        return self._maybe_in_input_order(
-            super().transform(X, **params), original_columns
-        )
+        return super().transform(X, **params)
 
     def selected_columns(self) -> list[Any]:
         """The columns the named transformer holds, in the order it holds them.
@@ -509,28 +484,18 @@ class EfficientColumnTransformer(ColumnTransformer):
 
     def _output_positions(
         self, X: XType, name: str | None, selected: list[Any]
-    ) -> tuple[Any, list[tuple[int, int]]]:
+    ) -> tuple[slice, list[tuple[int, int]]]:
         """Where the transformed columns, and all the others, land in the output.
 
         Returns:
-            destination: Where the transformed columns go, in the order the transformer
-                holds them -- a `slice` of the output, or the list of positions to
-                scatter them over. Selects nothing when nothing was selected.
+            destination: Output slice for the transformed columns, in selection order.
             passthrough: One `(output position, input position)` pair for every column
                 the transformer did not take, in input order.
         """
-        positions = {column: index for index, column in enumerate(_input_columns(X))}
         taken = set(selected)
         remainder = [
-            index for column, index in positions.items() if column not in taken
+            index for index, column in enumerate(_input_columns(X)) if column not in taken
         ]
-        if self.preserves_column_order:
-            # every column stays where it came from, so the transformed ones are
-            # scattered back over the positions they were taken from
-            return (
-                [positions[column] for column in selected],
-                [(index, index) for index in remainder],
-            )
         # `ColumnTransformer`'s layout, read off the fit's own `output_indices_`: the
         # transformed columns take their slice, and the rest follow in input order
         destination = slice(0, 0) if name is None else self.output_indices_[name]
@@ -566,10 +531,6 @@ class EfficientColumnTransformer(ColumnTransformer):
         Not cosmetic: the sklearn SVD that can run downstream of these steps settles on
         a different answer per layout, so a drift here would quietly rotate features.
         """
-        if self.preserves_column_order:
-            # what the reorder in `_in_input_order` leaves, for any output wider than
-            # the single column where the two layouts coincide
-            return "F"
         blocks = [] if transformed is None else [transformed]
         # A frame's passthrough block is column-major
         if passthrough and not isinstance(X, pd.DataFrame):
@@ -580,67 +541,13 @@ class EfficientColumnTransformer(ColumnTransformer):
         # `np.concatenate`'s answer: column-major only when every block it stacks is
         return "F" if all(block.flags.f_contiguous for block in blocks) else "C"
 
-    def _maybe_in_input_order(
-        self, Xt: XType, original_columns: pd.Index | range
-    ) -> XType:
-        """`Xt` with the input's column order restored, if this class preserves it."""
-        if not self.preserves_column_order:
-            return Xt
-        return self._in_input_order(X=Xt, original_columns=original_columns)
-
-    def _stacked_positions(
-        self, original_columns: list | range | pd.Index
-    ) -> list[int]:
-        """Where each input column sits in the output `ColumnTransformer` stacked.
-
-        Returns:
-            indices (list[int]): `indices[i]` is the column index in the output
-                corresponding to input column i.
-        """
-        name, selected = self._named_selection()
-        if selected is None:
-            raise TypeError(
-                f"The {name!r} transformer selects its columns by something other than "
-                "a list of keys, which cannot be placed back in the input's order."
-            )
-        # Every column is somewhere in `ColumnTransformer`'s two blocks: at its rank in
-        # the selection, or, unselected, at the next place after that block.
-        rank = {column: index for index, column in enumerate(selected)}
-        next_index = len(selected)
-        indices = []
-        for column in original_columns:
-            index = rank.get(column)
-            if index is None:
-                # column wasn't input to the transformer
-                index, next_index = next_index, next_index + 1
-            indices.append(index)
-        return indices
-
-    def _in_input_order(
-        self, X: XType, original_columns: list | range | pd.Index
-    ) -> XType:
-        """`X` with the columns back where the input had them."""
-        check_is_fitted(self)
-        assert X.ndim == 2, f"Expected 2D input, got {X.ndim}D (shape={X.shape})"
-        indices = self._stacked_positions(original_columns)
-        # Nothing moved, and the gather below is a full-size copy -- but only skipped
-        # where it would also leave the layout alone, since it hands back a
-        # Fortran-contiguous array whatever it was given and `_assembled_order` says
-        # what reads that. A frame has no such layout to keep.
-        if (not isinstance(X, np.ndarray) or X.flags.f_contiguous) and all(
-            index == position for position, index in enumerate(indices)
-        ):
-            return X
-        # restore the column order from before the transformer has been applied
-        return X.iloc[:, indices] if isinstance(X, pd.DataFrame) else X[:, indices]
-
 
 def _assemble_into(
     out: np.ndarray,
     transformed: np.ndarray | None,
     X: XType,
     selected: list[Any],
-    destination: Any,
+    destination: slice,
     passthrough: list[tuple[int, int]],
 ) -> np.ndarray | None:
     """`out`, holding `X`'s values column for column, rearranged into the output.
@@ -651,11 +558,7 @@ def _assemble_into(
         return None
     n_columns = out.shape[1]
     positions = {column: index for index, column in enumerate(_input_columns(X))}
-    targets = (
-        range(n_columns)[destination]
-        if isinstance(destination, slice)
-        else (destination)
-    )
+    targets = range(n_columns)[destination]
     order = list(range(n_columns))
     for position, source in passthrough:
         order[position] = source
@@ -676,110 +579,3 @@ def _holds_exactly(values: np.ndarray, dtype: np.dtype) -> bool:
         return False
     finite = values[np.isfinite(values)] if values.dtype.kind == "f" else values
     return bool(np.array_equal(finite, finite.astype(dtype)))
-
-
-class OrderPreservingColumnTransformer(EfficientColumnTransformer):
-    """An EfficientColumnTransformer that preserves the column order after transform.
-
-    Its parameters are `ColumnTransformer`'s, narrowed to what restoring that order
-    needs: at most one transformer, one-to-one, over a list of column keys or a callable
-    returning one.
-    """
-
-    preserves_column_order: ClassVar[bool] = True
-
-    @override
-    def _validate_transformers(self) -> None:
-        """What restoring the input order needs of the transformers, checked at fit.
-
-        Each of these, unchecked, has the reorder returning columns in the wrong order
-        rather than failing.
-        """
-        # At fit rather than in `__init__`: `set_params` writes `transformers` straight
-        # onto the estimator, so a contract checked at construction is one every sklearn
-        # caller that tunes a parameter steps around without seeing it.
-        super()._validate_transformers()
-        named = [
-            (name, transformer, columns)
-            for name, transformer, columns in self.transformers
-            if name != "remainder"
-        ]
-        if len(named) > 1:
-            raise ValueError(
-                "OrderPreservingColumnTransformer only supports up to one transformer, "
-                f"got {[name for name, _, _ in named]}."
-            )
-        for name, transformer, columns in named:
-            if not isinstance(transformer, OneToOneFeatureMixin):
-                raise ValueError(
-                    "OrderPreservingColumnTransformer only supports transformers that "
-                    f"are instances of OneToOneFeatureMixin, which {name!r} "
-                    f"({type(transformer).__name__}) is not."
-                )
-            # the reorder places one column at a time, by key
-            if not callable(columns) and not isinstance(
-                columns, (list, np.ndarray, pd.Index)
-            ):
-                raise ValueError(
-                    "OrderPreservingColumnTransformer only supports selecting columns "
-                    "by a list of keys, or a callable returning one -- not by a slice "
-                    f"or a single label, as {name!r} selects by {columns!r}."
-                )
-
-    @override
-    def _validate_remainder(self, X: XType) -> None:
-        """The remainder has to hand back every column it holds, checked at fit.
-
-        The reorder puts each input column back where it came from, so one that never
-        reached the output has no place to go: the gather runs off the end of the
-        result, or -- where the two orders happen to coincide -- silently returns a
-        narrower array as though it were in input order.
-        """
-        super()._validate_remainder(X)
-        # One-to-one for the same reason the named transformer is, plus the identity
-        # `FunctionTransformer` this codebase passes, which is not one.
-        if not (
-            is_identity_transformer(self.remainder)
-            or isinstance(self.remainder, OneToOneFeatureMixin)
-        ):
-            raise ValueError(
-                "OrderPreservingColumnTransformer only supports a remainder that hands "
-                "every column it holds back, and "
-                f"{self.remainder!r} does not. Note that `ColumnTransformer`'s default "
-                "is 'drop': pass `remainder=FunctionTransformer()` to keep them."
-            )
-
-    @override
-    def get_feature_names_out(self, input_features: Any = None) -> np.ndarray:
-        """The names of the output's columns, in the order the output has them."""
-        names = super().get_feature_names_out(input_features)
-        # the input's own keys, which is what the selection is expressed in
-        original_columns = getattr(self, "feature_names_in_", None)
-        if original_columns is None:
-            original_columns = range(self.n_features_in_)
-        return names[self._stacked_positions(list(original_columns))]
-
-
-def get_ordinal_encoder(
-    *,
-    numpy_dtype: np.floating = DEFAULT_NUMPY_PREPROCESSING_DTYPE,  # type: ignore
-) -> OrderPreservingColumnTransformer:
-    """Create a ColumnTransformer that ordinally encodes string/category columns."""
-    oe = OrdinalEncoder(
-        # TODO: Could utilize the categorical dtype values directly instead of "auto"
-        categories="auto",
-        dtype=numpy_dtype,  # type: ignore
-        handle_unknown="use_encoded_value",
-        unknown_value=-1,
-        encoded_missing_value=np.nan,  # Missing stays missing
-    )
-    # Documentation of sklearn, deferring to pandas is misleading here. It's done
-    # using a regex on the type of the column, and using `object`, `"object"` and
-    # `np.object` will not pick up strings.
-    to_convert = ["category", "string"]
-    return OrderPreservingColumnTransformer(
-        transformers=[("encoder", oe, make_column_selector(dtype_include=to_convert))],
-        remainder=FunctionTransformer(),
-        sparse_threshold=0.0,
-        verbose_feature_names_out=False,
-    )

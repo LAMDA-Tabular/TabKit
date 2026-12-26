@@ -7,7 +7,7 @@ from importlib.resources import files
 
 from ..auto import native_family
 from ..compilation import CompileConfig
-from ..configuration import normalize_inference_options, resolve_view_recipe
+from ..configuration import normalize_inference_options, resolve_view_recipe, validate_context_options
 from ..context import CONTEXT_METHODS
 from ..nn._backends import FUSION_OPTIONS, operator_defaults
 from ..nn.attention import FP8_QUERY_SCALING, group_setting, resolve_kv_policy, uses_support_query_scale
@@ -79,9 +79,15 @@ PROFILE_NAMES = (DEFAULT_PROFILE,)
 def _validated_profile(name, recipe):
     unknown = recipe.keys() - _RECIPE_FIELDS
     for key in ("custom_processing", "alternate_forward"):
-        unknown |= recipe.get(key, {}).keys() - {"context_options", "forward_numerics"}
+        alternate = recipe.get(key, {})
+        unknown |= alternate.keys() - {"context_options", "forward_numerics"}
+        if "context_options" in alternate:
+            validate_context_options(alternate["context_options"])
     if unknown:
         raise ValueError(f"{name}: unknown recipe fields {sorted(unknown)}")
+    for field in ("context_options", "refit_context_options"):
+        if field in recipe:
+            validate_context_options(recipe[field])
     for phase in ("validation", "refit"):
         try:
             _context_mode(recipe, phase)
@@ -306,7 +312,7 @@ def _route_members(family, overrides):
 
 
 def _resolve(name, family, recipe, overrides):
-    overrides = expand_processing(overrides)
+    overrides = normalize_inference_options(expand_processing(overrides))
     if overrides.get("context_selector") is not None:
         overrides["context_selector"] = selector_config(overrides["context_selector"])
     if defaults := recipe.pop("member_options", None):
@@ -353,13 +359,10 @@ def _resolve(name, family, recipe, overrides):
         "cache_content" not in recipe or mode not in ("auto", "kv", "repr")
     ):
         raise ValueError(f"{name} does not support cache_content={mode!r}")
-    overrides = normalize_inference_options(overrides)
     unknown = overrides.keys() - _PROFILE_OPTIONS
     if unknown:
         raise ValueError(f"Unknown profile options: {sorted(unknown)}")
     for k, v in overrides.items():
-        if k == "context_options" and not isinstance(v, dict):
-            raise ValueError("context_options must be a dictionary")
         if k in ("preprocessing", "postprocessing", "context_options") and isinstance(
             v, dict
         ):

@@ -2,14 +2,13 @@ import math
 
 import numpy as np
 import torch
-from sklearn.base import RegressorMixin
 
 from ..._tabdpt_shared.ensemble import ensemble_regression
 from ..._tabdpt_shared.utils import generate_random_permutation, pad_x
 from .estimator import TabDPTEstimator
 
 
-class TabDPTRegressor(TabDPTEstimator, RegressorMixin):
+class TabDPTRegressor(TabDPTEstimator):
     mode = "reg"
 
     @torch.no_grad()

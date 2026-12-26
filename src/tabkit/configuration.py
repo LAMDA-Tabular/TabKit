@@ -3,6 +3,7 @@
 import json
 import os
 from dataclasses import asdict, dataclass, field, replace
+from numbers import Integral
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import ClassVar
@@ -17,6 +18,15 @@ from .processing_config import (
 )
 
 
+def validate_context_options(options):
+    """Family options cannot override the ensemble planned by the runtime."""
+    if not isinstance(options, dict):
+        raise ValueError("context_options must be a dictionary")
+    reserved = {"num_estimators", "n_estimators", "random_state", "seed"} & options.keys()
+    if reserved:
+        raise ValueError(f"Pass {sorted(reserved)} at the top level, outside context_options")
+
+
 def normalize_inference_options(options):
     """Store one spelling per option across estimators, recipes and profiles."""
     options = dict(options)
@@ -25,11 +35,16 @@ def normalize_inference_options(options):
             if target in options:
                 raise ValueError(f"Pass only one of {key} and {target}")
             options[target] = options.pop(key)
+    count = options.get("num_estimators")
+    if isinstance(count, Integral) and not isinstance(count, bool):
+        options["num_estimators"] = int(count)
+    if "context_options" in options:
+        validate_context_options(options["context_options"])
     if "random_state" in options:
         import numpy as np
 
         state = options["random_state"]
-        if isinstance(state, (int, np.integer)) and not isinstance(state, bool):
+        if isinstance(state, Integral) and not isinstance(state, bool):
             if not 0 <= state < 2**32:
                 raise ValueError("random_state must be between 0 and 2**32 - 1")
             options["random_state"] = int(state)
@@ -392,10 +407,15 @@ class TabEstimatorConfig:
     def __post_init__(self):
         from .auto import native_family
         from .catalog import model_class
+        from .estimator import NativeTabEstimator
 
-        if self.task not in model_class(self.name).tasks:
+        estimator = model_class(self.name)
+        if self.task not in estimator.tasks:
             raise ValueError(f"{self.name} does not support {self.task}")
-        options = expand_processing(self.options.copy(), task=self.task)
+        options = self.options.copy()
+        if issubclass(estimator, NativeTabEstimator):
+            options = estimator._normalize_options(options)
+        options = expand_processing(options, task=self.task)
         if options.get("context_selector") is not None:
             from .selection import selector_config
 

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
+from ....batching import cuda_available_bytes
 from ....inference.threads import map_cpu_blocks
 from ..configuration_lightpfn_2 import MAX_FEATURES as MAX_FEATURES
 
@@ -579,3 +580,65 @@ def quantile_stratified_subsamples(rng: np.random.Generator, y: np.ndarray, n: i
                 parts.append(pool[start:end] if end <= L else np.concatenate([pool[start:], pool[: end - L]]))
         out.append(np.sort(np.concatenate(parts)))
     return out
+
+
+class IQRViewMixin:
+    """Transform wide tables in chunks and reuse the raw view storage."""
+
+    def _view_obj(self):
+        v = getattr(self, "_iqr4s", None)
+        return _EMPTY_VIEW if v is None else v
+
+    def _cat_perm_obj(self):
+        p = getattr(self, "_cat_perm_", None)
+        return _EMPTY_CAT_PERM if p is None else p
+
+    def _icl_bytes(self, net, n):
+        """Rough VRAM of one estimator's ICL stage: the fp32 rows and the fp16 decoder keys, plus chunk scratch."""
+        return 6 * n * net.cfg.icl_dim + (4 << 30)
+
+    def _iqr_table(self, net, X_gpu, raw_stats):
+        """Big tables: turn the raw table X_gpu and its stats into those of the IQR view, the raw ones being no longer
+        needed. The new sorted columns overwrite the old ones when VRAM is short (the contexts that share them then
+        move to host memory first)."""
+        view = self._view_obj()
+        tdev = self._tensor_device()
+        if X_gpu.device.type == "cpu":
+            # Host-backed ultra-wide table: copy only transformed columns on CPU (never mutate caller's X!).
+            X_gpu = torch.from_numpy(view.transform_np(X_gpu.numpy()))
+        else:
+            view.transform_gpu_(X_gpu)
+        srt = raw_stats["sorted"]
+        srt_on_cpu = srt.device.type == "cpu"
+        if srt_on_cpu:
+            srt = srt.clone()
+        else:
+            need = srt.numel() * srt.element_size() + self._icl_bytes(net, X_gpu.shape[0])
+            if cuda_available_bytes(tdev) < 1.15 * need:
+                self._offload_contexts(0)
+            else:
+                srt = srt.clone()
+        self._host_memo = {}
+        stats = dict(mean=raw_stats["mean"].clone(), std=raw_stats["std"].clone(), cnt=raw_stats["cnt"].clone(), sorted=srt)
+        has_r = "r_train" in raw_stats
+        if has_r:
+            stats["r_train"] = raw_stats["r_train"]  # raw members are finished; reuse r_train buffer in place
+            r_cpu = stats["r_train"].device.type == "cpu"
+        step = max(1, (1 << 24) // max(1, X_gpu.shape[0]))
+        for i in range(0, len(view.cols), step):
+            cols_i = view.cols[i : i + step]
+            idx_dev = torch.as_tensor(cols_i, device=X_gpu.device, dtype=torch.long)
+            idx_tdev = idx_dev if X_gpu.device == torch.device(tdev) else idx_dev.to(tdev)
+            idx_srt = idx_dev if X_gpu.device == srt.device else idx_dev.to(srt.device)
+            part = net.cells.stats_streaming(
+                X_gpu[:, idx_dev], tdev, offload_sorted=srt_on_cpu, compute_r_train=has_r,
+                r_train_cpu=has_r and r_cpu,
+            )
+            stats["mean"][:, idx_tdev] = part["mean"]
+            stats["std"][:, idx_tdev] = part["std"]
+            stats["cnt"][:, idx_tdev] = part["cnt"]
+            stats["sorted"][:, idx_srt] = part["sorted"]
+            if has_r:
+                idx_r = idx_dev if X_gpu.device == stats["r_train"].device else idx_dev.to(stats["r_train"].device)
+                stats["r_train"].view(torch.int16)[:, idx_r] = part["r_train"].view(torch.int16)
+        return X_gpu, stats

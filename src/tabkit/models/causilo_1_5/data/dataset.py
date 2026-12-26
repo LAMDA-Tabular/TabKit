@@ -12,8 +12,8 @@ from sklearn.utils.validation import column_or_1d
 
 from ....tab_tensor import TabTensor
 from ..._causilo.ecoc import ECOCCodec
+from ..._causilo.frequency import validate_frequencies
 from ..nn.model_config import NATIVE_CLASSES
-from .frequency import validate_frequencies
 from .schema import table_shape
 
 if TYPE_CHECKING:

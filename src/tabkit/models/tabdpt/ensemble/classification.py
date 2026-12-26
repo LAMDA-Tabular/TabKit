@@ -2,14 +2,12 @@ import math
 
 import numpy as np
 import torch
-from sklearn.base import ClassifierMixin
 
-from ..._tabdpt_shared.ensemble import ensemble_probabilities
 from ..._tabdpt_shared.utils import generate_random_permutation, pad_x
 from .estimator import TabDPTEstimator
 
 
-class TabDPTClassifier(TabDPTEstimator, ClassifierMixin):
+class TabDPTClassifier(TabDPTEstimator):
     mode = "cls"
 
     def _predict_large_cls(self, X_train, X_test, y_train):
@@ -121,38 +119,3 @@ class TabDPTClassifier(TabDPTEstimator, ClassifierMixin):
         if pred_val.ndim == 1:
             pred_val = pred_val[None, :]  # (n_classes,) -> (1, n_classes)
         return pred_val
-
-    def ensemble_predict_proba(
-        self,
-        X,
-        n_ensembles: int = 8,
-        temperature: float = 0.8,
-        context_size: int = 2048,
-        permute_classes: bool = True,
-        seed: int | None = None,
-    ):
-        return ensemble_probabilities(
-            self, X, n_ensembles, seed, temperature, permute_classes,
-            context_size=context_size, _neighbor_cache={},
-        )
-
-    def predict(
-        self,
-        X,
-        n_ensembles: int = 8,
-        temperature: float = 0.8,
-        context_size: int = 2048,
-        permute_classes: bool = True,
-        seed: int | None = None,
-    ):
-        if n_ensembles == 1:
-            return self.predict_proba(X, temperature=temperature, context_size=context_size, seed=seed).argmax(axis=-1)
-        else:
-            return self.ensemble_predict_proba(
-                X,
-                n_ensembles=n_ensembles,
-                temperature=temperature,
-                context_size=context_size,
-                permute_classes=permute_classes,
-                seed=seed,
-            ).argmax(axis=-1)

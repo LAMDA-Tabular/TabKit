@@ -1,39 +1,7 @@
-"""Silent degradation: the one place that names it, and the one way to forbid it.
+"""Warnings for fallback transforms and context subsampling.
 
-Parts of inference keep going by handing the model **less than the configured
-pipeline promised** — a projection that fell back to raw columns, a context that
-was trimmed to fit. Predictions still come out, so the run reads as "this config
-is weak" rather than "the pipeline broke", and nothing downstream can tell the two
-apart. In serving that trade is right; in anything *scored* it is a fabricated
-number.
-
-Every such fallback therefore warns, and warns under a category from this module.
-That is the whole mechanism: no per-step argument to thread through the stack, no
-environment variable, nothing to keep in sync. A caller who must not be handed a
-degraded prediction escalates the category to an exception::
-
-    from tabkit.models.nori.execution.degradation import strict_pipeline
-
-    with strict_pipeline():                 # every degradation is fatal
-        model.predict(X_test)
-
-    with strict_pipeline(SvdFallbackWarning):   # just this one
-        model.predict(X_test)
-
-or, equivalently, with the standard library::
-
-    warnings.simplefilter("error", DegradedPipelineWarning)
-
-Because the categories form a tree, escalation is inherited: a future fallback
-adds one subclass here and every caller who already asked for a strict pipeline
-gets it, with no other file to edit.
-
-``tabkit.models.nori.evaluation``'s runner runs every scored predict call inside
-``strict_pipeline(SvdFallbackWarning)``, so an eval records a failed row instead
-of scoring a broken projection. It deliberately does NOT escalate
-:class:`ContextSubsampledWarning`: trimming context to an element budget is
-expected on large tables, and ``memory_policy={"allow_subsample": False}`` is the knob
-for refusing it.
+Callers can turn every fallback into an error with ``strict_pipeline()``, or
+select a specific warning using ``strict_pipeline(SvdFallbackWarning)``.
 """
 
 from __future__ import annotations

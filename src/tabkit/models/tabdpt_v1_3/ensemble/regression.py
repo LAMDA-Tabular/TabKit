@@ -3,7 +3,6 @@ from typing import Literal, TypedDict, overload
 
 import numpy as np
 import torch
-from sklearn.base import RegressorMixin
 
 from ..._tabdpt_shared.ensemble import ensemble_regression
 from .estimator import TabDPTEstimator
@@ -18,20 +17,8 @@ class FullPrediction(TypedDict):
     borders: torch.Tensor
 
 
-class TabDPTRegressor(TabDPTEstimator, RegressorMixin):
+class TabDPTRegressor(TabDPTEstimator):
     mode = "reg"
-
-    def _expectation_from_regression_logits(self, reg_logits: torch.Tensor) -> torch.Tensor:
-        edges = torch.linspace(
-            self.model.regression_bin_min,
-            self.model.regression_bin_max,
-            self.model.regression_bin_count + 1,
-            device=reg_logits.device,
-            dtype=reg_logits.dtype
-        )
-        bin_centres = 0.5 * (edges[:-1] + edges[1:])
-        weights = torch.softmax(reg_logits.float(), dim=-1)
-        return (weights * bin_centres).sum(dim=-1)
 
     def _borders_from_norm_stats(self, mean_y: torch.Tensor, std_y: torch.Tensor) -> torch.Tensor:
         borders = torch.linspace(

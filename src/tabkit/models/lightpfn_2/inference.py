@@ -19,21 +19,11 @@ def _warmup(problem_type, params):
 
     source = params.get("weights")
     release = preset()
-    kwargs = {}
-    for task, role in (("classification", "classifier"), ("regression", "regressor")):
-        if problem_type is None or (task == "regression") == (
-            problem_type == "regression"
-        ):
-            kwargs[f"{role}_kwargs"] = {
-                "checkpoint": release.resolve_weights(task, source)
-            }
-    warmup(
-        "cuda",
-        classification="classifier_kwargs" in kwargs,
-        regression="regressor_kwargs" in kwargs,
-        n_estimators=params.get("num_estimators", 8),
-        **kwargs,
+    tasks = ("classification", "regression") if problem_type is None else (
+        "regression" if problem_type == "regression" else "classification",
     )
+    checkpoints = {task: release.resolve_weights(task, source) for task in tasks}
+    warmup("cuda", checkpoints=checkpoints, n_estimators=params.get("num_estimators", 8))
 
 
 def preset():

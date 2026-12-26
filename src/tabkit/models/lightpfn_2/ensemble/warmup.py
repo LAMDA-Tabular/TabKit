@@ -56,26 +56,18 @@ def _table(rng, n, m, n_cat, n_classes):
     return X, y
 
 
-def warmup(device="auto", *, classification=True, regression=True, n_estimators=8, classifier_kwargs=None,
-           regressor_kwargs=None, verbose=False):
-    """Compile the GPU kernels of the classifier and the regressor once for this process and Triton cache.
-
-    device: as for the estimators; on a device without the Triton path (CPU, Vulkan, ROCm) nothing is compiled
-    and the call only returns. n_estimators: the member count the later fits will use (the default 8; 1 adds the
-    single-member variants). classifier_kwargs / regressor_kwargs: extra estimator arguments, for example
-    ``repo_id`` and ``revision`` or a local ``checkpoint``, so the networks loaded here are the ones the later
-    fits reuse. A case that runs out of GPU memory is skipped and listed. Returns a dict with the device, the number
-    of synthetic fits, the skipped cases and the seconds spent.
-    """
-    from tabkit.models.lightpfn.device import kind, resolve_device
+def warmup(device, *, checkpoints, n_estimators):
+    """Exercise cached and uncached predictions with one source network per task."""
+    from ..._lightpfn_shared.device import kind, resolve_device
+    from ..checkpoint import weights
     from ..layers import _triton_ops
 
     start = time.perf_counter()
     dev = resolve_device(device)
     if kind(dev) != "cuda" or not _triton_ops.triton_enabled():
         return {"device": str(dev), "fits": 0, "seconds": 0.0, "skipped": "no Triton kernels on this device"}
-    from .regression import LightPFNRegressor
     from .classification import LightPFNClassifier
+    from .regression import LightPFNRegressor
 
     members = sorted({1, int(n_estimators)})
     fits, skipped = 0, []
@@ -85,21 +77,21 @@ def warmup(device="auto", *, classification=True, regression=True, n_estimators=
     with torch.random.fork_rng(devices=list(range(torch.cuda.device_count()))), torch.cuda.device(tdev):
         try:
             rng = np.random.default_rng(0)
+            models = {}
             for n, m, n_cat, n_classes in GRID:
-                if (n_classes and not classification) or (not n_classes and not regression):
+                task = "classification" if n_classes else "regression"
+                if task not in checkpoints:
                     continue
+                estimator = LightPFNClassifier if n_classes else LightPFNRegressor
                 X, y = _table(rng, n + max(QUERY_ROWS), m, n_cat, n_classes)
                 Xc, yc, Xq = X[:n], y[:n], X[n:]
                 for ne in members:
                     for cache in (False, True):
                         case = (n, m, n_cat, n_classes, ne, cache)
                         try:
-                            if n_classes:
-                                est = LightPFNClassifier(device=dev, n_estimators=ne, cache_context=cache,
-                                                         **(classifier_kwargs or {}))
-                            else:
-                                est = LightPFNRegressor(device=dev, n_estimators=ne, cache_context=cache,
-                                                        **(regressor_kwargs or {}))
+                            if task not in models:
+                                models[task] = weights.load_model(checkpoints[task])
+                            est = estimator(model=models[task], device=dev, n_estimators=ne, cache_context=cache)
                             est.fit(Xc, yc)
                             for q in QUERY_ROWS:
                                 (est.predict_proba if n_classes else est.predict)(Xq[:q])
@@ -115,8 +107,6 @@ def warmup(device="auto", *, classification=True, regression=True, n_estimators=
                         if skipped and skipped[-1][0] == case:
                             gc.collect()
                             torch.cuda.empty_cache()
-                        if verbose:
-                            print(f"warmup {case} {time.perf_counter() - start:.1f}s", flush=True)
             torch.cuda.synchronize(tdev)
         finally:
             np.random.set_state(np_state)

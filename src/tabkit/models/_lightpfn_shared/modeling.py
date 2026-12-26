@@ -1,7 +1,7 @@
 """LightPFN context construction and direct tensor inference."""
 
-from ...modeling_outputs import FeatureSite
 from ...context import PreparedContext
+from ...modeling_outputs import FeatureSite
 from .._released_table import ReleasedTabBackbone
 from .._table_views import with_table_views
 from .precision import inference_net_reductions
@@ -48,8 +48,8 @@ class LightPFNFamilyBackbone(ReleasedTabBackbone):
 
     def table_backend(self, **options):
         options.setdefault("device", str(self.device))
-        options.setdefault("random_state", self.config.seed)
-        options.setdefault("n_estimators", self.config.num_estimators)
+        options["random_state"] = self.config.seed
+        options["n_estimators"] = self.config.num_estimators
         return self.table_processing.build_ensemble(self, options)
 
     def table_embedding_networks(self, backend):

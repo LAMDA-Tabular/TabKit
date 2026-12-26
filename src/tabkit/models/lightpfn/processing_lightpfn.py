@@ -8,11 +8,11 @@ from ...context import CacheBlock, MemberBatchContext
 from ...task import ClassificationPrediction, RegressionPrediction, TabSchema
 from .._lightpfn_shared.batching import LightPFNQueryMixin
 from .._lightpfn_shared.classification import configure_class_pooling
+from .._lightpfn_shared.device import resolve_device
 from .._lightpfn_shared.tensor_query import encode_query, predict_members
 from .._numerical_support import ManyClassSupport
-from .device import resolve_device
-from .ensemble.regression import LightPFNRegressor
 from .ensemble.classification import LightPFNClassifier
+from .ensemble.regression import LightPFNRegressor
 
 
 class Regressor(LightPFNRegressor):

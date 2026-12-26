@@ -9,9 +9,9 @@ import pandas as pd
 from sklearn.exceptions import NotFittedError
 from skrub import DatetimeEncoder
 
+from ..feature_names import make_names_unique
 from .columns import (
     drop_and_append,
-    make_names_unique,
 )
 
 XType = pd.DataFrame | np.ndarray

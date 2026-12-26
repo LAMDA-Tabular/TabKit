@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from ...configuration import QueryRowLimitMixin, TabProcessingConfig
+from .configs import resolve_members
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -11,7 +12,7 @@ class NoriConfig(QueryRowLimitMixin, TabProcessingConfig):
     model_type: ClassVar[str] = "nori"
     task: str = "regression"
     size: str = "6m"
-    num_estimators: int = 8
+    num_estimators: int | None = None
     member_batch_size: int = 1
     architecture: dict | None = None
     stored_inference: dict | None = None
@@ -40,6 +41,12 @@ class NoriConfig(QueryRowLimitMixin, TabProcessingConfig):
         }
 
     def __post_init__(self):
+        if self.inference_members is not None:
+            members, count = resolve_members(self.inference_members, self.num_estimators)
+            object.__setattr__(self, "inference_members", members)
+            object.__setattr__(self, "num_estimators", count)
+        elif self.num_estimators is None:
+            object.__setattr__(self, "num_estimators", 8)
         super().__post_init__()
         if self.task != "regression" or self.size not in ("6m", "30m"):
             raise ValueError("Expected Nori 6M or 30M regression")

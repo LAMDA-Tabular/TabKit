@@ -2,27 +2,14 @@ import math
 
 import numpy as np
 import torch
-from sklearn.base import RegressorMixin
 
 from ..._tabdpt_shared.ensemble import ensemble_regression
-from ..._tabdpt_shared.utils import generate_random_permutation, pad_x, normalize_data
+from ..._tabdpt_shared.utils import generate_random_permutation, normalize_data, pad_x
 from ..._tabdpt_shared.v2_table import TabDPTEstimator
 
 
-class TabDPTRegressor(TabDPTEstimator, RegressorMixin):
+class TabDPTRegressor(TabDPTEstimator):
     mode = "reg"
-
-    def _expectation_from_regression_logits(self, reg_logits: torch.Tensor) -> torch.Tensor:
-        edges = torch.linspace(
-            self.model.regression_bin_min,
-            self.model.regression_bin_max,
-            self.model.regression_bin_count + 1,
-            device=reg_logits.device,
-            dtype=reg_logits.dtype
-        )
-        bin_centres = 0.5 * (edges[:-1] + edges[1:])
-        weights = torch.softmax(reg_logits.float(), dim=-1)
-        return (weights * bin_centres).sum(dim=-1)
 
     @torch.inference_mode()
     def _predict(

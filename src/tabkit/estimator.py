@@ -130,7 +130,7 @@ class TabEstimator(BaseEstimator):
                 recipe = ProcessingRecipe(**recipe)
             options = self.with_processing(recipe).get_params(deep=False)
         if isinstance(self, NativeTabEstimator):
-            params = normalize_inference_options(params)
+            params = self._normalize_options(params)
         fresh = type(self)(**(options | params))
         self.__dict__.clear()
         self.__dict__.update(vars(fresh))
@@ -385,9 +385,10 @@ class NativeTabEstimator(TabEstimator, HubMixin):
     model_name: str | None = None
     context_keys = ()
     config_keys = ()
+    _normalize_options = staticmethod(normalize_inference_options)
 
     def __init__(self, *, task=None, profile="default", **options):
-        options = normalize_inference_options(options)
+        options = self._normalize_options(options)
         options.setdefault("random_state", 0)
         options = expand_processing(
             options, task=self.tasks[0] if task is None else task
@@ -692,8 +693,6 @@ class NativeTabEstimator(TabEstimator, HubMixin):
             if key in options and key not in self.context_keys
         }
         context = options.get("context_options", {})
-        if not isinstance(context, dict):
-            raise ValueError("context_options must be a dictionary")
         for key in ("recipe", *self.context_keys):
             if key in options:
                 if key in context:

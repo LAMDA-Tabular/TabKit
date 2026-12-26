@@ -6,15 +6,15 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
-from typing_extensions import override
 
 import numpy as np
 import torch
+from typing_extensions import override
 
+from .....preprocessing.ensemble import infer_random_state
 from ..pipeline_interface import (
     PreprocessingStep,
 )
-from ..utils import infer_random_state
 
 if TYPE_CHECKING:
     from ..datamodel import FeatureSchema

@@ -220,7 +220,9 @@ Kumo accepts `max_features` and `feature_shuffle` directly. Lattice uses `lattic
 
 ## Using scikit-learn
 
-`from_name` and `set_params` accept `n_estimators` for `num_estimators` and `seed` for `random_state`. Use one name per setting. `get_params()` and saved recipes use `num_estimators` and `random_state`.
+`from_name` and `set_params` accept `n_estimators` for `num_estimators` and `seed` for `random_state`. Pass these settings at the top level, outside `context_options`. Use one name per setting. `get_params()` and saved recipes use `num_estimators` and `random_state`.
+
+For Nori and Nori-30M, `inference_members` accepts a list of member configurations or a JSON file containing that list. By default the estimator uses every supplied member. Set `num_estimators` to use a shorter prefix.
 
 Estimators support `clone`, `Pipeline` and `GridSearchCV`. `score` returns accuracy or R². `set_params` clears the fitted state. Predicting before fitting raises `NotFittedError`. Fit separately in each fold. Start with `n_jobs=1` for searches on one GPU.
 

@@ -17,14 +17,11 @@ from threading import RLock
 import torch
 
 from ...frozen_weights import shared_checkpoint_storage
-from ..lightpfn.device import kind
 from .batching import cell_chunk_size
+from .device import kind, resolve_device
 from .layers import fuse_enabled
 
-# fp16 views of the projections, per source network: classifiers sharing one folded network (AutoGluon
-# SharedWeights, one classifier per bagging fold) reuse the same view instead of rebuilding it at every fit
-# (~9 ms on an RX 7900 XT, the whole fp16 fit overhead on small tables). The signature catches device moves and
-# replaced parameters; in-place edits of the weights of a fitted network remain unsupported (see _inference_net).
+# Reuse the FP16 projection view until the source parameters or placement change.
 _FP16_VIEWS = weakref.WeakKeyDictionary()
 # Modules whose projections inference keeps in float32 (autocast disabled): never converted.
 _FP32_MODULES = ("decoder", "reg")
@@ -98,12 +95,7 @@ def shared_fp16_view(net):
     return half
 
 
-# Inference copies of a user-supplied network, per source module, torch device and folding. Every fit used to
-# deep-copy the source and fold the copy again (~30 ms for the 27.5M model on an RX 7900 XT, a third of a
-# 1000-row fit); estimators built from the same source (AutoGluon SharedWeights, one estimator per fold) now
-# share one copy. The signature covers every parameter and buffer of the source (storage, version counter,
-# device, dtype, shape), so an in-place edit or a device move of the source builds a new copy. The shared
-# copies are never moved in place: the estimators' to() copies them first (_owned_for_move).
+# Share copies by source, device and folding. Copy again before moving a shared network.
 _INFERENCE_NETS = weakref.WeakKeyDictionary()
 # every shared copy ever handed out: it stays shared by its estimators after the cache entry is replaced
 _SHARED = weakref.WeakSet()
@@ -232,8 +224,6 @@ def is_shared_inference_net(module):
 
 def source_state(model):
     """Return the estimator's backend key and the versioned signature for sharing execution weights."""
-    if not isinstance(model, torch.nn.Module):
-        return None, None
     signature = _source_signature(model)
     if signature is not None:
         return signature, signature
@@ -317,8 +307,23 @@ def context_isfinite(ctx):
     return bool(torch.stack(checks).all()) if checks else True
 
 
-def resolve_device_was_auto(device):
-    return device is None or str(device).strip().lower() == "auto"
+class RegressionBackendMixin:
+    """Reuse the execution copy while the source weights and placement match."""
+
+    def __sklearn_tags__(self):
+        tags = super().__sklearn_tags__()
+        tags.input_tags.allow_nan = True
+        return tags
+
+    def _initialize_backend(self):
+        device = resolve_device(self.device)
+        state, signature = source_state(self.model)
+        fold = kind(device) == "cuda" if self.fold == "auto" else self.fold
+        key = (id(self.model), device, fold, state)
+        if getattr(self, "_backend_key", None) == key and getattr(self, "model_", None) is not None:
+            return
+        self.model_ = shared_inference_nets(self.model, device, fold, signature=signature)[1]
+        self.device_, self._backend_key = device, key
 
 
 class RegressionPrecisionMixin:
@@ -329,8 +334,7 @@ class RegressionPrecisionMixin:
         return cell_chunk_size(self.chunk_cells, device, self.model)
 
     def _tensor_device(self):
-        dev = getattr(self, "fit_device_", self.device)
-        return torch.device("cpu" if dev is None or kind(str(dev).strip().lower()) in ("vulkan", "auto") else dev)
+        return torch.device(getattr(self, "fit_device_", self.device))
 
     def _autocast(self):
         if self.precision_ == "fp16":
@@ -341,8 +345,6 @@ class RegressionPrecisionMixin:
                 if torch.is_autocast_enabled(tdev) else nullcontext())
 
     def _inference_net(self):
-        if kind(getattr(self, "fit_device_", self.device)) == "vulkan":
-            return self._vk_net
         if self.precision_ != "fp16" or not fuse_enabled("halfw"):
             return self.model
         if not hasattr(self, "_fp16_net"):
@@ -352,8 +354,6 @@ class RegressionPrecisionMixin:
     def __getstate__(self):
         state = self.__dict__.copy()
         state.pop("_fp16_net", None)
-        state.pop("_vk_net", None)
-        state.pop("_vk_key", None)
         return state
 
     def _precision_fallback(self, block):

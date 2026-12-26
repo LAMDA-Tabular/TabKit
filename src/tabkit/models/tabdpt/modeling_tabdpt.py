@@ -48,17 +48,8 @@ class TabDPTBackbone(TabDPTFamilyBackbone):
     def table_backend(self, **options):
         from .recipe import Classifier, Regressor
 
-        options.setdefault("n_estimators", self.config.num_estimators)
-        options.setdefault("random_state", self.config.seed)
-        options.setdefault("context_size", self.config.context_size)
-        options.setdefault("temperature", self.config.temperature)
-        options.setdefault("clip_sigma", self.config.clip_sigma)
-        options.setdefault("device", str(self.device))
-        options["model"] = self.network
         cls = Classifier if self.config.task == "classification" else Regressor
-        backend = cls(**options)
-        backend.estimator.member_policy = self.config.postprocessing
-        return backend
+        return cls(self.config, self.network, **options)
 
 
 class TabDPTForTabClassification(TabDPTBackbone):

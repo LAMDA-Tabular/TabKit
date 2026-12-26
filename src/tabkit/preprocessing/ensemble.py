@@ -18,6 +18,22 @@ import torch
 from .column_ops import gather_columns
 
 
+def infer_random_state(
+    random_state: int | np.integer | np.random.RandomState | np.random.Generator | None,
+) -> tuple[int, np.random.Generator]:
+    """Pair a transform seed with a generator, consuming one draw from a supplied RNG."""
+    upper = np.iinfo(np.int32).max
+    if isinstance(random_state, (int, np.integer)):
+        return int(random_state), np.random.default_rng(random_state)
+    if isinstance(random_state, np.random.RandomState):
+        seed = int(random_state.randint(upper))
+        return seed, np.random.default_rng(seed)
+    if random_state is None or isinstance(random_state, np.random.Generator):
+        rng = np.random.default_rng(random_state)
+        return int(rng.integers(upper)), rng
+    raise ValueError(f"Invalid random_state {random_state}")
+
+
 class EnsembleMember(torch.nn.Module):
     """Original member index, fitted input view, and mapping of local class columns.
 

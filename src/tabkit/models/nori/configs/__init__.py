@@ -3,6 +3,21 @@
 import json
 from copy import deepcopy
 from importlib.resources import files
+from numbers import Integral
+from pathlib import Path
+
+
+def resolve_members(members, count):
+    """Resolve a custom member list once, before ensemble planning or serialization."""
+    if isinstance(members, (str, Path)):
+        members = json.loads(Path(members).read_text(encoding="utf-8"))
+    if not isinstance(members, list) or not members or not all(isinstance(m, dict) for m in members):
+        raise ValueError("inference_members must contain a non-empty list of member configurations")
+    if count is None:
+        count = len(members)
+    if not isinstance(count, Integral) or isinstance(count, bool) or not 1 <= count <= len(members):
+        raise ValueError("num_estimators must be between 1 and the number of inference_members")
+    return members, int(count)
 
 
 def inference_members(config):

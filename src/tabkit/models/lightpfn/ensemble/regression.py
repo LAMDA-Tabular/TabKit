@@ -2,15 +2,10 @@
 
 Two members share one encode: y and log(y) only for positive targets with sample
 skewness >= log_skew, otherwise y and -y. The quantile curves are averaged.
-Decoder moments use float32 and target units float64; CPU and Vulkan inference use float32.
-On Vulkan, category statistics, target normalization and quantile head readout run on the host;
-cell embeddings, categorical-statistics projections, column/row stages, ICL and decoder attention run on the GPU.
+Decoder moments use float32 and target units float64.
 """
 
-import copy
 import dataclasses
-import os
-import warnings
 from numbers import Integral
 
 import numpy as np
@@ -18,7 +13,6 @@ import torch
 from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.utils.validation import check_is_fitted
 
-from tabkit.models.lightpfn.device import kind, resolve_device
 from tabkit.models.lightpfn.ensemble.classification import (
     FP16_MIN_CELLS,
     _encode_frame,
@@ -31,16 +25,15 @@ from ....batching import request_batch_rows
 from ....callbacks import observe_members
 from ....inference.threads import estimator_threads
 from ....postprocessing import mean_array_members
+from ..._lightpfn_shared.device import kind, resolve_device
 from ..._lightpfn_shared.layers import fuse_enabled
 from ..._lightpfn_shared.precision import (
+    RegressionBackendMixin,
     RegressionPrecisionMixin,
     context_isfinite,
     execution_device,
     fast_fp16,
     owned_for_move,
-    resolve_device_was_auto,
-    shared_inference_nets,
-    source_state,
 )
 from ..._lightpfn_shared.preprocessing import column_index
 from ..._lightpfn_shared.regression import TAUS
@@ -58,18 +51,6 @@ def _fp32_cache(obj):
     if isinstance(obj, (list, tuple)):
         return type(obj)(_fp32_cache(v) for v in obj)
     return obj
-
-
-def load_regression_model(path, device="cpu"):
-    """The EMA weights of a training checkpoint, or a weights file, with the quantiles head; None otherwise
-    (a v2 checkpoint, or a model without the head)."""
-    from ..checkpoint import weights as release_weights
-
-    ck = torch.load(path, map_location="cpu", weights_only=True) if str(path).endswith(".pt") else None
-    if ck is not None and "unique_blocks" in ck.get("config", {}):
-        return None
-    model = release_weights.load_model(path, device)
-    return model if model.reg is not None else None
 
 
 class V15Regressor(RegressionPrecisionMixin):
@@ -94,8 +75,7 @@ class V15Regressor(RegressionPrecisionMixin):
         self.n_estimators = n_estimators
         self.precision = precision
         self.model = model
-        self.device = torch.device(device) if isinstance(device, torch.device) or (
-            isinstance(device, str) and kind(device.strip().lower()) in ("cpu", "cuda", "mps")) else device
+        self.device = torch.device(device)
         self.max_context, self.seed, self.query_rows, self.chunk_cells = max_context, seed, query_rows, chunk_cells
 
     def _x(self, X):
@@ -107,13 +87,6 @@ class V15Regressor(RegressionPrecisionMixin):
         if X.ndim != 2 or X.shape[1] != len(self.cat_) or not len(X) or np.isinf(X).any():
             raise ValueError("invalid regression X")
         return torch.as_tensor(X, device=self._tensor_device())[None].expand(self._members, -1, -1).contiguous()
-
-    def _use_cpu(self, msg):
-        if not resolve_device_was_auto(self.device):
-            raise MemoryError(msg)
-        warnings.warn(msg + ": running this fit on the CPU", RuntimeWarning, stacklevel=2)
-        self.fit_device_ = "cpu"
-        self.model = self.model.cpu()
 
     @torch.no_grad()
     def fit(self, X, y, cat=None):
@@ -156,16 +129,6 @@ class V15Regressor(RegressionPrecisionMixin):
         use_log = self.log_skew is not None and y.min() > 0 and skew >= self.log_skew
         self.second_ = None if self.n_estimators == 1 else ("log" if use_log else "flip")
         self._members = 1 if self.second_ is None else 2
-        if kind(self.device_) == "vulkan":
-            from tabkit.models.lightpfn.vulkan import VulkanLightPFN
-
-            index = self.device_.partition(":")[2]
-            if getattr(self, "_vk_key", None) != (id(self.model), self.device_):
-                self._vk_net = VulkanLightPFN(self.model, adapter=int(index) if index else None)
-                self._vk_key = (id(self.model), self.device_)
-            if self._vk_net.train_capacity(len(y), X.shape[1]) < self._members:
-                self._use_cpu(f"{self._members} x {len(y)} x {X.shape[1]} training cells exceed a Vulkan "
-                              "cache/scratch buffer limit; lower max_context or use device='cpu'")
         self.precision_ = "fp16" if kind(self.fit_device_) == "cuda" and (
             self.precision == "fp16" or self.precision == "auto" and fast_fp16(self.fit_device_) and
             X.size >= FP16_MIN_CELLS) else "fp32"
@@ -187,25 +150,8 @@ class V15Regressor(RegressionPrecisionMixin):
         """The encoded context of the (n, m) float32 inputs and the (members, n) targets of fit."""
         Xt, yt = self._x(X), torch.as_tensor(ys, device=self._tensor_device())
         kw = dict(chunk_cells=self._chunk_cells(), cat=self._cat_tensor(), regression=True)
-        try:
-            with self._autocast():
-                ctx = self._inference_net().encode(Xt, yt, **kw)
-        except MemoryError as exc:
-            if kind(self.fit_device_) != "vulkan":
-                raise
-            msg = str(exc)
-            exc.__traceback__ = None
-            eng = self._vk_net.eng
-            eng.ops.clear()
-            eng.pending = 0.0
-            eng.scratch.clear()
-            eng.finish()
-            self._use_cpu(msg)
-            Xt, yt = Xt.cpu(), yt.cpu()
-            kw.update(chunk_cells=self._chunk_cells(), cat=self._cat_tensor())
+        with self._autocast():
             ctx = self._inference_net().encode(Xt, yt, **kw)
-        if kind(self.fit_device_) == "vulkan":
-            self._vk_net.eng.finish()
         if self.precision_ == "fp16":
             if not context_isfinite(ctx):
                 self._precision_fallback("context group")
@@ -306,31 +252,14 @@ class V15Regressor(RegressionPrecisionMixin):
                                for q in self._quantile_blocks(X)])
 
 
-class LightPFNRegressor(RegressorMixin, BaseEstimator):
-    """Pretrained quantile regressor with the scikit-learn estimator interface.
+class LightPFNRegressor(RegressionBackendMixin, RegressorMixin, BaseEstimator):
+    """Aggregate the original and transformed target views in target units."""
 
-    Weights come from checkpoint (a local safetensors directory or .pt file),
-    model (an unfused network), or the pinned Hugging Face regressor subfolder.
-    cat="auto" detects DataFrame categories and integer features with 2..20 levels.
-    n_estimators is 1 or 2; log_skew=None always uses a sign-flipped second member.
-    predict_quantiles(X) returns the 999 levels .001 through .999; supply quantiles
-    to interpolate other levels in [0, 1]. predict integrates the quantile curve.
-    precision="auto" follows the classifier policy on CUDA/ROCm; CPU and Vulkan use fp32.
-    fold=True uses a folded inference network; False preserves the original CPU operations.
-    cache_context=False keeps the fit inputs and encodes them at each prediction, without storing the encoded
-    context (fold models predicted once); on CUDA/ROCm a small table is then encoded and predicted in one pass.
-    device="auto" tries CUDA/ROCm, then Vulkan, then the CPU (LIGHTPFN_DEVICE overrides it), as the classifier.
-    Vulkan supports marked categorical columns; category statistics, target normalization and quantile head
-    readout stay on the host. A fit exceeding Vulkan buffer limits falls back to CPU with a warning under
-    auto and raises MemoryError with explicit Vulkan. to() moves only between torch devices.
-    """
-
-    def __init__(self, model=None, checkpoint=None, device="auto", precision="auto", n_estimators=2,
+    def __init__(self, model, device="auto", precision="auto", n_estimators=2,
                  max_context=50000, random_state=0, log_skew=2.0, query_rows=4096, chunk_cells="auto",
-                 n_threads=None, repo_id=None, revision=None, cache_dir=None, local_files_only=False,
+                 n_threads=None,
                  fold=False, cache_context=True):
         self.model = model
-        self.checkpoint = checkpoint
         self.device = device
         self.precision = precision
         self.n_estimators = n_estimators
@@ -340,66 +269,15 @@ class LightPFNRegressor(RegressorMixin, BaseEstimator):
         self.query_rows = query_rows
         self.chunk_cells = chunk_cells
         self.n_threads = n_threads
-        self.repo_id = repo_id
-        self.revision = revision
-        self.cache_dir = cache_dir
-        self.local_files_only = local_files_only
         self.fold = fold
         self.cache_context = cache_context
-
-    def __sklearn_tags__(self):
-        tags = super().__sklearn_tags__()
-        tags.input_tags.allow_nan = True
-        tags.regressor_tags.poor_score = True
-        return tags
-
-    def _initialize_backend(self):
-        """Load the data-independent network once, also usable by AutoGluon SharedWeights.
-
-        A weightless AutoGluon pickle retains the key but needs the network rebuilt.
-        Fitted contexts belong to each estimator, never to the shared network.
-        """
-        from tabkit.models.lightpfn.device import kind, resolve_device
-
-        from ..checkpoint import weights as release_weights
-
-        if self.model is not None and self.checkpoint is not None:
-            raise ValueError("Provide either model or checkpoint, not both.")
-        # Same device policy as the classifier: auto (or LIGHTPFN_DEVICE) tries CUDA/ROCm, then Vulkan, then CPU.
-        # On Vulkan the torch network stays on the CPU and V15Regressor builds its Vulkan copy at fit.
-        device = resolve_device(self.device)
-        torch_device = "cpu" if kind(device) == "vulkan" else device
-        state, signature = source_state(self.model)
-        key = (id(self.model), self.checkpoint, device, self.fold, self.repo_id,
-               self.revision, self.cache_dir, self.local_files_only,
-               os.environ.get("LIGHTPFN_WEIGHTS_DIR"), state)
-        if getattr(self, "_backend_key", None) == key and getattr(self, "model_", None) is not None:
-            return
-        if isinstance(self.model, torch.nn.Module) and kind(device) != "vulkan":
-            self.model_ = shared_inference_nets(self.model, torch_device, self.fold, signature=signature)[1]
-            self.device_, self._backend_key = device, key
-            return
-        if self.model is not None:
-            model = copy.deepcopy(self.model).to(torch_device).eval()
-        elif self.checkpoint is not None:
-            model = release_weights.load_model(self.checkpoint, torch_device)
-        else:
-            model = release_weights.load_pretrained(task="regressor", repo_id=self.repo_id, revision=self.revision,
-                                    device=torch_device, cache_dir=self.cache_dir,
-                                    local_files_only=self.local_files_only)
-        self.model_, self.device_ = model.folded() if self.fold and kind(device) != "vulkan" else model, device
-        self._backend_key = key
 
     @estimator_threads("n_threads")
     def fit(self, X, y, cat="auto"):
         self.__dict__.pop("regressor_", None)
         self._initialize_backend()
-        seed = self.random_state
-        if isinstance(seed, np.random.RandomState):
-            seed = seed.randint(2**32)
-        # auto stays auto so a Vulkan fit too large for the GPU buffers falls back to the CPU with a warning
-        engine = V15Regressor(self.model_, device="auto" if resolve_device_was_auto(self.device) else self.device_,
-                              max_context=self.max_context, seed=seed,
+        engine = V15Regressor(self.model_, device=self.device_,
+                              max_context=self.max_context, seed=self.random_state,
                               query_rows=self.query_rows, chunk_cells=self.chunk_cells,
                               n_estimators=self.n_estimators, precision=self.precision, log_skew=self.log_skew,
                               cache_context=self.cache_context)
@@ -414,12 +292,9 @@ class LightPFNRegressor(RegressorMixin, BaseEstimator):
 
     def to(self, device):
         """Move this estimator's network and fitted context to an explicit torch device."""
-        from tabkit.models.lightpfn.device import kind, resolve_device
         from tabkit.models.lightpfn.ensemble.classification import _to_device
 
         device = resolve_device(device)
-        if kind(device) == "vulkan":
-            raise ValueError("to() moves between torch devices; refit with device='vulkan' to use Vulkan.")
         check_is_fitted(self, "regressor_")
         if execution_device(next(self.model_.parameters()).device) != execution_device(device):
             self.model_ = owned_for_move(self.model_).to(device)

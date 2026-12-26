@@ -1,40 +1,38 @@
 from __future__ import annotations
 
+import hashlib
+import os
+import warnings
+from typing import Any, Literal
+
 import numpy as np
 import torch
-import warnings
-from typing_extensions import override
-from typing import Literal, Any
+from kditransform import KDITransformer
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.compose import ColumnTransformer
+from sklearn.decomposition import TruncatedSVD
+from sklearn.impute import SimpleImputer
+from sklearn.pipeline import FeatureUnion, Pipeline
 from sklearn.preprocessing import (
+    FunctionTransformer,
+    MinMaxScaler,
     OneHotEncoder,
     OrdinalEncoder,
-    FunctionTransformer,
     PowerTransformer,
-    StandardScaler,
     QuantileTransformer,
-    MinMaxScaler,
     RobustScaler,
+    StandardScaler,
 )
-from sklearn.pipeline import FeatureUnion, Pipeline
-from sklearn.impute import SimpleImputer
-from sklearn.decomposition import TruncatedSVD
 from sklearn.utils.validation import check_is_fitted
+from typing_extensions import override
+
 from tabkit.inference.threads import bounded_jobs
 from tabkit.models.nori.execution.degradation import SvdFallbackWarning
 
-import hashlib
-import os
-from kditransform import KDITransformer
-
-MAXINT_RANDOM_SEED = int(np.iinfo(np.int32).max)
+from ....preprocessing.ensemble import infer_random_state
 
 
-# Module-level helpers for FunctionTransformer steps. These must be importable
-# (i.e. not local lambdas) so that fitted pipelines — and the NoriRegressor that
-# owns them — can be serialized with stdlib pickle, which only pickles functions
-# by reference. See GitHub issue #45.
+# Keep FunctionTransformer callables at module scope for fitted snapshots.
 def _inf_to_nan(x):
     return np.nan_to_num(x, nan=np.nan, neginf=np.nan, posinf=np.nan)
 
@@ -457,27 +455,6 @@ class BasePreprocess:
         """Fit the preprocessing model to the data and transform the data"""
         self.fit(x, categorical_features, seed, **kwargs)
         return self.transform(x, **kwargs)
-
-
-def infer_random_state(
-    random_state: int | np.random.RandomState | np.random.Generator | None,
-) -> tuple[int, np.random.Generator]:
-    """Infer the random state and return the seed and generator"""
-    if random_state is None:
-        np_rng = np.random.default_rng()
-        return int(np_rng.integers(0, MAXINT_RANDOM_SEED)), np_rng
-
-    if isinstance(random_state, (int, np.integer)):
-        return int(random_state), np.random.default_rng(random_state)
-
-    if isinstance(random_state, np.random.RandomState):
-        seed = int(random_state.randint(0, MAXINT_RANDOM_SEED))
-        return seed, np.random.default_rng(seed)
-
-    if isinstance(random_state, np.random.Generator):
-        return int(random_state.integers(0, MAXINT_RANDOM_SEED)), random_state
-
-    raise ValueError(f"Invalid random_state {random_state}")
 
 
 class FilterValidFeatures(BasePreprocess):
@@ -1372,11 +1349,8 @@ class HighDimFeatureSelector(BasePreprocess):
         Cap rows when fitting MI / ExtraTrees (default 5000) to bound runtime
         on large train splits.
 
-    When the SVD itself throws, this step works around it rather than failing —
-    and always warns, under :class:`~tabkit.models.nori.SvdFallbackWarning`. Callers
-    who must not be handed a degraded prediction escalate that category to an
-    exception (``with strict_pipeline(): ...``); see
-    ``tabkit.models.nori.execution.degradation``.
+    An SVD failure emits ``SvdFallbackWarning``. Use ``strict_pipeline()`` from
+    ``tabkit.models.nori.execution.degradation`` to raise instead.
     """
 
     def __init__(
@@ -1495,9 +1469,8 @@ class HighDimFeatureSelector(BasePreprocess):
         """
         warnings.warn(
             f"Nori: HighDimFeatureSelector(strategy={self.strategy!r}): SVD {stage} failed "
-            f"({type(exc).__name__}: {str(exc)[:120]}) -> {fallback}. Predictions are "
-            f"degraded, NOT the configured pipeline. Use "
-            f"tabkit.models.nori.strict_pipeline() to make this an error instead.",
+            f"({type(exc).__name__}: {str(exc)[:120]}) -> {fallback}. "
+            "Use tabkit.models.nori.execution.degradation.strict_pipeline() to raise instead.",
             SvdFallbackWarning,
             stacklevel=3,
         )

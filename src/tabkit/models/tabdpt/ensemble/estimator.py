@@ -7,7 +7,6 @@ import torch
 
 from ..._tabdpt_shared.estimator import BaseTabDPTEstimator
 
-
 _MAX_NEIGHBOR_CACHE_BYTES = 32 * 1024**2
 
 
@@ -24,17 +23,12 @@ class TabDPTEstimator(BaseTabDPTEstimator):
         feature_reduction: Literal["pca", "subsample"] = "pca",
         faiss_metric: Literal["l2", "ip"] = "l2",
         device: str = None,
-        use_flash: bool = True,
-        compile: bool = True,
-        verbose: bool = True,
     ):
         super().__init__(
             model=model, normalizer=normalizer,
             missing_indicators=missing_indicators, feature_reduction=feature_reduction,
             faiss_metric=faiss_metric, clip_sigma=clip_sigma, device=device,
-            compile=compile, verbose=verbose,
         )
-        self.use_flash = use_flash and self.device == "cuda"
         if inf_batch_size is None:
             if self.device == "cpu":
                 self.inf_batch_size = 16

@@ -4,9 +4,8 @@ import torch
 
 from ...batching import ServingBatchSizing, request_batch_rows, transformer_chunk_cells
 from ...modeling_outputs import fitted_tensor_output
-from ..lightpfn.device import kind
+from .device import kind
 from .regression import TAUS
-
 
 GPU_CHUNK_CELLS = 1 << 20
 

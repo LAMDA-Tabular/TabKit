@@ -8,8 +8,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..._causilo.frequency import validate_frequencies
 from ..._causilo.normalization import Normalizer as RankNormalizer
-from .frequency import validate_frequencies, weighted_outlier_bounds
+from .frequency import weighted_outlier_bounds
 from .normalization import _fit_standardization, _standardize, outlier_bounds
 from .schema import check_feature_count
 

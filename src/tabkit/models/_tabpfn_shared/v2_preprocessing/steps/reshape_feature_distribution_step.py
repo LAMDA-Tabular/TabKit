@@ -8,10 +8,8 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 from typing import TYPE_CHECKING, Literal, NamedTuple
-from typing_extensions import override
 
 import numpy as np
-from scipy.stats import shapiro
 from sklearn.compose import ColumnTransformer, make_column_selector
 from sklearn.pipeline import FeatureUnion, Pipeline
 from sklearn.preprocessing import (
@@ -20,12 +18,14 @@ from sklearn.preprocessing import (
     PowerTransformer,
     RobustScaler,
 )
+from typing_extensions import override
 
+from .....preprocessing.ensemble import infer_random_state
+from ...feature_names import make_names_unique
 from ...scaling import wrap_with_safe_standard_scaler
 from ..datamodel import (
     FeatureModality,
     FeatureSchema,
-    make_names_unique,
 )
 from ..pipeline_interface import (
     PreprocessingStep,
@@ -45,7 +45,6 @@ from ..steps.kdi_transformer import (
 from ..steps.safe_power_transformer import SafePowerTransformer
 from ..steps.squashing_scaler_transformer import SquashingScaler
 from .preprocessing_helpers import is_identity_transformer
-from ..utils import infer_random_state
 
 if TYPE_CHECKING:
     from sklearn.base import TransformerMixin
@@ -179,32 +178,6 @@ class ReshapeFeatureDistributionsStep(PreprocessingStep):
     APPEND_TO_ORIGINAL_THRESHOLD = 500
     """Threshold to allow appending the original features if append_to_original is
     auto. This is used to reduce computational cost."""
-
-    @staticmethod
-    def get_column_types(X: np.ndarray) -> list[str]:
-        """Returns a list of column types for the given data, that indicate how
-        the data should be preprocessed.
-        """
-        # TODO(eddiebergman): Bad to keep calling skew again and again here...
-        column_types = []
-        for col in range(X.shape[1]):
-            if np.unique(X[:, col]).size < 10:
-                column_types.append(f"ordinal_{col}")
-            elif (
-                _skew(X[:, col]) > 1.1
-                and np.min(X[:, col]) >= 0
-                and np.max(X[:, col]) <= 1
-            ):
-                column_types.append(f"skewed_pos_1_0_{col}")
-            elif _skew(X[:, col]) > 1.1 and np.min(X[:, col]) > 0:
-                column_types.append(f"skewed_pos_{col}")
-            elif _skew(X[:, col]) > 1.1:
-                column_types.append(f"skewed_{col}")
-            elif shapiro(X[0:3000, col]).statistic > 0.95:
-                column_types.append(f"normal_{col}")
-            else:
-                column_types.append(f"other_{col}")
-        return column_types
 
     def __init__(
         self,

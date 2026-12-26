@@ -38,7 +38,15 @@ def test_factory_signatures_and_sparse_overrides(test_estimator_name):
     assert clf.options == options
 
 
-def test_table_options_use_one_spelling_across_recipe_edits():
+def test_table_options_use_one_spelling_across_recipe_edits(tmp_path):
+    config = tk.AutoConfig.for_model(
+        "Kumo-Small", interface="estimator", n_estimators=np.int64(2), seed=np.int64(4)
+    )
+    config.save_pretrained(tmp_path)
+    assert tk.AutoConfig.from_pretrained(tmp_path).options == {"num_estimators": 2, "random_state": 4}
+    with pytest.raises(ValueError, match="only one of seed and random_state"):
+        tk.AutoConfig.for_model("Kumo-Small", interface="estimator", seed=1, random_state=2)
+
     model = tk.AutoModel.from_name("Kumo-Small", task="classification", n_estimators=3, seed=11)
     params = model.get_params()
     assert (params["num_estimators"], params["random_state"]) == (3, 11)
@@ -53,6 +61,15 @@ def test_table_options_use_one_spelling_across_recipe_edits():
     for name, option in (("TabICL", "kv_cache"), ("Inpriora", "cache"), ("Kumo-Small", "model_path")):
         with pytest.raises(ValueError, match=f"Unknown profile options.*{option}"):
             tk.AutoModel.from_name(name, **{option: True}).recipe
+
+
+@pytest.mark.parametrize("key", ["num_estimators", "n_estimators", "random_state", "seed"])
+def test_context_options_cannot_override_ensemble_settings(key):
+    model = tk.AutoModel.from_name("LightPFN", num_estimators=1)
+    with pytest.raises(ValueError, match="outside context_options"):
+        model.set_params(context_options={key: 2})
+    with pytest.raises(ValueError, match="outside context_options"):
+        tk.resolve_inference_profile("TabDPT", context_options={key: 2})
 
 
 def test_integer_and_global_fit_seeds(tiny_classifier, tmp_path):
