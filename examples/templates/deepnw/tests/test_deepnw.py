@@ -7,5 +7,5 @@ import tabkit as tk
 
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_model(task):
-    tk.load_plugin("similarity")
-    tk.check_model("Similarity", task)
+    tk.load_plugin("deepnw")
+    tk.check_model("DeepNW", task)

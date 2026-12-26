@@ -367,7 +367,7 @@ Each `stage-N` directory contains its resolved recipe, checkpoints and final exp
 Set `bf16=True` for CPU or supported GPUs, or `fp16=True` for CUDA with dynamic gradient scaling. Parameters and optimizer state stay in full precision. An FP16 overflow consumes those batches and skips the update and schedule advance. Validation runs outside autocast.
 
 ```bash
-torchrun --standalone --nproc-per-node=2 -m examples.pretrain --device cuda --bf16 \
+torchrun --standalone --nproc-per-node=2 -m examples.training.pretrain --device cuda --bf16 \
     --model kumo --batch-size 2 --gradient-accumulation-steps 2 --save-steps 50 \
     --output results/pretrain/two-gpus --no-trackio
 ```

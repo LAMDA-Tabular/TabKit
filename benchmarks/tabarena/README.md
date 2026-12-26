@@ -173,10 +173,12 @@ python -m benchmarks.tabarena.main --model Kumo-Small --backend official \
 
 ### Evaluate a trained model
 
-Use `--pretrained-dir` for a local TabKit training export with an inference recipe or a saved estimator bundle. The runner reads the model name and selects datasets for the exported task. For an external model, pass `--plugin` with the name of its installed entry point. The [GatedKumo example](../../examples/gated_kumo/README.md) produces the classifier below.
+Use `--pretrained-dir` for a local TabKit training export with an inference recipe or a saved estimator bundle. The runner reads the model name and selects datasets for the exported task. For an external model, pass `--plugin` with the name of its installed entry point. After installing the [GatedKumo plugin](../../examples/templates/gated_kumo/README.md), run these commands from the TabKit checkout to train and evaluate a classifier.
 
 ```bash
-python -m benchmarks.tabarena.main --plugin gated-kumo \
+python -m examples.training.pretrain --plugin gated-kumo --model GatedKumo --device cpu \
+    --recipe examples/training/recipes/gaussian.json --steps 5 --no-trackio --output results/gated-cls
+tabkit benchmark --suite tabarena-lite --plugin gated-kumo \
     --pretrained-dir results/gated-cls --datasets anneal \
     --cache-root "$CACHE_ROOT" --output results/gated-arena
 ```

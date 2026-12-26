@@ -16,15 +16,15 @@ You can discuss an adaptation in a [model integration issue](https://github.com/
 
 ## Start a model project
 
-From the root of a [TabKit checkout](installation.md#install-from-source), copy one of two standalone projects. Choose [Similarity](../examples/similarity/README.md) to write a network or [GatedKumo](../examples/gated_kumo/README.md) to replace one encoder. The destination must be new.
+From the root of a [TabKit checkout](installation.md#install-from-source), copy one of two standalone projects. Choose [DeepNW](../examples/templates/deepnw/README.md) to write a network or [GatedKumo](../examples/templates/gated_kumo/README.md) to replace one encoder. The destination must be new.
 
 ```bash
 python -m pip install -e .
-tabkit init ../my-tfm --template similarity
+tabkit init ../my-tfm --template deepnw
 cd ../my-tfm
 python -m pip install -e '.[test]'
 python -m pytest -q tests
-tabkit check-model Similarity --plugin similarity --task classification
+tabkit check-model DeepNW --plugin deepnw --task classification
 ```
 
 The folder name is independent of the registered model name. Edit the configuration, network, registration and package entry point together when naming your own model. Each project includes a training and export example. No changes to TabKit's model catalog are required.
@@ -34,8 +34,8 @@ Use the same CPU check in your project's tests. It works with an installed packa
 ```python
 import tabkit as tk
 
-tk.load_plugin("similarity")
-report = tk.check_model("Similarity", "classification")
+tk.load_plugin("deepnw")
+report = tk.check_model("DeepNW", "classification")
 print(report["checks"], report["context_kind"])
 ```
 
@@ -43,7 +43,7 @@ The check runs a dense forward and declared gradient paths, compares repeated an
 
 ## Register a model outside the repository
 
-Run [`python -m examples.add_model`](../examples/add_model.py) offline on CPU. It registers a numerical model for both tasks, loads local weights and differentiates a query.
+Run [`python -m examples.templates.add_model`](../examples/templates/add_model.py) offline on CPU. It registers a numerical model for both tasks, loads local weights and differentiates a query.
 
 ### Reuse a family
 
@@ -57,7 +57,7 @@ tk.register_variant("MyKumo", base="Kumo-Small", aliases=("mk2",), num_estimator
 
 ### Derive a family
 
-Use a distinct `model_type` when you change the network. The [GatedKumo plugin](../examples/gated_kumo/README.md) subclasses the row encoder, selects it on a network subclass and sets `network_class` and `config_class` on each task head. The inherited forward uses the new stage in training and cached prediction.
+Use a distinct `model_type` when you change the network. The [GatedKumo plugin](../examples/templates/gated_kumo/README.md) subclasses the row encoder, selects it on a network subclass and sets `network_class` and `config_class` on each task head. The inherited forward uses the new stage in training and cached prediction.
 
 ```python
 tk.register_family(
@@ -86,17 +86,17 @@ Extend `NumericalICLConfig` and set `model_type`. Point the network's `config_cl
 ```python
 import tabkit as tk
 from tempfile import TemporaryDirectory
-from examples.add_model import SimilarityModel, SimilarityConfig
+from examples.templates.deepnw.tabkit_deepnw import DeepNWConfig, DeepNWModel
 
-tk.register_family(classification=SimilarityModel)
+tk.register_family(classification=DeepNWModel)
 with TemporaryDirectory() as weights:
-    SimilarityModel(SimilarityConfig()).save_pretrained(weights)
-    model = tk.AutoModel.from_name("similarity", weights=weights, device="cpu")
+    DeepNWModel(DeepNWConfig()).save_pretrained(weights)
+    model = tk.AutoModel.from_name("deepnw", weights=weights, device="cpu")
     model.fit([[1., 0.], [0., 1.]], ["A", "B"])
     print(model.predict_proba([[0.8, 0.1]]))
 ```
 
-For both tasks, follow [`register()` and `main()`](../examples/add_model.py). Save separate weights under `classification/` and `regression/`, pass the parent directory as `weights` and select `task` in `from_name`.
+For both tasks, follow [`register()`](../examples/templates/deepnw/tabkit_deepnw/__init__.py) and [`main()`](../examples/templates/add_model.py). Save separate weights under `classification/` and `regression/`, pass the parent directory as `weights` and select `task` in `from_name`.
 
 | Model behavior | Base class | Implement |
 |---|---|---|

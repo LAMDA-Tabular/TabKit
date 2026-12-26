@@ -135,7 +135,7 @@ A family can implement both prepared modes with one [mixin](../src/tabkit/modeli
 
 | Model behavior | Shared implementation | Family supplies |
 |---|---|---|
-| Numerical classification logits or regression means | `NumericalICLConfig`, `NumericalICLModel` or `CachedNumericalICLModel` | `forward` for joint execution or `encode_support` and `decode_query` for cached execution. [Example](../examples/add_model.py) |
+| Numerical classification logits or regression means | `NumericalICLConfig`, `NumericalICLModel` or `CachedNumericalICLModel` | `forward` for joint execution or `encode_support` and `decode_query` for cached execution. [Example](../examples/templates/add_model.py) |
 | Numerical data with fixed support rows | [NumericalEnsembleSupport and CachedNumericalSupport](../src/tabkit/models/_numerical_support.py) | Output kind, optional `can_cache_support` and KV layout. See [TabDPT](../src/tabkit/models/_tabdpt_shared/context.py) and [TabPFN](../src/tabkit/models/_tabpfn_shared/processing.py). |
 | One member recipe for joint forward, prefill and cached queries | [MemberwiseKVContext](../src/tabkit/models/_member_icl.py) | Fitted recipe, `_member_inputs` and any custom pooling. See [Kumo](../src/tabkit/models/kumo/processing_kumo.py) and [TabFM](../src/tabkit/models/tabfm/processing_tabfm.py). |
 | Independent column, row or ICL batches | [EncoderStages and StageRunner](../src/tabkit/stage_batching.py) | Resolve `EncoderStages.for_table` at fit or reload. Supply the stage forward, independent axes and cache writes. |

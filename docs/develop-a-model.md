@@ -1,10 +1,10 @@
 # Develop a model from scratch
 
-Start with [`examples/pretrain.py`](../examples/pretrain.py). The file contains three small network configurations, three ways to generate training tables and a shared [Trainer](trainer.md). You can change the network and keep the data fixed, or change the task distribution and keep the network fixed. This walkthrough follows the small, runnable experiment format of [nanoTabPFN](https://github.com/automl/nanoTabPFN).
+Start with [`examples/training/pretrain.py`](../examples/training/pretrain.py). The file contains three small network configurations, three ways to generate training tables and a shared [Trainer](trainer.md). You can change the network and keep the data fixed, or change the task distribution and keep the network fixed. This walkthrough follows the small, runnable experiment format of [nanoTabPFN](https://github.com/automl/nanoTabPFN).
 
 If you already have a checkpoint or an upstream implementation, see [Add a model](native-model-adaptation.md). To update a pretrained network on one table, see [Fine-tuning](finetuning.md).
 
-To change just one stage of an existing network, try [GatedKumo](../examples/gated_kumo/README.md). This standalone plugin replaces the row encoder and uses the same training command as built-in models.
+To change just one stage of an existing network, try [GatedKumo](../examples/templates/gated_kumo/README.md). This standalone plugin replaces the row encoder and uses the same training command as built-in models.
 
 ## Train a first model
 
@@ -12,19 +12,19 @@ Use Python 3.12+ and a BF16-capable GPU. Run these commands from the root of you
 
 ```bash
 python -m pip install -e '.[kumo-prior,trackio]'
-python -m examples.pretrain --device cuda --workers 4
+python -m examples.training.pretrain --device cuda --workers 4
 trackio show --project tabkit
 ```
 
-The [default recipe](../examples/recipes/kumo-stage1.json) uses the data distribution and optimization settings of [Kumo-Small stage 1](https://github.com/NVIDIA/structured-data-models/tree/b6ba860f5b0ae554e93fa677185f7c04e47fb028/train/kumo/tabular) with a **scaled-down Kumo** of 2,477,714 parameters and a 600-step budget. Each update uses 64 online classification tables of 1,024 rows. A full run processes 38,400 tables and saves the final weights under `results/pretrain/kumo-kumo/`. The example uses TabKit's query-weighted loss and local evaluation.
+The [default recipe](../examples/training/recipes/kumo-stage1.json) uses the data distribution and optimization settings of [Kumo-Small stage 1](https://github.com/NVIDIA/structured-data-models/tree/b6ba860f5b0ae554e93fa677185f7c04e47fb028/train/kumo/tabular) with a **scaled-down Kumo** of 2,477,714 parameters and a 600-step budget. Each update uses 64 online classification tables of 1,024 rows. A full run processes 38,400 tables and saves the final weights under `results/pretrain/kumo-kumo/`. The example uses TabKit's query-weighted loss and local evaluation.
 
 With one, two, four or eight ranks, the default microbatch is eight tables per device. Gradient accumulation uses eight, four, two or one microbatches respectively. Use `--gradient-accumulation-steps` to choose a different number. A four-GPU run can use the following command.
 
 ```bash
-torchrun --standalone --nproc-per-node=4 -m examples.pretrain --device cuda --workers 4
+torchrun --standalone --nproc-per-node=4 -m examples.training.pretrain --device cuda --workers 4
 ```
 
-`--workers` sets the number of CPU sampling processes per rank. Zero, the default, samples inline. Keep the worker count fixed to reproduce the data stream. With only the base package installed, run a quick CPU check with `python -m examples.pretrain --recipe examples/recipes/gaussian.json --steps 2 --no-trackio`.
+`--workers` sets the number of CPU sampling processes per rank. Zero, the default, samples inline. Keep the worker count fixed to reproduce the data stream. With only the base package installed, run a quick CPU check with `python -m examples.training.pretrain --recipe examples/training/recipes/gaussian.json --steps 2 --no-trackio`.
 
 Read the output in three stages.
 
@@ -34,12 +34,12 @@ Read the output in three stages.
 
 ## Compare architectures with one recipe
 
-The lightweight [Gaussian](../examples/recipes/gaussian.json), [Kumo SCM](../examples/recipes/kumo.json) and [TabICLv2 graph](../examples/recipes/tabiclv2.json) recipes specify the data and optimization budget independently of the model. Run the same file for each architecture. This example uses the Kumo generator and the three small networks.
+The lightweight [Gaussian](../examples/training/recipes/gaussian.json), [Kumo SCM](../examples/training/recipes/kumo.json) and [TabICLv2 graph](../examples/training/recipes/tabiclv2.json) recipes specify the data and optimization budget independently of the model. Run the same file for each architecture. This example uses the Kumo generator and the three small networks.
 
 ```bash
 python -m pip install -e '.[kumo-prior,tabpfn-v2-native,tabiclv2]'
 for model in kumo tabpfn tabicl; do
-    python -m examples.pretrain --model "$model" --recipe examples/recipes/kumo.json \
+    python -m examples.training.pretrain --model "$model" --recipe examples/training/recipes/kumo.json \
         --output "results/comparison/$model" --no-trackio
 done
 ```
@@ -51,7 +51,7 @@ Use `--task regression` for the continuous version. `--steps`, `--batch-size` an
 ```python
 import tabkit as tk
 
-recipe = tk.PretrainingRecipe.load("examples/recipes/gaussian.json")
+recipe = tk.PretrainingRecipe.load("examples/training/recipes/gaussian.json")
 training, validation = recipe.datasets()
 print(recipe.tables_per_step, recipe.training.max_steps)
 ```
@@ -72,9 +72,9 @@ Reuse the saved `recipe.json` with another `--model` and a fresh `--output`. The
 ### Resume an interrupted run
 
 ```bash
-python -m examples.pretrain --model kumo --steps 100 --save-steps 20 \
+python -m examples.training.pretrain --model kumo --steps 100 --save-steps 20 \
     --output results/experiment --no-trackio
-python -m examples.pretrain --resume-from-checkpoint results/experiment/checkpoint-40 \
+python -m examples.training.pretrain --resume-from-checkpoint results/experiment/checkpoint-40 \
     --no-trackio
 ```
 
@@ -87,7 +87,7 @@ See [mixed precision and distributed training](trainer.md#mixed-precision-and-di
 The example defaults to [Muon + AdamW](trainer.md#combine-muon-and-adamw) with a peak learning rate of `0.0003`, 12 warmup updates and cosine decay to zero. The three lightweight comparison recipes use AdamW at a constant learning rate of `0.003`. The [optimizer registry](trainer.md#choose-an-optimizer) also includes fused AdamW, Adam, SGD, Adagrad and RMSprop. To try the hybrid optimizer with the small Gaussian recipe, run the following from the checkout.
 
 ```bash
-python -m examples.pretrain --recipe examples/recipes/gaussian.json --optim muon_adamw --steps 100 --no-trackio
+python -m examples.training.pretrain --recipe examples/training/recipes/gaussian.json --optim muon_adamw --steps 100 --no-trackio
 ```
 
 The optimizer works independently of `--model` and `--prior`. In this example, `--optim muon_adamw` selects Kumo's [stage 1 optimization settings](https://github.com/NVIDIA/structured-data-models/tree/5560e8ab8274ec941e16c68030109e5e531457f4/train/kumo/tabular) for the small model. The table sizes and step budget stay unchanged.
@@ -109,9 +109,9 @@ The default `--eval-suite local` keeps the run small. It uses the development po
 
 ```bash
 python -m pip install -e '.[pretrain]'
-python -m examples.pretrain --model kumo --prior kumo --eval-suite tabarena \
+python -m examples.training.pretrain --model kumo --prior kumo --eval-suite tabarena \
     --steps 100 --eval-steps 20 --output results/pretrain/kumo-classification
-python -m examples.pretrain --model kumo --prior kumo --eval-suite tabarena \
+python -m examples.training.pretrain --model kumo --prior kumo --eval-suite tabarena \
     --task regression --steps 100 --eval-steps 20 --output results/pretrain/kumo-regression
 trackio show --project tabkit
 ```
@@ -147,7 +147,7 @@ from dataclasses import replace
 
 import torch
 import tabkit as tk
-from examples.pretrain import gaussian_tasks, model_config
+from examples.training.pretrain import gaussian_tasks, model_config
 
 torch.set_num_threads(1)
 torch.manual_seed(42)
@@ -165,22 +165,22 @@ head.save_pretrained("results/pretrain/deeper-kumo")
 
 ### Train an original architecture
 
-The [Similarity project](../examples/similarity/README.md) learns a cell encoder, compares row embeddings and retrieves support labels. Its [network](../examples/similarity/tabkit_similarity/modeling_similarity.py) implements joint training and cached prediction with the same two methods. From the TabKit checkout, train the installed plugin on CPU.
+[DeepNW](../examples/templates/deepnw/README.md) learns a kernel for Nadaraya–Watson prediction from labeled rows. Its [network](../examples/templates/deepnw/tabkit_deepnw/modeling_deepnw.py) implements joint training and cached prediction with the same two methods. From the TabKit checkout, train the installed plugin on CPU.
 
 ```bash
-python -m pip install -e ./examples/similarity
-python -m examples.pretrain --plugin similarity --model Similarity --device cpu \
-    --recipe examples/recipes/gaussian.json --steps 5 --no-trackio --output results/similarity
-tabkit check-model Similarity --plugin similarity --task classification --pretrained-dir results/similarity
+python -m pip install -e ./examples/templates/deepnw
+python -m examples.training.pretrain --plugin deepnw --model DeepNW --device cpu \
+    --recipe examples/training/recipes/gaussian.json --steps 5 --no-trackio --output results/deepnw
+tabkit check-model DeepNW --plugin deepnw --task classification --pretrained-dir results/deepnw
 ```
 
-Use the [project templates](native-model-adaptation.md#start-a-model-project) to create a separate repository. The [configuration](../examples/similarity/tabkit_similarity/configuration_similarity.py) defines the saved dimensions. The [registration function](../examples/similarity/tabkit_similarity/__init__.py) declares the task heads and inference defaults. Load the same plugin before opening an export in a new process.
+Use the [project templates](native-model-adaptation.md#start-a-model-project) to create a separate repository. The [configuration](../examples/templates/deepnw/tabkit_deepnw/configuration_deepnw.py) defines the saved dimensions. The [registration function](../examples/templates/deepnw/tabkit_deepnw/__init__.py) declares the task heads and inference defaults. Load the same plugin before opening an export in a new process.
 
 ```python
 import tabkit as tk
 
-tk.load_plugin("similarity")
-model = tk.AutoModel.from_pretrained("results/similarity")
+tk.load_plugin("deepnw")
+model = tk.AutoModel.from_pretrained("results/deepnw")
 model.fit([[0., 0.], [0., 1.], [3., 3.], [3., 4.]], ["A", "A", "B", "B"])
 print(model.predict_proba([[0.2, 0.3], [3.1, 3.5]]))
 ```
@@ -207,9 +207,9 @@ The following commands initialize scaled-down versions of TabKit's native networ
 
 ```bash
 python -m pip install -e '.[tabpfn-v2-native,tabiclv2,kumo,trackio]'
-python -m examples.pretrain --model tabpfn --recipe examples/recipes/gaussian.json
-python -m examples.pretrain --model tabicl --recipe examples/recipes/gaussian.json
-python -m examples.pretrain --model kumo --recipe examples/recipes/gaussian.json
+python -m examples.training.pretrain --model tabpfn --recipe examples/training/recipes/gaussian.json
+python -m examples.training.pretrain --model tabicl --recipe examples/training/recipes/gaussian.json
+python -m examples.training.pretrain --model kumo --recipe examples/training/recipes/gaussian.json
 ```
 
 Each family uses the same backbone configuration for classification and regression. The counts below include the task head.
@@ -233,8 +233,8 @@ Install the optional extra once. It supplies the underlying SCM primitives from 
 
 ```bash
 python -m pip install -e '.[kumo-prior,trackio,tabiclv2]'
-python -m examples.pretrain --model kumo --prior kumo --steps 100 --batch-size 8
-python -m examples.pretrain --model tabicl --prior kumo --task regression --steps 20
+python -m examples.training.pretrain --model kumo --prior kumo --steps 100 --batch-size 8
+python -m examples.training.pretrain --model tabicl --prior kumo --task regression --steps 20
 ```
 
 `--model` selects the network. `--prior` selects the distribution of training tasks independently. The built-in priors generate tables on the local CPU. You can also [mix generators and configure task filters](priors.md#mix-generators). Use [KumoPrior with Trainer](trainer.md#use-an-online-prior) for a custom training run.
@@ -258,9 +258,9 @@ Install `.[tabiclv2-prior]` for the generator alone or `.[pretrain]` for both SC
 
 ```bash
 python -m pip install -e '.[tabiclv2-prior,trackio,tabiclv2]'
-python -m examples.pretrain --model kumo --prior tabiclv2 --steps 20 --batch-size 4
-python -m examples.pretrain --model tabicl --prior tabiclv2 --steps 20 --batch-size 4
-python -m examples.pretrain --model tabicl --prior tabiclv2 --task regression --steps 20
+python -m examples.training.pretrain --model kumo --prior tabiclv2 --steps 20 --batch-size 4
+python -m examples.training.pretrain --model tabicl --prior tabiclv2 --steps 20 --batch-size 4
+python -m examples.training.pretrain --model tabicl --prior tabiclv2 --task regression --steps 20
 ```
 
 `tk.TabICLV2Prior` calls [TabICL 2.2.1's PriorDataset](https://github.com/soda-inria/tabicl/tree/v2.2.1/src/tabicl/prior) with `prior_type="graph_scm"` on CPU. It uses the graph and dataset predictability filters from the upstream [classification](https://github.com/soda-inria/tabicl/blob/v2.2.1/scripts/train_v2_clf_stage1.sh) and [regression](https://github.com/soda-inria/tabicl/blob/v2.2.1/scripts/train_v2_reg_stage1.sh) scripts. The optional extra includes XGBoost because the upstream prior module imports it. Native TabICLv2 inference needs only the separate `tabiclv2` model extra. For [replay across Python processes](priors.md#mix-generators), set `PYTHONHASHSEED=0` before launching training and resuming.

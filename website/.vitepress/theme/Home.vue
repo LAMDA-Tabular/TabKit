@@ -46,7 +46,7 @@ const cards = [
             <path d="M3 10h14m-6-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </a>
-        <a href="https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/quickstart.ipynb">
+        <a href="https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/TabKit_in_5_minutes.ipynb">
           <svg width="25" height="18" viewBox="0 0 32 20" aria-hidden="true" fill="none" stroke-width="4.6">
             <path d="M14.4 5.1a6.9 6.9 0 1 0 0 9.8" stroke="#f59d09"/>
             <circle cx="22.5" cy="10" r="6.9" stroke="#ffbc03"/>

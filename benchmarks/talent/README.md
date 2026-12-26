@@ -22,11 +22,11 @@ Repeat the command to resume. Use a fresh output directory after changing code, 
 
 ## Evaluate an exported model
 
-After [training Similarity](../../docs/develop-a-model.md#train-an-original-architecture), use the same installed plugin and export as in TabArena. The runner filters subsets by the exported task and rejects incompatible datasets selected explicitly.
+After [training DeepNW](../../docs/develop-a-model.md#train-an-original-architecture), use the same installed plugin and export as in TabArena. The runner filters subsets by the exported task and rejects incompatible datasets selected explicitly.
 
 ```bash
-tabkit benchmark --suite talent --plugin similarity --pretrained-dir results/similarity \
-    --datasets mfeat-factors --output results/similarity-talent
+tabkit benchmark --suite talent --plugin deepnw --pretrained-dir results/deepnw \
+    --datasets mfeat-factors --output results/deepnw-talent
 ```
 
 ## Choose a subset

@@ -8,8 +8,8 @@ import pytest
 from sklearn.datasets import load_iris
 
 from benchmarks import pretrain
-from examples._tracking import tracking_options
-from examples.pretrain import parse_args
+from examples.training._tracking import tracking_options
+from examples.training.pretrain import parse_args
 
 
 def test_support_preprocessing_ignores_query_levels_and_constants():

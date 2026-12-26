@@ -43,7 +43,7 @@ The [RTX PRO 6000 results](tabarena/README.md#tabarena-lite-results) pair **upst
 Both runners accept `--model`, `--datasets`, `--output` and [shared inference options](_inference.py). Select one weight source with `--weights-dir` (local release), `--hub-weights` (Hub settings) or `--pretrained-dir` (TabKit export). Use `--plugin` for a trusted installed extension. A training export with a recipe or an estimator bundle selects its model and task automatically.
 
 ```bash
-tabkit benchmark --suite talent --plugin similarity --pretrained-dir results/similarity --list-datasets
+tabkit benchmark --suite talent --plugin deepnw --pretrained-dir results/deepnw --list-datasets
 ```
 
 The benchmark keeps the trained model's prediction recipe and applies its own execution defaults. Explicit options take precedence. For example, add `--num-estimators 4 --rmsnorm-backend torch` to use four members and PyTorch RMSNorm on a [supported model](../docs/models.md).

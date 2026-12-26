@@ -47,7 +47,7 @@ Before fitting, `tk.model_info(name)["native"]["inference_profile"]` describes t
 
 ## Cache contents and placement
 
-Choose where to compute (`device`), where to keep state (`cache_device`) and what to store (`cache_content`). See the [cache example](../examples/cached_inference.py).
+Choose where to compute (`device`), where to keep state (`cache_device`) and what to store (`cache_content`). See the [cache example](../examples/inference/cached_inference.py).
 
 - **Everyday inference** defaults to `cache_device="device"`. On CUDA this keeps the fitted cache on the GPU for repeated predictions. On CPU the cache stays in ordinary RAM.
 - **Benchmarks** default to `cache_device="cpu_members"` for models with movable member caches. Prediction includes transfers from the host to the GPU. Choose this option for everyday inference too if the full cache is too large for GPU memory.

@@ -4,7 +4,7 @@ A `ProcessingRecipe` specifies how to transform inputs and combine predictions a
 
 - Change one option with a dictionary, for example `postprocessing={"temperature": 1.3}`. This keeps the model's pooling rule.
 - Pass a full `PreprocessingConfig` or `PostprocessingConfig` to fill omitted fields from that class's defaults.
-- [Share a recipe](#share-a-recipe-across-models) for controlled comparisons. See the [Wine experiment](../examples/compare_processing.py).
+- [Share a recipe](#share-a-recipe-across-models) for controlled comparisons. See the [Wine experiment](../examples/inference/compare_processing.py).
 
 ## Processing stages
 

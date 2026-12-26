@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tabkit-similarity"
+name = "tabkit-deepnw"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = ["tfmkit"]
@@ -12,7 +12,7 @@ dependencies = ["tfmkit"]
 test = ["pytest>=8"]
 
 [project.entry-points."tabkit.plugins.v1"]
-similarity = "tabkit_similarity:register"
+deepnw = "tabkit_deepnw:register"
 
 [tool.setuptools]
-packages = ["tabkit_similarity"]
+packages = ["tabkit_deepnw"]

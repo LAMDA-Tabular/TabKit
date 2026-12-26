@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import torch
 
 import tabkit as tk
-from examples.similarity.tabkit_similarity import SimilarityConfig, SimilarityModel, register
+from examples.templates.deepnw.tabkit_deepnw import DeepNWConfig, DeepNWModel, register
 
 
 def main():
@@ -17,8 +17,8 @@ def main():
         query = torch.tensor([[0.8, 0.1]], requires_grad=True)
         targets = {"classification": ["A", "B", "A", "B"], "regression": [10., 30., 12., 28.]}
         for task, y in targets.items():
-            SimilarityModel(SimilarityConfig(task=task)).save_pretrained(Path(weights) / task)
-            model = tk.AutoModel.from_name("Similarity", task=task, device="cpu", weights=weights)
+            DeepNWModel(DeepNWConfig(task=task)).save_pretrained(Path(weights) / task)
+            model = tk.AutoModel.from_name("DeepNW", task=task, device="cpu", weights=weights)
             model.fit(x, y)
             print(task, model.predict(query.detach()))
             scores = model.predict_tensor(query).scores

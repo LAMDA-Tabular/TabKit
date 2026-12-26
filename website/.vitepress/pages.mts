@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, posix, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -97,6 +97,14 @@ export function preparePages() {
   rmSync(pages, { recursive: true, force: true })
   mkdirSync(join(pages, 'public'), { recursive: true })
   copyFileSync(join(root, 'website/.vitepress/index.md'), join(pages, 'index.md'))
+  // Embed the current notebook so the published demo also works offline.
+  const demo = 'TabKit_in_5_minutes'
+  const notebook = `examples/notebooks/${demo}.ipynb`
+  const html = readFileSync(join(root, 'website', `${demo}.html`), 'utf8')
+  const download = readFileSync(join(root, notebook)).toString('base64')
+  writeFileSync(join(pages, 'public', `${demo}.html`),
+    html.replaceAll(`../${notebook}`, `data:application/octet-stream;base64,${download}`))
+
   for (const name of illustrations) {
     copyFileSync(join(root, 'docs/assets', name), join(pages, 'public', name))
   }

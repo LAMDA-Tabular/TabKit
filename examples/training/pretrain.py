@@ -14,7 +14,7 @@ import torch.distributed as dist
 
 import tabkit as tk
 from benchmarks.pretrain import ForestBenchmark, transfer_split
-from examples._tracking import tracking_arguments, tracking_options
+from examples.training._tracking import tracking_arguments, tracking_options
 
 
 def model_config(model, task="classification"):

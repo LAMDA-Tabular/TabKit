@@ -2,12 +2,12 @@
 
 `fit` prepares a table with fixed weights. Use `finetune` on a [PyTorch task head](pytorch.md) to update weights. Find compatible classifiers with `tk.list_models("classification", requires="trainable")`.
 
-To run the [fine-tuning examples](../examples/finetune.py), [clone TabKit](installation.md#install-from-source) and install the [model extras](models.md) from the repository root.
+To run the [fine-tuning examples](../examples/training/finetune.py), [clone TabKit](installation.md#install-from-source) and install the [model extras](models.md) from the repository root.
 
 ```bash
 python -m pip install -e '.[kumo,tabiclv2]'
-python -m examples.finetune --model Kumo-Small --task classification
-python -m examples.finetune --model TabICLv2 --task regression --output results/tuned-regressor
+python -m examples.training.finetune --model Kumo-Small --task classification
+python -m examples.training.finetune --model TabICLv2 --task regression --output results/tuned-regressor
 ```
 
 To record each update and validation score locally, pass `--log-jsonl` to the example. For a dashboard, install `.[trackio]`, pass `--trackio` and run `trackio show --project tabkit`. In Python, `head.finetune(..., training_args=args)` accepts the same [reporting options](trainer.md#log-training-with-trackio) as `Trainer`. Use `log_fn=run.log` for a run you manage yourself.

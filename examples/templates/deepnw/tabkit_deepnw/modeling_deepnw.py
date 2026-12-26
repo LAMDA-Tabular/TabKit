@@ -5,11 +5,11 @@ from torch import nn
 
 import tabkit as tk
 
-from .configuration_similarity import SimilarityConfig
+from .configuration_deepnw import DeepNWConfig
 
 
-class SimilarityModel(tk.CachedNumericalICLModel):
-    config_class = SimilarityConfig
+class DeepNWModel(tk.CachedNumericalICLModel):
+    config_class = DeepNWConfig
     supports_input_grad = True
 
     def __init__(self, config):

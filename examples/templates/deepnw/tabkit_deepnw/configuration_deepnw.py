@@ -6,8 +6,8 @@ import tabkit as tk
 
 
 @dataclass(frozen=True, kw_only=True)
-class SimilarityConfig(tk.NumericalICLConfig):
-    model_type = "similarity"
+class DeepNWConfig(tk.NumericalICLConfig):
+    model_type = "deepnw"
     cell_dim: int = 8
 
     def __post_init__(self):

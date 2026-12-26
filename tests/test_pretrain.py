@@ -9,7 +9,7 @@ import torch
 from tiny_models import small_kumo_head, task_factory
 
 import tabkit as tk
-from examples import pretrain
+from examples.training import pretrain
 
 
 def test_gaussian_tasks_are_fresh_and_scaled_on_support():

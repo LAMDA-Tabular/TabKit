@@ -13,8 +13,8 @@ from tabkit.testing import check_inference
 
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_derived_model_train_export_and_cache_replay(task, tmp_path, isolated_catalog):
-    from examples.gated_kumo.gated_kumo import register
-    from examples.gated_kumo.gated_kumo.modeling_gated_kumo import GatedRows
+    from examples.templates.gated_kumo.gated_kumo import register
+    from examples.templates.gated_kumo.gated_kumo.modeling_gated_kumo import GatedRows
 
     register()
     model = tk.AutoModel.from_name("GatedKumo", task=task, interface="native")
@@ -58,7 +58,7 @@ def test_derived_family_keeps_checkpoint_member_schedule(isolated_catalog):
 
 
 def test_derived_family_requires_compatible_heads(isolated_catalog):
-    from examples.gated_kumo.gated_kumo import GatedClassifier
+    from examples.templates.gated_kumo.gated_kumo import GatedClassifier
 
     with pytest.raises(TypeError, match="distinct model_type"):
         tk.register_family(base="Kumo-Small", classification=tk.KumoForTabClassification)
@@ -238,61 +238,64 @@ def test_register_task_heads_without_separate_backbone(isolated_catalog, tmp_pat
 
 
 @pytest.fixture
-def similarity_weights(isolated_catalog, tmp_path):
-    from examples.add_model import register
+def deepnw_weights(isolated_catalog, tmp_path):
+    from examples.templates.deepnw.tabkit_deepnw import register
 
     register()
     path = tmp_path / "weights"
     for task in ("classification", "regression"):
-        head = tk.AutoModel.from_name("Similarity", task=task, interface="native")
+        head = tk.AutoModel.from_name("DeepNW", task=task, interface="native")
         head.save_pretrained(path / task)
     return path
 
 
-def test_registered_example_uses_standard_inference(similarity_weights, tmp_path, monkeypatch):
-    from examples.add_model import SimilarityModel
+def test_registered_example_uses_standard_inference(deepnw_weights, tmp_path, monkeypatch):
+    from examples.templates.deepnw.tabkit_deepnw import DeepNWModel
 
-    weights = similarity_weights
-    info = tk.model_info("similarity")
+    weights = deepnw_weights
+    info = tk.model_info("deepnw")
     assert info["tasks"] == ("classification", "regression")
     assert info["native"]["managed_cache"]
     assert info["native"]["inference_profile"]["refit_context"] == "cache"
     for task in info["tasks"]:
-        restored = tk.AutoModel.from_native_checkpoint("Similarity", weights=weights, task=task)
-        assert isinstance(restored, SimilarityModel) and restored.task == task
-        check_inference("Similarity", task, weights=weights)
-        check_tensor_query("Similarity", task, weights=weights)
+        restored = tk.AutoModel.from_native_checkpoint("DeepNW", weights=weights, task=task)
+        assert isinstance(restored, DeepNWModel) and restored.task == task
+        check_inference("DeepNW", task, weights=weights)
+        check_tensor_query("DeepNW", task, weights=weights)
     x, y, q = mixed_table("classification")
-    model = tk.AutoModel.from_name("Similarity", device="cpu", weights=weights).fit(x, y)
+    model = tk.AutoModel.from_name("DeepNW", device="cpu", weights=weights).fit(x, y)
     assert model.cache_info().total_bytes > 0
     with monkeypatch.context() as patch:
-        patch.setattr(SimilarityModel, "encode_support", lambda *_: pytest.fail("unexpected prefill"))
+        patch.setattr(DeepNWModel, "encode_support", lambda *_: pytest.fail("unexpected prefill"))
         expected = model.predict_proba(q)
         prepared = model.prepare_query(q, stage="members")
-        np.testing.assert_array_equal(model.predict_proba(prepared), expected)
+        # Stacking prepared tensors can change the memory layout and FP32 rounding.
+        actual = model.predict_proba(prepared)
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=np.finfo(expected.dtype).eps)
+        np.testing.assert_array_equal(actual.argmax(axis=1), expected.argmax(axis=1))
     model.save_pretrained(tmp_path / "bundle")
     fresh = tk.AutoModel.from_pretrained(tmp_path / "bundle")
     np.testing.assert_array_equal(fresh.fit(x, y).predict_proba(q), expected)
 
 
 @pytest.mark.tabarena_cpu
-def test_registered_example_shares_validation_and_refit(similarity_weights, tmp_path):
+def test_registered_example_shares_validation_and_refit(deepnw_weights, tmp_path):
     pytest.importorskip("autogluon.tabular")
     from tabkit.inference.profiles import profile_context, profile_parameters
     from tabkit.integrations.tabarena import NativeTabArenaModel, record_batch_sizes
 
-    path = similarity_weights
+    path = deepnw_weights
     x = pd.DataFrame(np.random.default_rng(1).normal(size=(18, 3)), columns=list("abc"))
     y = pd.Series(np.arange(len(x)) % 2)
-    model = tk.AutoModel.from_name("Similarity", weights=path, device="cpu")
+    model = tk.AutoModel.from_name("DeepNW", weights=path, device="cpu")
     expected = model.fit(x, y).predict_proba(x[:5])[:, 1]
-    recipe = tk.resolve_inference_profile("Similarity")
+    recipe = tk.resolve_inference_profile("DeepNW")
     for phase, kind in (("validation", "raw"), ("refit", "kv")):
         adapter = NativeTabArenaModel(
             path=str(tmp_path), name=phase, problem_type="binary", eval_metric="roc_auc",
             hyperparameters={
                 **profile_parameters(recipe), **profile_context(recipe, phase),
-                "model_name": "Similarity", "weights": str(path), "ag.max_batch_size": 3,
+                "model_name": "DeepNW", "weights": str(path), "ag.max_batch_size": 3,
             },
         )
         adapter.fit(X=x, y=y, num_gpus=0, num_cpus=1)

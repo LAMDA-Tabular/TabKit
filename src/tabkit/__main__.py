@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import list_models, load_plugin, model_info
 
-_TEMPLATES = {"similarity": "tabkit_similarity", "gated-kumo": "gated_kumo"}
+_TEMPLATES = {"deepnw": "tabkit_deepnw", "gated-kumo": "gated_kumo"}
 _SUITES = ("tabarena-lite", "tabarena-full", "beyondarena-quickstart", "beyondarena-lite", "talent")
 
 
@@ -20,7 +20,7 @@ def _checkout(parser):
 def _init_project(parser, template, destination):
     from shutil import copyfile
 
-    source = _checkout(parser) / "examples" / template.replace("-", "_")
+    source = _checkout(parser) / "examples" / "templates" / template.replace("-", "_")
     module = _TEMPLATES[template]
     if destination.exists():
         parser.error(f"{destination} already exists. Choose a new directory.")
@@ -77,7 +77,7 @@ def main(argv=None):
         command.add_argument("--plugin", action="append", default=[], help="Load a trusted installed plugin")
     init = commands.add_parser("init", help="Copy a standalone model project from the checkout")
     init.add_argument("directory", type=Path)
-    init.add_argument("--template", choices=_TEMPLATES, default="similarity")
+    init.add_argument("--template", choices=_TEMPLATES, default="deepnw")
     benchmark = commands.add_parser(
         "benchmark", allow_abbrev=False, add_help=False, help="Run a suite from the checkout",
         description="Select a suite and use --help to see its options.",

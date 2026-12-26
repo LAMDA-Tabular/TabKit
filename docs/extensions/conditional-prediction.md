@@ -92,4 +92,4 @@ with cached.prepare_context("color_intensity", given=features) as ctx:
 
 For details on weighting, quantiles and temperature, see [sampling and mixtures](../predictions.md#sampling-and-mixtures).
 
-[Runnable example](../../examples/conditional.py) | [Extensions](README.md)
+[Runnable example](../../examples/research/conditional.py) | [Extensions](README.md)
