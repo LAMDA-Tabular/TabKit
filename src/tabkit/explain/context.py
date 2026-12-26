@@ -9,34 +9,10 @@ import numpy as np
 import pandas as pd
 from sklearn.utils.validation import has_fit_parameter
 
-from ..ensemble._validation import _check_rows, _estimator_kind, _numbers
-from ..ensemble.oof import _class_order, _estimators, _fit, _rows, _targets
+from ..ensemble._validation import _check_rows, _estimator_kind
+from ..ensemble.oof import _estimators, _fit, _rows, _targets
 from ..selection import _check_support, _positions, _support_categories
-from ..task import class_probabilities
-
-
-def _score(model, query, classes, column):
-    X = deepcopy(query)
-    if classes is None:
-        result = model.predict(X)
-        _check_rows(query, result)
-        values = _numbers(result, "Predictions")
-        if values.shape != (len(query),):
-            raise ValueError("Expected one regression prediction per query.")
-        return values.astype(float)
-    order = _class_order(model, classes)
-    if len(model.classes_) != len(classes):
-        raise ValueError("Expected one distinct label per probability column.")
-    result = model.predict_proba(X)
-    _check_rows(query, result)
-    if not np.array_equal(np.asarray(model.classes_)[order], classes):
-        raise ValueError("The fitted class order changed during prediction.")
-    if isinstance(result, pd.DataFrame) and not np.array_equal(
-        result.columns, model.classes_
-    ):
-        raise ValueError("Probability columns must follow classes_.")
-    probabilities = class_probabilities(result, len(classes), rows=len(query))
-    return probabilities[:, order[column]].copy()
+from ._validation import class_column, response_values
 
 
 def context_influence(
@@ -88,17 +64,10 @@ def context_influence(
         group_ids = np.asarray(groups, dtype=object)
         if group_ids.shape != (len(X),) or pd.isna(group_ids).any():
             raise ValueError("Provide one non-missing group per support row.")
-    classes = column = None
+    classes = None
     if classification:
         classes, ids, counts = np.unique(labels, return_inverse=True, return_counts=True)
-        if class_label is None and len(classes) == 2:
-            class_label = classes[1]
-        lookup = {label: i for i, label in enumerate(classes)}
-        if class_label not in lookup:
-            raise ValueError("Specify a class_label present in the support.")
-        column = lookup[class_label]
-    elif class_label is not None:
-        raise ValueError("class_label requires classification.")
+    column = class_column(classes, class_label)
 
     rows = np.arange(len(X))
     selected = rows if positions is None else _positions(positions, len(X))
@@ -113,7 +82,7 @@ def context_influence(
         used = getattr(model, "context_indices_", None)
         if used is not None and not np.array_equal(used, np.arange(len(train))):
             raise ValueError("The estimator changed the supplied support.")
-        return _score(model, X_query, classes, column)
+        return response_values(model, X_query, classes, column)
 
     baseline = score(rows)
     missing = np.zeros(len(selected), dtype=bool)

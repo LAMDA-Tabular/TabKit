@@ -6,6 +6,8 @@ the resulting model. These examples run together on CPU without downloads.
 
 ## Review labels
 
+`tk.label_quality`, `tk.uncertainty_report` and `tk.paired_comparison` also accept the objects returned by `model.predict_distribution(X)`. Classification probabilities carry their class order. Regression metrics use the reported point prediction. For a fitted model, [`tk.analyze(model, X)`](interpretability.md#from-a-batch-to-one-prediction) shares one set of predictions across reports.
+
 ```python
 import tabkit as tk
 from sklearn.datasets import load_iris

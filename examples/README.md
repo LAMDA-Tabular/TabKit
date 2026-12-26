@@ -76,6 +76,7 @@ These scripts run on CPU by default. Change `--model` to repeat the experiment w
 python -m examples.robustness --model Kumo-Small --epsilon 0.15
 python -m examples.semi_supervised --model TabICLv2 --threshold 0.95
 python -m examples.streaming_context --model Kumo-Small
+python -m examples.bayesian_optimization --model Kumo-Small --kind ei
 ```
 
 | Experiment | What changes | What stays fixed |
@@ -83,6 +84,7 @@ python -m examples.streaming_context --model Kumo-Small
 | [Distribution shift and robustness](robustness.py) | Compare clean queries, sensor bias and a single gradient step (FGSM) using [input gradients](../docs/pytorch.md#input-gradients). | The fitted context and training statistics. Perturbations use training standard deviations. |
 | [Semi-supervised classification](semi_supervised.py) | Start with 24 labels. Refit if any pseudo-labels pass the confidence threshold. | The test split, kept separate from the unlabeled pool. |
 | [Streaming regression](streaming_context.py) | Compare fixed, recent and [nearest-neighbor contexts](../docs/inference.md#choose-support-per-query) as the feature–target relationship changes. | The query stream. Only past observations supply labels. |
+| [Bayesian optimization](bayesian_optimization.py) | Choose the next experiment by expected improvement, probability of improvement or a confidence bound. | The initial observations, candidate pool and evaluation budget. |
 
 ## Predictions and network internals
 

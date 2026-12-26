@@ -4,9 +4,12 @@ Start with a [fitted estimator](inference.md) and [check model support](models.m
 
 | Goal | Method |
 |---|---|
+| Explore a batch, then inspect a single query | [`tk.analyze`](extensions/interpretability.md#from-a-batch-to-one-prediction) |
 | Extract features for a downstream model | [`get_embeddings`](#query-embeddings) |
 | See how ensemble members contributed | [`predict_members`](#inspect-ensemble-members) |
 | Estimate quantiles, probabilities or densities | [`predict_distribution`](#regression-distributions) |
+| Rank experiments by expected improvement or uncertainty | [`acquisition_scores`](#bayesian-optimization) |
+| Test a feature given the other columns | [`conditional_randomization_test`](extensions/conditional-prediction.md#conditional-randomization) |
 | Predict different columns from one table | [`TabConditionalPredictor`](#conditional-prediction) |
 | Inspect raw scores or input gradients | [PyTorch interface](pytorch.md) |
 
@@ -47,6 +50,10 @@ with tk.inference_callback(inspect, stages="members"):
 - `members.values` is a NumPy array shaped `[members, queries, ...]`. Classification follows `members.classes`. A missing class gets zero probability or negative infinity for logits and log probabilities.
 - Regression may add a quantile or bucket axis. Check `kind` before comparing values. TabICLv2's `standardized_quantiles` use its internal scale.
 - For gradients, use [`predict_tensor(X, return_members=True)`](pytorch.md#differentiate-an-ensemble-prediction).
+
+Use `tk.member_disagreement(members)` to summarize internal members with equal weights. For classification, `.disagreement` is the Jensen–Shannon divergence in nats. Logits use a unit-temperature softmax. Its average probabilities can differ from the final prediction after pooling and calibration. For regression, `.standard_deviation` measures spread across member points. TabKit uses reported means when available and integrates quantile or bucket grids otherwise. Check `.metadata.target_space` before comparing scales. For example, Kumo-Small can expose original units while TabICLv2 exposes standardized coordinates.
+
+For a [fitted ensemble](extensions/ensemble-disagreement.md), `tk.analyze(ensemble, X).member_disagreement()` compares the fitted models with their configured weights.
 
 ### Regression metadata
 
@@ -98,10 +105,30 @@ gain = d.expected_improvement(y[:72].min(), maximize=False)
 |---|---|
 | `buckets` | The default bucket paths in TabPFN and Inpriora keep pooled probabilities and restored boundaries. Interior buckets are uniform, with half-normal tails. |
 | `quantile_grid` | Fits a distribution on the output scale. The same query obtains up to 99 evenly spaced levels by default, subject to the head's range. Adjust `grid_size` as needed. Crossed quantiles are reordered, with linear interpolation inside and exponential tails based on neighboring slopes. |
+| `mixture` | Multiple sampled contexts retain their individual distributions. Probabilities and expected improvements average over the contexts. |
 
 `d.mean` is the model's point prediction. `d.quantiles` preserves the requested order. Quantile heads, pooling member statistics and extra target or output transforms often lead to `quantile_grid`. The integrated mean `d.as_distribution().mean()` can differ from the point prediction. Interpolation affects tail probabilities and density estimates.
 
 `cdf` and `log_prob` accept a scalar, a value per row, a `[rows, points]` array or a shared `[1, points]` grid. At repeated quantiles with discrete mass, `log_prob` reports log mass. Variance and expected improvement are row-wise. The default improvement objective maximizes the target.
+
+For a threshold `t`, `d.cdf(t)` includes ties and `d.cdf(t, side="left")` excludes them. Their difference is the probability mass at `t`.
+
+### Bayesian optimization
+
+Reuse one prediction to rank candidates by different acquisition functions. Here the goal is to minimize the target. All three scores use `argmax` to select the next row.
+
+```python
+best = y[:72].min()
+ei = tk.acquisition_scores(d, kind="ei", best_f=best, maximize=False)
+pi = tk.acquisition_scores(d, kind="pi", best_f=best, maximize=False)
+ucb = tk.acquisition_scores(d, kind="ucb", kappa=2.0, maximize=False)
+next_row = X[72:][ei.argmax()]
+```
+
+- **EI** integrates the positive improvement over `best_f`. **PI** measures the probability of strictly improving on it. Both accept a scalar or one threshold per candidate, in target units.
+- **UCB** adds `kappa` standard deviations to the distribution mean for maximization or its negative for minimization. It ignores `best_f`. The predictive spread can include observation noise.
+
+These scores also accept a numerical law or a [mixture](#sampling-and-mixtures). They use the full predictive distribution on CPU. See the [five-round example](../examples/bayesian_optimization.py) for a fixed budget and candidate pool.
 
 ## Conditional prediction
 

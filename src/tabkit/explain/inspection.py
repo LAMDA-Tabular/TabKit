@@ -13,8 +13,10 @@ from numbers import Integral
 import numpy as np
 import pandas as pd
 from pandas.errors import InvalidIndexError
-from sklearn.utils import Bunch, check_random_state
-from sklearn.utils.validation import check_consistent_length
+from sklearn.utils import check_random_state
+
+from ._validation import check_targets, query_table
+from .outputs import FeatureImportance
 
 
 def _group_indices(data, columns, *, named):
@@ -72,7 +74,7 @@ def grouped_permutation_importance(
     scoring: Callable,
     n_repeats: int = 5,
     random_state=None,
-) -> Bunch:
+) -> FeatureImportance:
     """Report held-out score drops after jointly shuffling each feature group.
 
     Groups map names to DataFrame column labels or zero-based array column
@@ -87,7 +89,7 @@ def grouped_permutation_importance(
     Use an integer seed or a NumPy RandomState for reproducibility.
     The default uses NumPy's global random state.
 
-    Returns a Bunch with group_names in input order, baseline_score,
+    Returns a FeatureImportance with group_names in input order, baseline_score,
     importances of shape (n_groups, n_repeats), and the per-group
     importances_mean and importances_std. Score drops may be negative.
     """
@@ -101,21 +103,9 @@ def grouped_permutation_importance(
         or n_repeats < 1
     ):
         raise ValueError("n_repeats must be a positive integer.")
-    named = isinstance(X, pd.DataFrame)
-    data = X if named else np.asarray(X)
-    if data.ndim != 2 or not all(data.shape):
-        raise ValueError("X must be a nonempty two-dimensional table.")
-    if y is None:
-        raise ValueError("y must contain the held-out targets.")
-    check_consistent_length(data, y)
-    if (
-        named
-        and isinstance(y, (pd.Series, pd.DataFrame))
-        and not data.index.equals(y.index)
-    ):
-        raise ValueError("X and y must have the same index in the same row order.")
-    if named and not data.columns.is_unique:
-        raise ValueError("X must have unique column labels.")
+    data = query_table(X)
+    check_targets(data, y)
+    named = isinstance(data, pd.DataFrame)
 
     group_names = tuple(groups)
     positions = [
@@ -148,7 +138,7 @@ def grouped_permutation_importance(
     # Center before scaling the spread to retain differences between close drops.
     midpoint = importances.min(axis=1) / 2 + importances.max(axis=1) / 2
     centered = (importances - midpoint[:, None]) / scale[:, None]
-    return Bunch(
+    return FeatureImportance(
         group_names=group_names,
         baseline_score=baseline,
         importances=importances,

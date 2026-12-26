@@ -1,9 +1,15 @@
-"""Row-wise disagreement across fitted models, before any external calibration."""
+"""Row-wise disagreement across fitted models or aligned internal members."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
-from scipy.special import entr
+from scipy.special import entr, softmax
+
+from ..callbacks import MemberOutput
+from ..distributions import PredictiveDistribution
+from ..modeling_outputs import OutputMetadata
+from ..task import class_probabilities
+from ._validation import _normalize_weights
 
 
 @dataclass(frozen=True)
@@ -28,6 +34,67 @@ class RegressionDisagreement:
     variance: np.ndarray
     standard_deviation: np.ndarray
     member_predictions: np.ndarray | None
+    metadata: OutputMetadata | None = None
+
+
+def _member_points(values, kind, metadata):
+    """Reduce one regression grid to a point on its own target scale."""
+    if kind == "mean":
+        return values
+    if kind == "mean_and_quantiles":
+        return values[:, 0]
+    if kind == "quantiles" and metadata is not None and metadata.levels is not None:
+        if values.shape[-1] == 1:
+            return values[:, 0]
+        return PredictiveDistribution.from_quantiles(metadata.levels, values).mean()
+    if kind in ("bucket_logits", "log_bucket_probabilities", "bucket_probabilities"):
+        if metadata is not None and metadata.borders is not None:
+            if kind != "bucket_probabilities":
+                values = softmax(values, axis=-1)
+            return PredictiveDistribution.from_buckets(metadata.borders, values).mean()
+    raise ValueError(f"Cannot interpret {kind} without a supported member grid.")
+
+
+def member_disagreement(members: MemberOutput, *, return_members=False):
+    """Compare aligned pre-pooling members with equal weights.
+
+    Classification uses the Jensen-Shannon divergence of probabilities or
+    unit-temperature softmax scores. Regression uses the population spread of
+    member points in the coordinates indicated by the returned metadata.
+    """
+    if not isinstance(return_members, (bool, np.bool_)):
+        raise TypeError("return_members must be a boolean.")
+    if not isinstance(members, MemberOutput):
+        raise TypeError("Pass a MemberOutput from predict_members().")
+    values = np.asarray(members.values)
+    if values.ndim < 2 or not all(values.shape):
+        raise ValueError("Expected nonempty member and query axes.")
+    count, rows = values.shape[:2]
+    weights = _normalize_weights(None, count)
+    if members.classes is not None:
+        if values.ndim != 3 or members.kind not in ("logits", "log_probabilities", "probabilities"):
+            raise ValueError("Expected member class scores.")
+
+        def probabilities():
+            for weight, scores in zip(weights, values):
+                if members.kind != "probabilities":
+                    scores = softmax(scores.astype(float), axis=-1)
+                yield weight, class_probabilities(scores, len(members.classes), rows=rows)
+
+        return _classification(probabilities(), rows, members.classes, weights, return_members)
+
+    def points():
+        kind = members.kind.removeprefix("standardized_")
+        if values.ndim != (2 if kind == "mean" else 3):
+            raise ValueError(f"Member dimensions are inconsistent with {members.kind}.")
+        for weight, scores in zip(weights, values):
+            result = _member_points(scores.astype(float), kind, members.metadata)
+            if result.shape != (rows,) or not np.isfinite(result).all():
+                raise ValueError("Expected one finite point per query and member.")
+            yield weight, result
+
+    report = _regression(points(), rows, weights, return_members)
+    return replace(report, metadata=members.metadata)
 
 
 def _classification(outputs, rows, classes, weights, return_members):

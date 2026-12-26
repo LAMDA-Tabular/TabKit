@@ -12,6 +12,8 @@ Choose an application below. Each guide includes a runnable example and explains
 | Balance a context and restore training class priors | [Imbalanced classification](imbalanced-classification.md) | A labeled training table and a cloneable probability classifier |
 | Enforce monotone feature effects | [Monotone prediction](monotone.md) | A cloneable binary probability classifier or point regressor |
 | Construct prediction sets or intervals | [Conformal prediction](conformal-prediction.md) | A fitted model and separate calibration rows |
+| Test a feature given the other columns | [Conditional randomization](conditional-prediction.md#conditional-randomization) | Held-out rows, a conditional sampler and a fixed statistic |
+| Rank the next experiments to run | [Bayesian optimization](../predictions.md#bayesian-optimization) | A regression distribution and candidate rows |
 | Adjust a binary decision threshold | [Binary classification](binary-decision-threshold.md) | A fitted classifier and a fixed cutoff or validation labels |
 | Tune per-class decisions for macro F1 | [Multiclass classification](multiclass-decision-threshold.md) | A fitted probability classifier and validation rows or out-of-fold predictions |
 | Predict more classes than a model supports | [Many-class classification](many-class.md) | A cloneable classifier with `predict_proba` |
@@ -22,7 +24,7 @@ Choose an application below. Each guide includes a runnable example and explains
 
 | Goal | Guide | Start with |
 |---|---|---|
-| Select features or explain predictions | [Interpretability](interpretability.md) | Development data or a fitted estimator and background rows |
+| Analyze a batch or explain a single prediction | [Interpretability](interpretability.md) | A fitted estimator and query rows, plus background rows for Shapley values |
 | Measure reliance on related features | [Grouped permutation importance](grouped-permutation-importance.md) | Feature groups and labeled evaluation rows |
 | Impute values, rank outliers or generate mixed data | [Unsupervised learning](unsupervised.md) | A reference table and column predictors |
 | Generate numerical rows for each class | [TabEBM](tabebm.md) | A classifier with differentiable binary logits |

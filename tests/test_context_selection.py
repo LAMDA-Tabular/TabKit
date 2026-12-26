@@ -171,6 +171,12 @@ def test_context_ensemble_replays_independent_fits(tiny_weights, tmp_path, task)
         dist = model.predict_distribution(q, grid_size=7)
         np.testing.assert_allclose(dist.mean, expected, atol=1e-5)
         assert np.all(np.diff(dist.quantiles, axis=-1) >= 0)
+        assert dist.distribution_kind == "mixture"
+        laws = [part.predict_distribution(q, grid_size=7) for part in model.context_estimators_]
+        np.testing.assert_allclose(
+            tk.acquisition_scores(dist, best_f=10),
+            np.mean([p.expected_improvement(10) for p in laws], axis=0),
+        )
     model.save_fitted(tmp_path / "snapshot.pt")
     restored = tk.AutoModel.load_fitted(tmp_path / "snapshot.pt", trusted=True)
     np.testing.assert_allclose(predict(restored), expected)

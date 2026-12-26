@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from ..ensemble.oof import OOFResult
+from ..task import ClassificationPrediction
 from ._outputs import _absolute_errors, _index, _outputs
 from ._validation import label_vector
 
@@ -87,13 +88,13 @@ def _check_group_folds(codes, *predictions):
 
 
 def _paired_outputs(y_true, first, second, classes, metric):
-    # OOF results declare their own column order. Only raw arrays need it supplied.
-    y, a, labels, ids = _outputs(
-        y_true, first, None if isinstance(first, OOFResult) else classes
-    )
-    _, b, other, _ = _outputs(
-        y_true, second, None if isinstance(second, OOFResult) else classes
-    )
+    # Apply the comparison order only after reading each model's own class order.
+    def read(prediction):
+        ordered = isinstance(prediction, (OOFResult, ClassificationPrediction))
+        return _outputs(y_true, prediction, None if ordered else classes)
+
+    y, a, labels, ids = read(first)
+    _, b, other, _ = read(second)
     if (labels is None) != (other is None):
         raise ValueError("Both predictions must describe the same task.")
     if labels is None:

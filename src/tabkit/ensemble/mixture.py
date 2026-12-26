@@ -48,7 +48,7 @@ def mix_distributions(predictions, *, weights=None):
             raise TypeError(
                 "Mix only classification distributions or only regression distributions"
             )
-    if len({len(d.x) for _, d in components}) != 1:
+    if len({len(d) for _, d in components}) != 1:
         raise ValueError("Predictions must cover the same query rows")
     return RegressionMixture(tuple(components))
 
@@ -58,10 +58,29 @@ class RegressionMixture:
     """Mixture of numerical laws, preserving their own knots, atoms and tails."""
 
     components: tuple[tuple[float, PredictiveDistribution], ...]
-    distribution_kind = "mixture"
+    kind = distribution_kind = "mixture"
 
-    def cdf(self, y):
-        return sum(w * d.cdf(y) for w, d in self.components)
+    def __len__(self):
+        return len(self.components[0][1])
+
+    def _slice_rows(self, rows):
+        return RegressionMixture(tuple((w, d._slice_rows(rows)) for w, d in self.components))
+
+    @classmethod
+    def concatenate(cls, parts):
+        """Join batches of the same mixture without fitting a new quantile grid."""
+        if any(not isinstance(d, cls) for d in parts):
+            raise ValueError("Inconsistent distribution types across query batches")
+        combined = []
+        for group in zip(*(part.components for part in parts), strict=True):
+            weights, laws = zip(*group)
+            if len(set(weights)) != 1:
+                raise ValueError("Inconsistent mixture weights across query batches")
+            combined.append((weights[0], PredictiveDistribution.concatenate(laws)))
+        return cls(tuple(combined))
+
+    def cdf(self, y, *, side="right"):
+        return sum(w * d.cdf(y, side=side) for w, d in self.components)
 
     def quantile(self, level):
         """Invert the pooled CDF between the outermost component quantiles."""
@@ -93,7 +112,7 @@ class RegressionMixture:
         weights, laws = zip(*self.components)
         if len(laws) == 1:
             return laws[0].sample(n, random_state=rng, temperature=temperature)
-        out = np.empty((n, len(laws[0].x)))
+        out = np.empty((n, len(self)))
         selected = rng.choice(len(laws), size=out.shape, p=weights)
         for i, law in enumerate(laws):
             mask = selected == i
@@ -112,4 +131,10 @@ class RegressionMixture:
     def expected_improvement(self, best_f, *, maximize=True):
         return sum(
             w * d.expected_improvement(best_f, maximize=maximize) for w, d in self.components
+        )
+
+    def probability_of_improvement(self, best_f, *, maximize=True):
+        return sum(
+            w * d.probability_of_improvement(best_f, maximize=maximize)
+            for w, d in self.components
         )

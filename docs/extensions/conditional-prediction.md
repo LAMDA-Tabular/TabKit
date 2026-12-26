@@ -44,6 +44,41 @@ print(pool.mean(), pool.sample(5, random_state=42).shape)  # Five draws for each
   align by label. Numerical mixtures retain the individual distributions.
   Samples have shape `(draws, rows)`.
 
+## Conditional randomization
+
+Does alcohol content help predict the cultivar after accounting for the other measurements?
+Continue with the Wine split above. Fit the classifier on the training rows and
+estimate the conditional distribution of alcohol using only the measurements.
+
+```python
+X = reference.drop(columns="cultivar")
+query = test.drop(columns="cultivar")
+model = tk.AutoModel.from_name("Kumo-Small", task="classification", device="cpu")
+model.fit(X, reference.cultivar)
+features = tk.TabConditionalPredictor.from_name("Kumo-Small", X, device="cpu")
+law = features.predict_distribution(query, target="alcohol")
+
+def statistic(alcohol):
+    pred = model.predict_distribution(query.assign(alcohol=alcohol))
+    return pred.log_prob(test.cultivar).mean()
+
+result = tk.conditional_randomization_test(
+    query.alcohol, law, statistic, n_resamples=99, random_state=42
+)
+print(result.statistic, result.pvalue, result.null_distribution.shape)
+```
+
+The statistic receives a one-dimensional array in evaluation row order. Keep
+other columns, labels and the fitted predictor fixed. Use `alternative="greater"`
+for a score or `"less"` for a loss. With B draws the p-value is
+`(1 + number of equally or more extreme draws) / (B + 1)`.
+
+This test is approximate with a learned feature distribution. Its calibration
+depends on whether the observed and resampled columns are exchangeable under
+the null. TabKit distributions draw independently across rows. For a known
+conditional law or dependent rows, pass a function `sampler(rng)` in place of
+`law` that draws the entire column jointly. Use a separate evaluation split.
+
 ## Reuse a context
 
 When the target and conditioning columns stay fixed, prepare the context once and reuse it for later batches. Continue with the Wine data above.

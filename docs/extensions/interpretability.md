@@ -1,8 +1,50 @@
 # Interpretability
 
-Use [`tabkit.explain`](../../src/tabkit/explain/) for feature selection, partial dependence, Shapley values and [grouped permutation importance](grouped-permutation-importance.md). Use [attention readouts](#attention-to-support-rows) to inspect the relationship between queries and support rows.
+Use `tk.analyze` to explore one fitted model and a batch of queries. The individual functions live in [`tabkit.explain`](../../src/tabkit/explain/). Code using the old `tabkit.interpretability` imports should switch to `tabkit.explain`.
 
 For plotting, shapiq and SHAP, run `python -m pip install 'tfmkit[interpretability]'`. Feature selection and decoder weight extraction work with the base package and the model's dependencies.
+
+## From a batch to one prediction
+
+This example uses [Kumo-Small](README.md#run-the-examples) on CPU. Which feature group matters most on the held-out rows? How does the probability of class 2 change for one flower?
+
+```python
+import tabkit as tk
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+
+X, y = load_iris(return_X_y=True, as_frame=True)
+train, query, labels, truth = train_test_split(X, y, stratify=y, random_state=42)
+model = tk.AutoModel.from_name(
+    "Kumo-Small", task="classification", device="cpu", num_estimators=2, cache_context=True
+).fit(train, labels)
+
+batch = tk.analyze(model, query, class_label=2)
+print(batch.uncertainty(truth).metrics)
+print(batch.label_quality(truth).nsmallest(3, "quality"))
+groups = {"sepal": X.columns[:2], "petal": X.columns[2:]}
+print(batch.feature_importance(truth, groups=groups, random_state=7).to_frame())
+
+row = batch.row(0)
+print(row.predictions.probabilities)
+curve = row.feature_response("petal length (cm)", values=[2.5, 4.0, 5.5])
+print(curve.to_frame())
+print(row.support_attention(top_k=3))
+```
+
+`row(i)` uses zero-based positions. In support rankings and deletion reports, `query_position` refers to the original batch and `context_position` to the fit table. Address features by label for DataFrames and by position for arrays. Use the original `class_label` for curves, Shapley values and support deletions. Binary classifiers default to `classes_[1]`. Select a label for multiclass effects and omit it for regression. Metrics and permutation importance evaluate the whole prediction.
+
+| Request | Result and cost |
+|---|---|
+| `batch.predictions`, `batch.uncertainty(truth)`, `batch.label_quality(truth)` | Share one prediction. Point-only regressors return a vector. [Reports](prediction-tools.md) use original target units. |
+| `batch.members()`, `batch.member_disagreement()` | Share a member readout. Call `members()` first to reuse its final class probabilities. See [member scales](../predictions.md#inspect-ensemble-members). |
+| `batch.embeddings(layer=-1)`, `batch.attention(layer="last_icl")` | Each distinct readout can require a forward pass. Attention has one column per support row. Use a small query batch. |
+| `batch.feature_importance(truth)` | [Permutation score drops](grouped-permutation-importance.md) for individual columns or groups. Defaults to negative log loss or negative MAE. Each repeat scores one shuffled batch per group. |
+| `batch.partial_dependence(feature)` | One prediction request per grid value. Inspect `.average` and `.individual` or call `.plot(individual=True)`. |
+| `row.feature_effects(background=train, budget=16)` | First-order Shapley values via shapiq. Use `.to_frame()` or `.to_shap()`. `shapley()` is an alias. |
+| `row.context_influence(train, labels, positions=[0, 2])` | [Support deletions](context-tools.md#explain-individual-support-rows) fit fresh clones for the baseline and each valid deletion. Attention weights alone do not measure this change. |
+
+Creating the analysis copies the query table. It computes predictions and readouts on demand. Selecting a row reuses available batch results. Perturbations and refits run each time. Keep the model fixed, treat returned arrays as read-only and call `batch.clear_cache()` to release cached results. Start a new analysis after refitting.
 
 ## Feature selection, partial dependence and Shapley values
 
@@ -24,13 +66,13 @@ selected = feature_selection(base, dev, labels, 2, cv=3)
 print(selected.selected_names, selected.baseline_score_mean, selected.selected_score_mean)
 
 model = base.fit(dev, labels)
-display = partial_dependence_plots(model, dev, [2], target_class=1, kind="both")
-explainer = get_shapiq_explainer(model, dev, class_index=1)
+display = partial_dependence_plots(model, dev, [2], class_label=1, kind="both")
+explainer = get_shapiq_explainer(model, dev, class_label=1)
 explanation = shapiq_to_shap_explanation(explainer, query.iloc[:2], budget=16)
 print(explanation.values, explanation.base_values)
 
 interactions = get_shapiq_explainer(
-    model, dev, index="k-SII", max_order=2, class_index=1,
+    model, dev, index="k-SII", max_order=2, class_label=1,
 )
 print(interactions.explain(x=query.iloc[0].to_numpy(), budget=16)[(2, 3)])
 ```
@@ -38,8 +80,8 @@ print(interactions.explain(x=query.iloc[0].to_numpy(), budget=16)[(2, 3)])
 | Method | How to read the result |
 |---|---|
 | Feature selection | The same folds select features and report scores. Use a separate holdout or nested cross-validation to estimate performance. For custom folds, use disjoint nonnegative positions or full-length Boolean masks. |
-| Partial dependence | Curves average over rows. Use `kind="both"` to include individual curves. For multiclass plots, `target_class` is a label. Binary plots use the second fitted label. |
-| Shapley values | Keep numerical columns in fitted order. `class_index` is a position in `classes_`. It defaults to 1 for binary tasks. Supply it for multiclass tasks and omit it for regression. |
+| Partial dependence | The sklearn plotting helper uses the second fitted binary label. Use `tabkit.explain.partial_dependence` for numerical results or either binary label. |
+| Shapley values | Keep finite numerical columns in fitted order. Use `class_label` even for integer labels. The lower-level shapiq helper also accepts `class_index` as a position in `classes_`. |
 
 Feature selection fits many clones on column subsets. Start with one ensemble member. Exact Shapley enumeration costs 2ⁿ evaluations for n features. Use the SHAP bridge for first-order values and shapiq for higher-order interactions.
 

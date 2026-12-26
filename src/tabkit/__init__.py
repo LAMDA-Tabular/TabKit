@@ -12,6 +12,7 @@ except PackageNotFoundError:
 
 
 _MODULES = {
+    "analysis": ("PredictionAnalysis", "analyze"),
     "plugins": ("list_plugins", "load_plugin", "register_variant"),
     "auto": (
         "AutoConfig",
@@ -27,17 +28,18 @@ _MODULES = {
     "compilation": ("CompileConfig",),
     "callbacks": ("inference_callback", "InferenceEvent", "MemberOutput"),
     "diagnostics": ("record_inference",),
-    "distributions": ("PredictiveDistribution",),
+    "distributions": ("PredictiveDistribution", "acquisition_scores"),
     "distillation": ("distill",),
     "explain": ("context_influence",),
     "uncertainty": (
+        "ConditionalRandomizationResult", "conditional_randomization_test",
         "PairedComparison", "UncertaintyReport", "label_quality",
         "paired_comparison", "uncertainty_report",
     ),
     "ensemble": (
         "CalibratedClassifier", "PriorCorrectionClassifier",
         "OOFClassifierEnsemble", "OOFRegressorEnsemble",
-        "OOFResult", "ProbabilityCalibrator", "mix_distributions", "oof_predict",
+        "OOFResult", "ProbabilityCalibrator", "member_disagreement", "mix_distributions", "oof_predict",
     ),
     "conditional": ("TabConditionalPredictor",),
     "monotone": ("MonotoneClassifier", "MonotoneRegressor"),

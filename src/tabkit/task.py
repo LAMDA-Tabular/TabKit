@@ -1,6 +1,7 @@
 """Public task and prediction objects, plus schema checks shared by the families."""
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -16,6 +17,9 @@ from .distributions import (
     tempered_probabilities,
 )
 from .tab_tensor import TabTensor, is_cuda_table
+
+if TYPE_CHECKING:
+    from .ensemble.mixture import RegressionMixture
 
 
 @dataclass(frozen=True)
@@ -313,7 +317,7 @@ class RegressionPrediction:
     mean: np.ndarray
     quantiles: np.ndarray
     levels: tuple[float, ...]
-    distribution: PredictiveDistribution | None = field(default=None, repr=False)
+    distribution: "PredictiveDistribution | RegressionMixture | None" = field(default=None, repr=False)
 
     def __post_init__(self):
         if self.mean.ndim != 1 or self.quantiles.shape != (
@@ -323,7 +327,7 @@ class RegressionPrediction:
             raise ValueError(
                 "Expected a mean per row and one column per quantile level"
             )
-        if self.distribution is not None and len(self.distribution.x) != len(self.mean):
+        if self.distribution is not None and len(self.distribution) != len(self.mean):
             raise ValueError("Expected one distribution per prediction row")
 
     @classmethod
@@ -381,8 +385,8 @@ class RegressionPrediction:
         result[:, ~known] = self.as_distribution().quantile(q[~known])
         return result
 
-    def cdf(self, y):
-        return self.as_distribution().cdf(y)
+    def cdf(self, y, *, side="right"):
+        return self.as_distribution().cdf(y, side=side)
 
     def log_prob(self, y):
         return self.as_distribution().log_prob(y)
@@ -395,6 +399,9 @@ class RegressionPrediction:
 
     def expected_improvement(self, best_f, *, maximize=True):
         return self.as_distribution().expected_improvement(best_f, maximize=maximize)
+
+    def probability_of_improvement(self, best_f, *, maximize=True):
+        return self.as_distribution().probability_of_improvement(best_f, maximize=maximize)
 
     def interval(self, lower=0.1, upper=0.9):
         if lower >= upper:
@@ -414,10 +421,12 @@ def concatenate_predictions(parts):
             np.concatenate([p.probabilities for p in parts]), first.classes
         )
     if isinstance(first, RegressionPrediction):
+        laws = [p.distribution for p in parts]
+        law = None if any(d is None for d in laws) else first.distribution.concatenate(laws)
         return RegressionPrediction(
             np.concatenate([p.mean for p in parts]),
             np.concatenate([p.quantiles for p in parts]),
             first.levels,
-            PredictiveDistribution.concatenate([p.distribution for p in parts]),
+            law,
         )
     return np.concatenate(parts)

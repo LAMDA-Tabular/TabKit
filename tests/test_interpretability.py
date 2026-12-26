@@ -391,17 +391,6 @@ def test_named_multiclass_plot_and_bad_projection(data):
         )
 
 
-def test_legacy_imports_share_the_explain_api():
-    from tabkit import explain, interpretability
-    from tabkit.interpretability import decoder, inspection, shapley
-
-    for module in (interpretability, decoder, inspection, shapley):
-        for name in module.__all__:
-            assert getattr(module, name) is getattr(explain, name)
-    assert explain.grouped_permutation_importance is not None
-    assert inspection.FeatureSelectionResult is explain.FeatureSelectionResult
-
-
 def test_refit_tracks_class_label_when_feature_subset_changes_order(data):
     pytest.importorskip("shapiq")
 

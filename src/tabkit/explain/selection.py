@@ -13,6 +13,8 @@ from sklearn.base import is_classifier
 from sklearn.feature_selection import SequentialFeatureSelector
 from sklearn.model_selection import check_cv, cross_val_score
 
+from ._validation import check_targets, query_table
+
 
 @dataclass(frozen=True)
 class FeatureSelectionResult:
@@ -24,6 +26,13 @@ class FeatureSelectionResult:
     baseline_score_std: float
     selected_score_mean: float
     selected_score_std: float
+
+    def to_frame(self):
+        """Return the selected feature positions and their original column labels."""
+        data = {"position": self.selected_indices}
+        if self.selected_names is not None:
+            data["feature"] = self.selected_names
+        return pd.DataFrame(data)
 
 
 def _positions(index, size):
@@ -57,14 +66,13 @@ def feature_selection(
     n_jobs=None,
 ):
     """Compare all and selected features on identical folds of development data."""
-    if isinstance(X, pd.DataFrame):
-        if isinstance(y, pd.Series) and not X.index.equals(y.index):
-            raise ValueError("Target index must match X.")
-        if feature_names is None:
-            feature_names = list(X.columns)
-    values = np.asarray(X)
-    if values.ndim != 2 or np.shape(y) != (len(values),):
+    X = query_table(X)
+    if np.shape(y) != (len(X),):
         raise ValueError("Use a table and one target per row.")
+    check_targets(X, y)
+    if isinstance(X, pd.DataFrame) and feature_names is None:
+        feature_names = list(X.columns)
+    values = np.asarray(X)
     if feature_names is not None and (
         len(feature_names) != values.shape[1] or not pd.Index(feature_names).is_unique
     ):

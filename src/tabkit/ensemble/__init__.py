@@ -2,7 +2,7 @@
 
 from .adaptive import AdaptivePrediction
 from .calibration import CalibratedClassifier, ProbabilityCalibrator
-from .disagreement import ClassificationDisagreement, RegressionDisagreement
+from .disagreement import ClassificationDisagreement, RegressionDisagreement, member_disagreement
 from .fitted import FittedClassifierEnsemble, FittedRegressorEnsemble
 from .mixture import mix_distributions
 from .oof import OOFClassifierEnsemble, OOFRegressorEnsemble, OOFResult, oof_predict
@@ -23,6 +23,7 @@ __all__ = [
     "PriorCorrectionClassifier",
     "RegressionDisagreement",
     "learn_ensemble_weights",
+    "member_disagreement",
     "mix_distributions",
     "oof_predict",
 ]

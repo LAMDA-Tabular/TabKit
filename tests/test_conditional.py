@@ -8,6 +8,40 @@ import torch
 import tabkit as tk
 
 
+def test_conditional_randomization_uses_an_observed_rank_and_counts_ties():
+    draws = iter([[1, 0], [1, 1], [0, 0]])
+    result = tk.conditional_randomization_test(
+        [1, 0], lambda rng: next(draws), np.sum, n_resamples=3
+    )
+    assert result.statistic == 1 and result.pvalue == 3 / 4
+    np.testing.assert_array_equal(result.null_distribution, [1, 2, 0])
+    with pytest.raises(ValueError, match="per evaluation row"):
+        tk.conditional_randomization_test([1, 0], lambda rng: [1], np.sum)
+    with pytest.raises(ValueError, match="finite scalar"):
+        tk.conditional_randomization_test([1, 0], lambda rng: [1, 0], lambda v: np.nan)
+
+
+def test_resample_categorical_column_without_refitting_or_changing_labels():
+    conditional = tk.ClassificationPrediction(
+        np.array([[0.5, 0.5], [1, 0]]), np.array(["red", "blue"])
+    )
+    observed = pd.Series(["red", "blue"], index=[11, 4])
+
+    def statistic(values):
+        assert set(values) <= {"red", "blue"}
+        return np.sum(values == "red")
+
+    def run():
+        return tk.conditional_randomization_test(
+            observed, conditional, statistic, n_resamples=12, alternative="less", random_state=42
+        )
+
+    result = run()
+    np.testing.assert_array_equal(result.null_distribution, run().null_distribution)
+    assert result.pvalue == (1 + (result.null_distribution <= 1).sum()) / 13
+    assert observed.tolist() == ["red", "blue"]
+
+
 def test_categorical_distribution_aligns_original_labels_and_samples_by_row():
     a = tk.ClassificationPrediction(np.array([[1, 0], [0.1, 0.9]]), np.array(["b", "a"]))
     b = tk.ClassificationPrediction(np.array([[1, 0], [0, 1]]), np.array(["a", "c"]))

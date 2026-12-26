@@ -79,7 +79,7 @@ class ContextEnsemble(TabInference):
         predictions = [table.predict_distribution(frame, levels) for table in self.tables]
         law = mix_distributions(predictions)
         mean = np.mean([p.mean for p in predictions], axis=0)
-        return RegressionPrediction(mean, law.quantile(levels), levels)
+        return RegressionPrediction(mean, law.quantile(levels), levels, distribution=law)
 
     def predict_tensor(self, frame, *, logits=False, members=False, embeddings=False):
         if members or logits:

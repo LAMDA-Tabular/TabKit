@@ -53,6 +53,43 @@ def _divide(a, b):
     )
 
 
+def _incumbent(best_f, rows):
+    best = np.broadcast_to(np.asarray(best_f, dtype=float), (rows,))
+    if not np.isfinite(best).all():
+        raise ValueError("best_f must be finite")
+    return best
+
+
+def acquisition_scores(prediction, *, kind="ei", best_f=None, maximize=True, kappa=2.0):
+    """Score candidates from one regression prediction. Higher scores always win.
+
+    EI and PI use a scalar or per-row incumbent in original target units.
+    UCB scores the signed distribution mean plus kappa standard deviations.
+    """
+    if not isinstance(maximize, (bool, np.bool_)):
+        raise ValueError("maximize must be a boolean")
+    if kind not in ("ei", "pi", "ucb"):
+        raise ValueError("kind must be 'ei', 'pi' or 'ucb'")
+    # A reported point prediction can differ from the integrated mean.
+    law = prediction.as_distribution() if hasattr(prediction, "as_distribution") else prediction
+    if kind in ("ei", "pi"):
+        method = "expected_improvement" if kind == "ei" else "probability_of_improvement"
+        score = getattr(law, method, None)
+        if not callable(score):
+            raise TypeError(f"{kind} requires a regression distribution with {method}()")
+        if best_f is None:
+            raise ValueError(f"{kind} requires best_f")
+        return score(best_f, maximize=maximize)
+    if not all(callable(getattr(law, name, None)) for name in ("mean", "variance")):
+        raise TypeError("ucb requires a regression distribution with mean() and variance()")
+    if (
+        not isinstance(kappa, Real) or isinstance(kappa, bool)
+        or not np.isfinite(kappa) or kappa < 0
+    ):
+        raise ValueError("kappa must be finite and nonnegative")
+    return (1 if maximize else -1) * law.mean() + kappa * np.sqrt(law.variance())
+
+
 @dataclass(frozen=True)
 class PredictiveDistribution:
     """Piecewise uniform interiors with exponential or half-normal outer tails.
@@ -65,6 +102,13 @@ class PredictiveDistribution:
     x: np.ndarray
     p: np.ndarray
     scales: np.ndarray
+
+    def __len__(self):
+        return len(self.x)
+
+    def _slice_rows(self, rows):
+        """Keep a row slice without re-interpolating the law."""
+        return replace(self, x=self.x[rows], p=self.p[rows], scales=self.scales[rows])
 
     @classmethod
     def from_quantiles(cls, levels, values):
@@ -205,15 +249,14 @@ class PredictiveDistribution:
                 q = q.clip(np.finfo(float).tiny, np.nextafter(1.0, 0.0))
         return law._inverse(q).T
 
-    def _evaluate(self, y, *, log_prob):
+    def _evaluate(self, y, *, log_prob, side="right", upper_tail=False):
         y = np.asarray(y, dtype=float)
         if not np.isfinite(y).all():
             raise ValueError("Expected finite values shaped [rows] or [rows, points]")
         y, squeeze = row_values(y, len(self.x))
-        idx = search_rows(self.x, y, "right")
+        idx = search_rows(self.x, y, side)
         a, b, pa, pb = self._neighbors(idx)
         density = _divide(pb - pa, b - a)
-        out = pa + (y - a) * density
         if log_prob:
             with np.errstate(divide="ignore"):
                 out = np.log(density)
@@ -226,9 +269,15 @@ class PredictiveDistribution:
                 (idx == self.x.shape[1]) & (self.scales[:, 1:] == 0), 1, pa
             )
             atom = np.where(idx > first, upper - lower, 0)
+        elif upper_tail:
+            out = (1 - pb) + (b - y) * density
+        else:
+            out = pa + (y - a) * density
         for sign, edge, mass, scale in self._tails():
             distance = sign * (y - edge[:, None])
-            outside = distance > 0 if sign < 0 else distance >= 0
+            # At a collapsed tail the boundary itself carries probability mass.
+            include_edge = (sign < 0) == (side == "left")
+            outside = distance >= 0 if include_edge else distance > 0
             i, j = np.where(outside)
             s = scale[i]
             z = _divide(distance[i, j], s)
@@ -242,15 +291,26 @@ class PredictiveDistribution:
             else:
                 tail = 2 * ndtr(-z) if self.kind == "buckets" else np.exp(-z)
                 tail *= np.where(s > 0, mass[i], 0)
-                out[i, j] = tail if sign < 0 else 1 - tail
+                out[i, j] = tail if (sign > 0) == upper_tail else 1 - tail
         if log_prob:
             out[atom > 0] = np.log(atom[atom > 0])
             # A mixture must not add a continuous density to a point mass.
             return (out[:, 0], atom[:, 0] > 0) if squeeze else (out, atom > 0)
         return out[:, 0] if squeeze else out
 
-    def cdf(self, y):
-        return self._evaluate(y, log_prob=False)
+    def cdf(self, y, *, side="right"):
+        """Return P(Y <= y) on the right or P(Y < y) on the left."""
+        if side not in ("left", "right"):
+            raise ValueError("side must be 'left' or 'right'")
+        return self._evaluate(y, log_prob=False, side=side)
+
+    def probability_of_improvement(self, best_f, *, maximize=True):
+        """Probability of strictly beating the incumbent, excluding ties."""
+        best = _incumbent(best_f, len(self))
+        if not maximize:
+            return self.cdf(best, side="left")
+        # Evaluate the upper tail directly when 1 - cdf would round to zero.
+        return self._evaluate(best, log_prob=False, upper_tail=True)
 
     def log_prob(self, y):
         """Log density, or log point mass for a tied or constant prediction."""
@@ -287,9 +347,7 @@ class PredictiveDistribution:
 
     def expected_improvement(self, best_f, *, maximize=True):
         """Integrate positive improvement over a scalar or per-row incumbent."""
-        best = np.broadcast_to(np.asarray(best_f, dtype=float), (len(self.x),))
-        if not np.isfinite(best).all():
-            raise ValueError("best_f must be finite")
+        best = _incumbent(best_f, len(self))
         direction = 1 if maximize else -1
         a, b = self.x[:, :-1], self.x[:, 1:]
         lo, hi = (a, b) if maximize else (b, a)

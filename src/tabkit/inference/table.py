@@ -225,10 +225,14 @@ class TabInference:
             point=point, levels=levels,
         )
 
+    @property
+    def default_attention_layer(self):
+        layers = getattr(self.head, "attention_readouts", {})
+        return "decoder" if "decoder" in layers else "last_icl"
+
     def attention_readout(self, frame, *, layer, average):
         if layer is None:
-            layers = getattr(self.head, "attention_readouts", {})
-            layer = "decoder" if "decoder" in layers else "last_icl"
+            layer = self.default_attention_layer
         if layer == "decoder" and self.task != "classification":
             raise ValueError("A classifier is required for decoder readout")
         if self.context is None:

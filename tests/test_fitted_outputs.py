@@ -61,6 +61,49 @@ def test_quantile_interpolation_crossings_and_point_masses():
         tk.PredictiveDistribution.from_buckets([0, 1, 2], [[0, 0]])
 
 
+def test_improvement_excludes_ties_and_keeps_small_tail_probabilities():
+    law = tk.PredictiveDistribution.from_quantiles(
+        [0.2, 0.4, 0.6, 0.8], [[-1, 0, 0, 1], [1, 1, 1, 1], [1, 1, 2, 3]]
+    )
+    best = np.array([0, 1, 1])
+    np.testing.assert_allclose(law.cdf(best), [0.6, 1, 0.4])
+    np.testing.assert_allclose(law.cdf(best, side="left"), [0.4, 0, 0])
+    np.testing.assert_allclose(law.probability_of_improvement(best), [0.4, 0, 0.6])
+    np.testing.assert_allclose(
+        tk.acquisition_scores(law, kind="pi", best_f=best, maximize=False), [0.4, 0, 0]
+    )
+    assert law.cdf(51)[0] == 1
+    np.testing.assert_allclose(law.probability_of_improvement(51)[0], 0.2 * np.exp(-50))
+    with pytest.raises(ValueError, match="best_f"):
+        tk.acquisition_scores(law, kind="ei")
+    with pytest.raises(ValueError, match="kappa"):
+        tk.acquisition_scores(law, kind="ucb", kappa=-1)
+    categorical = tk.ClassificationPrediction(np.array([[0.2, 0.8]]), np.array([0, 1]))
+    with pytest.raises(TypeError, match="regression"):
+        tk.acquisition_scores(categorical, kind="ucb")
+
+
+def test_acquisition_scores_keep_mixture_moments_across_batches():
+    def pooled(center):
+        atom = tk.PredictiveDistribution.from_quantiles([0.25, 0.75], [[center, center]])
+        smooth = tk.PredictiveDistribution.from_buckets(np.array([-2, -1, 1, 2]) + center, [[1, 2, 1]])
+        law = tk.mix_distributions([atom, smooth])
+        # Point predictions need not equal the integrated mean.
+        return tk.RegressionPrediction(np.array([99.0]), law.quantile([0.5]), (0.5,), law)
+
+    prediction = concatenate_predictions([pooled(0), pooled(3)])
+    assert prediction.distribution_kind == "mixture"
+    for maximize in [True, False]:
+        best = np.array([0.0, 3.0])
+        np.testing.assert_allclose(
+            tk.acquisition_scores(prediction, kind="pi", best_f=best, maximize=maximize), [0.25, 0.25]
+        )
+        sign = 1 if maximize else -1
+        scores = tk.acquisition_scores(prediction, kind="ucb", maximize=maximize, kappa=0.5)
+        np.testing.assert_allclose(scores, sign * best + 0.5 * np.sqrt(prediction.variance()))
+        assert scores.argmax() == int(maximize)
+
+
 def test_regression_levels_preserve_reported_values_and_interpolate_only_new_levels():
     values = np.array([[4, 0, 1]], dtype=np.float32)
     prediction = tk.RegressionPrediction(np.array([2.0]), values, (0.75, 0.25, 0.5))

@@ -5,7 +5,7 @@ import pandas as pd
 
 from ..ensemble._validation import _probability_order
 from ..ensemble.oof import OOFResult
-from ..task import class_probabilities
+from ..task import ClassificationPrediction, RegressionPrediction, class_probabilities
 from ._validation import label_vector, targets
 
 
@@ -32,7 +32,16 @@ def _index(*values):
 
 def _outputs(y, predictions, classes, *, normalize=True):
     """Return labels, outputs, class order and integer label IDs for one task."""
-    if isinstance(predictions, OOFResult):
+    if isinstance(predictions, ClassificationPrediction):
+        if classes is not None:
+            raise ValueError("ClassificationPrediction already specifies its classes.")
+        classes = predictions.classes
+        predictions = predictions.probabilities
+    elif isinstance(predictions, RegressionPrediction):
+        if classes is not None:
+            raise ValueError("Regression predictions do not have classes.")
+        predictions = predictions.mean
+    elif isinstance(predictions, OOFResult):
         if classes is not None:
             raise ValueError("OOFResult already specifies its classes.")
         if np.ndim(y) == 0 or np.ma.is_masked(predictions.fold_ids):
