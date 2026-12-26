@@ -4,6 +4,18 @@
 
 [Model catalog](models.md) · [Runnable examples](../examples/README.md) · [Architecture](architecture.md) · [Benchmarks](../benchmarks/README.md) · [FAQ](faq.md) · [Markdown for coding agents](https://lamda-tabular.github.io/TabKit/llms.txt)
 
+## Predict on a table
+
+With a [scikit-learn-style estimator](inference.md), `fit(X, y)` prepares the labeled rows (the **support set**) and keeps the pretrained weights fixed. Call `predict(X_query)` on each new batch of rows to reuse that context.
+
+| Goal | Guide |
+|---|---|
+| Find a model for your task before downloading weights | [Filter by capability](models.md#find-a-model) · [Checkpoint requirements](models.md#checkpoint-notes) |
+| Load a model and predict labels, probabilities or values | [Table inference](inference.md) |
+| Control which examples the model sees | [Select support rows](inference.md#choose-the-context) · [Retrieve neighbors per query](inference.md#choose-support-per-query) |
+| Change preprocessing, ensembling or output aggregation | [Processing recipes](processing.md) |
+| Reuse settings, weights or a fitted table | [Saving and loading](checkpoints.md) |
+
 ## Train a model
 
 Use the [PyTorch interface](pytorch.md) to work directly with a network. [`Trainer`](trainer.md) accepts your own tables or a stream of synthetic tasks.
@@ -17,18 +29,6 @@ Use the [PyTorch interface](pytorch.md) to work directly with a network. [`Train
 | Monitor validation metrics and resume training | [Callbacks and early stopping](trainer.md#callbacks-and-early-stopping) · [Checkpoints](trainer.md#save-and-restore-optimization-state) · [Trackio](trainer.md#log-training-with-trackio) |
 | Scale up a training run | [Multi-stage training](trainer.md#train-in-stages) · [Mixed precision and distributed training](trainer.md#mixed-precision-and-distributed-training) |
 | Reuse a trained model for prediction | [Save the processor and decoder](trainer.md#save-and-reuse-the-processor) · [Export to the Hub](trainer.md#export-and-publish-a-trained-head) |
-
-## Predict on a table
-
-With a [scikit-learn-style estimator](inference.md), `fit(X, y)` prepares the labeled rows (the **support set**) and keeps the pretrained weights fixed. Call `predict(X_query)` on each new batch of rows to reuse that context.
-
-| Goal | Guide |
-|---|---|
-| Find a model for your task before downloading weights | [Filter by capability](models.md#find-a-model) · [Checkpoint requirements](models.md#checkpoint-notes) |
-| Load a model and predict labels, probabilities or values | [Table inference](inference.md) |
-| Control which examples the model sees | [Select support rows](inference.md#choose-the-context) · [Retrieve neighbors per query](inference.md#choose-support-per-query) |
-| Change preprocessing, ensembling or output aggregation | [Processing recipes](processing.md) |
-| Reuse settings, weights or a fitted table | [Saving and loading](checkpoints.md) |
 
 ## Research and applications
 

@@ -13,15 +13,6 @@ import Home from '@theme/Home.vue'
 <main class="landing">
 <Home />
 
-<section class="framework" aria-labelledby="framework-overview">
-  <div class="section-heading">
-    <h2 id="framework-overview">Framework overview</h2>
-    <a :href="withBase('/architecture.html')">Architecture <span aria-hidden="true">→</span></a>
-  </div>
-  <img :src="withBase('/tabkit-architecture.svg')"
-    alt="TabKit layers for model selection, training, inference and benchmarks. A Kumo prior, standardization, TabICLv2 and softmax form one classification example.">
-</section>
-
 <section class="examples" aria-labelledby="start-coding">
   <div class="section-heading">
     <h2 id="start-coding">TabKit in action</h2>
@@ -41,5 +32,14 @@ import Home from '@theme/Home.vue'
 :::
 
 </div>
+</section>
+
+<section class="framework" aria-labelledby="framework-overview">
+  <div class="section-heading">
+    <h2 id="framework-overview">Framework overview</h2>
+    <a :href="withBase('/architecture.html')">Architecture <span aria-hidden="true">→</span></a>
+  </div>
+  <img :src="withBase('/tabkit-architecture.svg')"
+    alt="TabKit layers for model selection, training, inference and benchmarks. A Kumo prior, standardization, TabICLv2 and softmax form one classification example.">
 </section>
 </main>

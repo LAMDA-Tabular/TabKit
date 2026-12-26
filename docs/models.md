@@ -12,15 +12,15 @@ These variants support classification, regression, row embeddings and fine-tunin
 
 | Guide | Variants | Regression distribution | Fit offload | FP8 attention | KV quantization |
 |---|---|---|---|---|---|
-| [TabPFN](models/tabpfn.md) | 3.5, 3.5 Fast | Yes | No | Yes | Yes |
-| [TabICL](models/tabicl.md) | TabICLv2 | Yes | Yes | Yes | Yes |
+| [Causilo](models/causilo.md) | 1.5 | Yes | No | Yes | Yes |
+| [EXAONE-Tabular](model-cards/exaone-tabular-1.5.md) | 1.5 | No | Yes | No | No |
+| [Inpriora](models/inpriora.md) | Inpriora | Yes | No | Yes | Yes |
 | [Kumo](models/kumo.md) | Small, Medium, Large | Yes | Yes | Yes | Yes |
 | [Lattice](models/lattice.md) | Standard, tiny | Yes | Yes | Yes | Yes |
-| [Seldon](models/seldon.md) | Standard, Mini | Yes | Yes | Yes | Yes |
-| [Causilo](models/causilo.md) | 1.5 | Yes | No | Yes | Yes |
 | [LightPFN](models/lightpfn.md) | LightPFN, LightPFN-2 | Yes | No | Yes | Yes |
-| [Inpriora](models/inpriora.md) | Inpriora | Yes | No | Yes | Yes |
-| [EXAONE-Tabular](model-cards/exaone-tabular-1.5.md) | 1.5 | No | Yes | No | No |
+| [Seldon](models/seldon.md) | Standard, Mini | Yes | Yes | Yes | Yes |
+| [TabICL](models/tabicl.md) | TabICLv2 | Yes | Yes | Yes | Yes |
+| [TabPFN](models/tabpfn.md) | 3.5, 3.5 Fast | Yes | No | Yes | Yes |
 
 ## Find a model
 
