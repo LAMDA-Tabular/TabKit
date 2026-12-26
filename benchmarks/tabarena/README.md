@@ -313,7 +313,7 @@ python -m benchmarks.tabarena.evaluate results/quickstart-native --cache-root "$
 python -m benchmarks.tabarena.evaluate results/kumo-native --cache-root "$CACHE_ROOT"
 ```
 
-**Compare two TabArena-Lite runs against a fixed snapshot.** Paired scoring replaces each model's default errors in the snapshot. Single-run scoring adds a new entry. Set `PAGES_SQLITE` and `LEADERBOARD_CSV` to the files linked in [TabArena-Lite results](#tabarena-lite-results).
+**Compare two TabArena-Lite runs against a fixed snapshot.** Paired scoring replaces each model's default results in the snapshot. EXAONE-Tabular-1.5 and [RefineICL-2](../../docs/model-cards/refineicl-2.md#tabarena-lite) postdate this snapshot, so each is scored against all 117 original methods. Single-run scoring adds a new entry. Set `PAGES_SQLITE` and `LEADERBOARD_CSV` to the files linked in [TabArena-Lite results](#tabarena-lite-results).
 
 ```bash
 python -m benchmarks.tabarena.compare results/kumo-native results/kumo-upstream \
@@ -349,6 +349,7 @@ Validation retains support rows or fitted preprocessing. Full refit builds reusa
 | TabICLv2 | Usually 8, one at ≥700k rows per fit | MHA | Layer inputs and column inducing points. Hierarchical classification retains support rows. |
 | Kumo-Small | 8 | MHA | Layer inputs |
 | Kumo-Medium / Large | 8 / 16 | GQA | K/V used by the query heads |
+| RefineICLV2 | 8 | GQA, 8 Q and 2 KV heads | Column K/V and query K/V for support rows and eight task registers |
 | Seldon-Mini | 4 | MHA | Layer inputs and column summaries |
 | Seldon | 8 classification, 4 regression | GQA, 16 Q and 2 KV heads | Query K/V and column summaries |
 | TabPFN-3.5 / Fast | 8 / 4 in the released checkpoints | MQA, 16 Q and 1 KV head | Query K/V and member processing state |
@@ -383,7 +384,7 @@ done
 ### Batching and timing
 
 - `--context-selector '{"kind":"random","size":4096,"seed":7}'` limits the support rows for each fold and refit. The selector sees only training rows and skips synthetic warmup. Omit it for [family defaults](../../docs/inference.md#choose-the-context).
-- Above [200,000 training rows](../../docs/runtime.md#large-training-tables), Kumo and Seldon distribute consecutive slices of random permutations across members. Seldon repairs missing classes when needed. Causilo-1.5 samples independently. TabSil-1.5 draws one subset per fit, stratified for classification and uniform for regression. These defaults apply to validation and refit. Test queries remain complete. Override a supported strategy with `--member-options '{"context_sampling":"independent"}'`.
+- Above [200,000 training rows](../../docs/runtime.md#large-training-tables), Kumo, RefineICL-2 and Seldon distribute consecutive slices of random permutations across members. Seldon repairs missing classes when needed. Causilo-1.5 samples independently. TabSil-1.5 draws one subset per fit, stratified for classification and uniform for regression. These defaults apply to validation and refit. Test queries remain complete. Override a supported strategy with `--member-options '{"context_sampling":"independent"}'`.
 - [Batch sizing](../../src/tabkit/batching.py) considers architecture, table shape and available memory, then accounts for staging buffers after fitting. Transfer group size, parallel members and query batch size can differ. Joint decoders, distinct feature views and hierarchical classifiers constrain batching.
 - `refit_transfer_group_size` in `scores.csv` is the fitted upper bound on members per CPU-to-GPU transfer group. For Lattice and Lattice-tiny, inspect `staged_group_sizes` in `batch_sizes.jsonl` for the actual slices used by each prediction batch.
 - `test_member_h2d_pinned_bytes` counts the portion of `test_member_h2d_bytes` copied from pinned CPU memory during timed test prediction. Reusing a group already on the GPU adds no bytes to either counter.

@@ -107,7 +107,7 @@ model.fit(X, y)
 print(model.inference_info()["largest_fit_buffer_bytes"])
 ```
 
-Kumo, Seldon, TabFM, TabICL, TabICLv2, Lattice and EXAONE-Tabular-1.5 support this option during cached fits. To enable it for a single table, use `model.fit(X, y, offload="cpu")`. Uncached validation folds keep their usual execution. The default `offload=None` leaves each family's workspace policy unchanged. `cache_content` and `cache_device` still control what prediction reuses and where it lives.
+Kumo, RefineICL-2, Seldon, TabFM, TabICL, TabICLv2, Lattice and EXAONE-Tabular-1.5 support this option during cached fits. To enable it for a single table, use `model.fit(X, y, offload="cpu")`. Uncached validation folds keep their usual execution. The default `offload=None` leaves each family's workspace policy unchanged. `cache_content` and `cache_device` still control what prediction reuses and where it lives.
 
 The reported size covers the largest single host workspace. Allow extra RAM for the input, staging buffers and any CPU cache. Transfers can slow fitting, and changes in batch shape can affect mixed-precision rounding. Leave the default in place when GPU memory is sufficient.
 
@@ -117,13 +117,13 @@ These families use all eligible training rows up to the limit. Above it, benchma
 
 | Models | Rows per member | Everyday inference | Benchmark |
 |---|---:|---|---|
-| Kumo, Seldon | 200,000 | `independent` | `balanced_permutation` |
+| Kumo, RefineICL-2, Seldon | 200,000 | `independent` | `balanced_permutation` |
 | Causilo-1.5 | 200,000 | `independent` | `independent` |
 | TabSil-1.5 | 200,000 | `independent` | `shared` |
 | EXAONE-Tabular-1.5 | 100,000 | `native` | `native` |
 
 - **Independent** draws rows without replacement for each member and restores input order. Different members may overlap. Classification keeps at least one row per class.
-- **Balanced permutation** concatenates seeded random permutations and gives each member a consecutive slice. This spreads visits evenly over the ensemble. A slice crossing a permutation boundary can contain duplicates. Kumo follows the upstream row order even if a member misses a rare class. Other supported classifiers replace the minimum number of rows needed for class coverage, which can change the visit counts.
+- **Balanced permutation** concatenates seeded random permutations and gives each member a consecutive slice. This spreads visits evenly over the ensemble. A slice crossing a permutation boundary can contain duplicates. Kumo and RefineICL-2 preserve the sampled row order even if a member misses a rare class. Other supported classifiers replace the minimum number of rows needed for class coverage, which can change the visit counts.
 - **Shared** draws one subset per fit before feature and target transforms. All TabSil members use the same rows, stratified by class for classification and sampled uniformly for regression.
 - **Native** keeps EXAONE's group-specific pools, with stratified classification sampling and uniform regression sampling.
 

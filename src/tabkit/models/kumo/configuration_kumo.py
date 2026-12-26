@@ -42,6 +42,8 @@ class KumoConfig(FP8ICLConfigMixin, MemberSamplingMixin, MemberwiseConfig):
     }
     attention_groups = ROW_ICL_ATTENTION_GROUPS
     model_type = "kumo"
+    num_task_registers = 0
+    exchange_readouts = False
     rmsnorm_backend: str = "torch"
     size: str = "small"
     member_batch_size: int = 1

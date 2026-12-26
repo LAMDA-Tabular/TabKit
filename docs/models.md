@@ -1,6 +1,6 @@
 # Model catalog
 
-TabKit supports **37 variants across 31 model families**. Choose a model for your task, install its extra and pass the name to `tk.AutoModel.from_name`. Check [weight requirements](#checkpoint-notes) before your first fit.
+TabKit supports **38 variants across 32 model families**. Choose a model for your task, install its extra and pass the name to `tk.AutoModel.from_name`. Check [weight requirements](#checkpoint-notes) before your first fit.
 
 For Kumo-Small, run `python -m pip install 'tfmkit[kumo]'`. If you [installed from source](installation.md#install-from-source), run `python -m pip install -e '.[kumo]'` from the repository root.
 
@@ -18,6 +18,7 @@ These variants support classification, regression, row embeddings and fine-tunin
 | [Kumo](models/kumo.md) | Small, Medium, Large | Yes | Yes | Yes | Yes |
 | [Lattice](models/lattice.md) | Standard, tiny | Yes | Yes | Yes | Yes |
 | [LightPFN](models/lightpfn.md) | LightPFN, LightPFN-2 | Yes | No | Yes | Yes |
+| [RefineICL-2](model-cards/refineicl-2.md) | RefineICLV2 | Yes | Yes | Yes | Yes |
 | [Seldon](models/seldon.md) | Standard, Mini | Yes | Yes | Yes | Yes |
 | [TabICL](models/tabicl.md) | TabICLv2 | Yes | Yes | Yes | Yes |
 | [TabPFN](models/tabpfn.md) | 3.5, 3.5 Fast | Yes | No | Yes | Yes |
@@ -103,12 +104,13 @@ These four models project each row's feature vector directly into a **row token*
 
 ## Row-level ICL (two-stage)
 
-These 19 models first aggregate cell representations into a **contextualized embedding for each row**. A separate ICL module then attends across the row embeddings. TabPFN adopted this two-stage architecture in [TabPFN-3](https://storage.googleapis.com/prior-labs-tabpfn-public/reports/TabPFN_3_model_report.pdf).
+These 20 models first aggregate cell representations into a **contextualized embedding for each row**. A separate ICL module then attends across the row embeddings. TabPFN adopted this two-stage architecture in [TabPFN-3](https://storage.googleapis.com/prior-labs-tabpfn-public/reports/TabPFN_3_model_report.pdf).
 
 The first stage varies across models. [TabICL](https://proceedings.mlr.press/v267/qu25d.html) encodes each column and then aggregates features within each row. [TabFM](https://research.google/blog/introducing-tabfm-a-zero-shot-foundation-model-for-tabular-data/), [Kumo](https://arxiv.org/html/2611.23001v1#S2) and [Lattice](https://github.com/hachure-ai/Lattice/blob/main/src/lattice/_model_interleave/model.py) interleave column and row attention before pooling.
 
 | Model | PyTorch forward | Estimator | Tasks | Install extra | Official repository |
 |---|---|---|---|---|---|
+| RefineICLV2 | [Source](../src/tabkit/models/refineicl_v2/modeling_refineicl_v2.py) | [RefineICLV2Model](../src/tabkit/models/refineicl_v2/estimator.py) | Both | refineicl | [RefineICL-2](https://huggingface.co/inclusionAI/LingSante-Pulse-RefineICL-2) |
 | EXAONE-Tabular-1.5 | [Source](../src/tabkit/models/exaone_tabular_1_5/modeling_exaone_tabular_1_5.py) | [EXAONETabular15Model](../src/tabkit/models/exaone_tabular_1_5/estimator.py) | Both | exaone-tabular | [EXAONE-Tabular v1.5](https://github.com/LGAI-Research/EXAONE-Tabular/tree/v1.5) |
 | LightPFN-2 | [Source](../src/tabkit/models/lightpfn_2/modeling_lightpfn_2.py) | [LightPFN2Model](../src/tabkit/models/lightpfn_2/estimator.py) | Both | lightpfn | [LightPFN](https://github.com/GioOtto/LightPFN) |
 | TabSil-1.5 | [Source](../src/tabkit/models/tabsil_1_5/modeling_tabsil_1_5.py) | [TabSil15Model](../src/tabkit/models/tabsil_1_5/estimator.py) | Both | tabsil | [tabsil](https://github.com/Aiden-Jeon/tabsil) |
@@ -139,11 +141,12 @@ A later checkpoint or size can share a row with the original release. For exampl
 
 See [weights and inputs](inference.md#weights-and-inputs) for local files and Hub downloads. Some [extras](../pyproject.toml) have tighter version requirements than the base package.
 
-### Causilo, Kumo, Lattice and Seldon
+### Causilo, Kumo, Lattice, RefineICL-2 and Seldon
 
 - **Causilo** uses the `classifier/` or `regressor/` directory of a release snapshot.
 - **Kumo** uses the base package with local files. Install `tfmkit[kumo]` for automatic downloads. The short names `Kumo-Small`, `Kumo-Medium` and `Kumo-Large` select `Kumo-Tabular-Small`, `Kumo-Tabular-Medium` and `Kumo-Tabular`, respectively. `Kumo-Tabular-Large` also selects the large model.
 - **Lattice** and **Lattice-tiny** share Fourier cell encoding, interleaved column and row attention, and the AttnRes ICL stack.
+- **[RefineICL-2](model-cards/refineicl-2.md)** selects the eight-member native model (`thinking=False` upstream). Use `RefineICLV2`, `RefineICL-2` or the full Hub ID. TabKit downloads a separate checkpoint for each task.
 - **Seldon** and **Seldon-Mini** share category codes, count features and error-correcting output codes (ECOC) with Kumo. The Seldon recipe sets the permutation order and pooling. Customize via `recipe={...}` or `SeldonRecipe.numerical_view`.
 
 ### TabPFN

@@ -74,6 +74,7 @@ nori = [
     "typing-extensions>=4.10",
 ]
 orionmsp = ["huggingface-hub>=0.25", "tqdm>=4"]
+refineicl = ["huggingface-hub>=0.27,<2"]
 sap-rpt-oss = ["transformers>=4.52.4,<5", "pyarrow>=20", "huggingface-hub>=0.27,<1"]
 seldon = ["huggingface-hub", "pydantic>=2,<3"]
 tababax = ["einops>=0.7", "huggingface-hub>=0.27,<2", "tqdm>=4.64"]

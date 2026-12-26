@@ -170,6 +170,7 @@ def test_profile_reaches_validation_warmup_and_refit(arena_model, name):
         "Kumo-Tabular-Small": "balanced_permutation",
         "Kumo-Tabular-Medium": "balanced_permutation",
         "Kumo-Tabular": "balanced_permutation",
+        "RefineICLV2": "balanced_permutation",
         "Seldon-Mini": "balanced_permutation",
         "Seldon": "balanced_permutation",
         "TabSil-1.5": "shared",

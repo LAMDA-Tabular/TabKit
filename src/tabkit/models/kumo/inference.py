@@ -38,14 +38,16 @@ def _memory_terms(config, rows, columns, classes, dtype):
             + (15 if size <= 2 else 8) * config.icl_channels
         )
     )
-    full_row_kv = tasks * size * 2 * rows * config.icl_channels
+    full_row_kv = tasks * size * 2 * (rows + config.num_task_registers) * config.icl_channels
+    cached_columns = width * config.num_embedding_layers
+    if config.exchange_readouts:
+        cached_columns += config.num_readout_tokens * (config.num_embedding_layers - 1)
     column_kv = (
         tasks
         * size
         * 2
-        * width
+        * cached_columns
         * config.preset.num_inducing_points
-        * config.num_embedding_layers
         * config.cell_channels
     )
     return workspace, full_row_kv, column_kv
@@ -70,8 +72,9 @@ def estimate_memory(config, rows, columns, classes, dtype):
         decode_work = row_kv // config.num_icl_layers
         fit_work += 2 * full_row_kv
         head_dim = config.icl_channels // heads
-        pair_count = row_kv // kv_pair_bytes("native", rows, query_heads, head_dim, dtype)
-        row_kv = pair_count * kv_pair_bytes(icl_format, rows, query_heads, head_dim, dtype)
+        length = rows + config.num_task_registers
+        pair_count = row_kv // kv_pair_bytes("native", length, query_heads, head_dim, dtype)
+        row_kv = pair_count * kv_pair_bytes(icl_format, length, query_heads, head_dim, dtype)
     column_format = group_setting(config.kv_cache_format, "row_embedding")
     if column_format != "native":
         column_work = column_kv // config.num_embedding_layers

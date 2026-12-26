@@ -205,6 +205,11 @@
       },
       "member_batch_size": 1
     },
+    "RefineICLV2": {
+      "num_estimators": 8,
+      "cache_content": "auto",
+      "cuda_autocast_dtype": {"classification": "float16", "regression": "bfloat16"}
+    },
     "Kumo-Tabular-Small": {
       "num_estimators": 8,
       "cache_content": "auto"

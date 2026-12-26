@@ -91,7 +91,9 @@ class CellEmbedding(FourierCellEmbedding):
         return cells + missing_embedding
 
 
-class Block(nn.Module):
+class AttentionBlock(nn.Module):
+    """Shared attention projections and dispatch for residual and gated updates."""
+
     def __init__(
         self,
         width,
@@ -107,6 +109,31 @@ class Block(nn.Module):
         self.key_value_norm = AutocastRMSNorm(width)
         self.site = site
         self.attn = Attention(width, heads, scaling, rope, backend, chunk, site)
+
+    @compile_region
+    def projections(self, rows):
+        return self.attn.key_value(self.key_value_norm(rows))
+
+    def query_projection(self, rows, length):
+        return self.attn.scaled_query(self.query_norm(rows), length)
+
+    def forward(
+        self, rows, kv, mask=None, *, out=None, projected_query=None, query_scale=None
+    ):
+        if mask is not None:
+            raise ValueError("Kumo uses unmasked support attention")
+        if projected_query is None:
+            projected_query = self.query_projection(rows, kv[0].shape[-3])
+        update = self.attn(projected_query, kv, query_scale=query_scale)
+        return self._update(rows, update, out=out)
+
+    def _update(self, rows, update, *, out):
+        raise NotImplementedError
+
+
+class Block(AttentionBlock):
+    def __init__(self, width, heads, scaling=None, rope=None, **kwargs):
+        super().__init__(width, heads, scaling, rope, **kwargs)
         self.mlp = nn.Sequential(
             AutocastRMSNorm(width),
             nn.Linear(width, 2 * width),
@@ -117,26 +144,12 @@ class Block(nn.Module):
         nn.init.zeros_(self.mlp[-1].bias)
 
     @compile_region
-    def projections(self, rows):
-        return self.attn.key_value(self.key_value_norm(rows))
-
-    def query_projection(self, rows, length):
-        return self.attn.scaled_query(self.query_norm(rows), length)
-
-    @compile_region
     def feed_forward(self, rows, *, normalized=False):
         if normalized:
             return self.mlp[3](self.mlp[2](self.mlp[1](rows)))
         return self.mlp(rows)
 
-    def forward(
-        self, rows, kv, mask=None, *, out=None, projected_query=None, query_scale=None
-    ):
-        if mask is not None:
-            raise ValueError("Kumo uses unmasked support attention")
-        if projected_query is None:
-            projected_query = self.query_projection(rows, kv[0].shape[-3])
-        update = self.attn(projected_query, kv, query_scale=query_scale)
+    def _update(self, rows, update, *, out):
         if (
             rows.is_cuda and (out is None or out is rows) and type(self.mlp) is nn.Sequential
             and len(self.mlp) == 4 and not has_forward_hooks(self.mlp)
@@ -150,7 +163,7 @@ class Block(nn.Module):
 
 
 class ColumnBlock(nn.Module):
-    def __init__(self, width, inducing_points, *, backend="sdpa", chunk=256):
+    def __init__(self, width, inducing_points, *, backend="sdpa", chunk=256, family="kumo"):
         super().__init__()
         self.inducing_points = nn.Parameter(torch.empty(inducing_points, width))
         nn.init.trunc_normal_(self.inducing_points, std=0.02)
@@ -160,10 +173,10 @@ class ColumnBlock(nn.Module):
             QueryScaling(4),
             backend=backend,
             chunk=chunk,
-            site="kumo.columns.rows",
+            site=f"{family}.columns.rows",
         )
         self.output_block = Block(
-            width, 4, backend=backend, chunk=chunk, site="kumo.columns.inducing_points"
+            width, 4, backend=backend, chunk=chunk, site=f"{family}.columns.inducing_points"
         )
 
     def _induce(self, points, context):
@@ -228,13 +241,17 @@ class RowEmbedding(LabelEmbedding):
     def __init__(self, config):
         width = config.cell_channels
         super().__init__(width, config.task == "classification")
+        self.exchange_readouts = config.exchange_readouts
         self.readout_token = nn.Parameter(torch.empty(config.num_readout_tokens, width))
         nn.init.trunc_normal_(self.readout_token, std=0.02)
         self.cell_embedding = CellEmbedding(width)
         self.kv_cache_format = group_setting(config.kv_cache_format, "row_embedding")
         backend = configured_group_backend(config, "row_embedding", native="sdpa")
         self.col_blocks = nn.ModuleList(
-            ColumnBlock(width, config.preset.num_inducing_points, backend=backend, chunk=config.attention_chunk_size)
+            ColumnBlock(
+                width, config.preset.num_inducing_points, backend=backend,
+                chunk=config.attention_chunk_size, family=config.model_type,
+            )
             for _ in range(config.num_embedding_layers)
         )
         rope = Rotary(width // 4)
@@ -246,7 +263,7 @@ class RowEmbedding(LabelEmbedding):
                 rope,
                 backend=backend,
                 chunk=config.attention_chunk_size,
-                site="kumo.rows.features",
+                site=f"{config.model_type}.rows.features",
             )
             for _ in self.col_blocks
         )
@@ -266,6 +283,10 @@ class RowEmbedding(LabelEmbedding):
             block(part, block.projections(rows), out=part)
         return query
 
+    def _column_start(self, layer):
+        """After the first row block, RefineICL also runs column attention on readouts."""
+        return 0 if layer and self.exchange_readouts else self.readout_token.size(0)
+
     def _fit_offloaded(self, x, y, categorical, cache, shape, dtype):
         # The much smaller column projections and final row readouts stay on device.
         workspace = FitBuffer(shape, x.device, dtype)
@@ -284,15 +305,16 @@ class RowEmbedding(LabelEmbedding):
             del cells, tokens
         result = x.new_empty((*shape[:-2], ntokens, shape[-1]), dtype=dtype)
         for i, (col, row) in enumerate(zip(self.col_blocks, self.row_blocks, strict=True)):
+            start = self._column_start(i)
             kv, cache["column_attention", i] = prepare_context_kv(
-                workspace.column_projections(col, ntokens),
+                workspace.column_projections(col, start),
                 self.kv_cache_format,
                 site=col.output_block.attn.sdpa.site,
             )
             last = i == len(self.col_blocks) - 1
             for rows, dest in workspace.rows():
                 tokens = workspace.load(dest)
-                col(tokens[..., ntokens:, :].transpose(-2, -3), kv, inplace=True)
+                col(tokens[..., start:, :].transpose(-2, -3), kv, inplace=True)
                 mixed = self._mix_rows(row, tokens, ntokens if last else shape[-2], inplace=True)
                 if last:
                     result[..., rows, :, :].copy_(mixed)
@@ -347,22 +369,25 @@ class RowEmbedding(LabelEmbedding):
                 site=col.output_block.attn.sdpa.site,
             )
             cells = col(features, kv, inplace=workspace is not None).transpose(-2, -3)
-            all_tokens = (
-                workspace
-                if workspace is not None
-                else torch.cat((tokens.to(cells.dtype), cells), -2)
-            )
+            if workspace is not None:
+                all_tokens = workspace
+            elif self._column_start(i):
+                all_tokens = torch.cat((tokens.to(cells.dtype), cells), -2)
+            else:
+                all_tokens = cells
             last = i == len(self.col_blocks) - 1
             query_length = ntokens if last else all_tokens.size(-2)
             result = self._mix_rows(row, all_tokens, query_length, inplace=workspace is not None)
             if last:
                 tokens = result
             else:
-                tokens, cells = result.split([ntokens, cells.size(-2)], -2)
+                tokens = result[..., :ntokens, :]
+                cells = result[..., self._column_start(i + 1):, :]
         return self.norm(tokens).flatten(-2)
 
 
 class ICLBlock(LabelEmbedding):
+    block_class = Block
     kv_cache_format = "native"
 
     def __init__(self, config):
@@ -374,10 +399,11 @@ class ICLBlock(LabelEmbedding):
         self.fp8_min_context = config.fp8_min_context
         self.kv_cache_format = group_setting(config.kv_cache_format, "icl")
         self.layers = nn.ModuleList(
-            Block(
+            self.block_class(
                 width,
                 heads,
                 QueryScaling(heads),
+                site=f"{config.model_type}.icl.rows",
                 backend=backend,
                 chunk=config.attention_chunk_size,
             )
@@ -385,11 +411,16 @@ class ICLBlock(LabelEmbedding):
         )
         self.norm = AutocastRMSNorm(width)
 
+    def _embed_support(self, rows, y):
+        return rows + self.embed_labels(y).to(rows.dtype)
+
     def forward(self, x, y, cache=None, *, cache_content="kv"):
         n = y.size(-1)
         if n:
-            labels = self.embed_labels(y).to(x.dtype)
-            x = torch.cat((x[..., :n, :] + labels, x[..., n:, :]), -2)
+            support = self._embed_support(x[..., :n, :], y)
+            x = torch.cat((support, x[..., n:, :]), -2)
+            n = support.size(-2)
+            del support
         for i, layer in enumerate(self.layers):
             key = ("row_attention", i)
             repr_key = ("row_representation", i)

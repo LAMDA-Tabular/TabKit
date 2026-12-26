@@ -197,6 +197,20 @@ ARCHITECTURES = (
         context_kind="kv",
         attention_site=AttentionSite.context_rows("inpriora.icl.rows"),
     ),
+    Architecture.standard(
+        "refineicl_v2", "RefineICLV2", "RefineICLV2",
+        context_kind="kv",
+        aliases=(
+            "RefineICL-2", "LingSante-Pulse-RefineICL-2",
+            "inclusionAI/LingSante-Pulse-RefineICL-2",
+        ),
+        attention_site=AttentionSite(
+            "refineicl_v2.icl.rows",
+            axis="rows",
+            keys="context_rows_and_registers",
+            query_to_query=False,
+        ),
+    ),
     Architecture(
         module="kumo",
         prefix="Kumo",

@@ -26,6 +26,7 @@ PUBLISHED_NAMES = {
     "Kumo-Medium": "Kumo-Tabular-Medium",
     "Kumo-Large": "Kumo-Tabular",
     "Causilo-1.5": "Causilo 1.5",
+    "RefineICL-2": "RefineICLV2",
 }
 PAGE = "entrants_models/imputation_yes/splits_lite/tasks_all/datasets_all/per_dataset_explorer.html"
 CALIBRATION = "RandomForest (default)"
@@ -101,9 +102,10 @@ def _summarize_pair(context, data, directory, model):
     if paired.duplicated("dataset").any() or not paired[["repeat", "fold"]].eq(0).all().all():
         raise ValueError(f"{model}: the pinned snapshot accepts only TabArena-Lite r0f0 pairs")
     paired = paired.set_index("dataset")
-    method = f"{PUBLISHED_NAMES.get(model, model)} (default)"
-    # The pinned snapshot predates 1.5. Keep the original EXAONE as an opponent.
-    if model == "EXAONE-Tabular-1.5" and method not in data.method.values:
+    name = PUBLISHED_NAMES.get(model, model)
+    method = f"{name} (default)"
+    # These releases postdate the snapshot. Keep all original opponents.
+    if name in {"EXAONE-Tabular-1.5", "RefineICLV2"} and method not in data.method.values:
         tasks = data.loc[data.method.eq(CALIBRATION)].assign(method=method, ta_name=method)
         data = pd.concat([data, tasks], ignore_index=True)
     target = data.method.eq(method)

@@ -76,7 +76,7 @@ class KumoModel(TabModel):
         )
 
 
-class _KumoHead(MaskedSupportMixin, KumoModel):
+class KumoHeadMixin(MaskedSupportMixin):
     tensor_query_requires = {}
     row_embedding_site = ("network.head", 0)
     feature_embedding_site = FeatureSite(
@@ -94,22 +94,13 @@ class _KumoHead(MaskedSupportMixin, KumoModel):
         """Return differentiable single-member scores on already processed tensors."""
         return self.network(x, y, categorical_mask_for(x, categorical_mask))
 
-    @classmethod
-    def from_native_checkpoint(cls, path, *, size=None, **options):
-        """Infer the released size and let KumoConfig resolve all inference defaults."""
-        raw = torch.load(Path(path), map_location="cpu", weights_only=True)
-        detected = checkpoint_size(raw)
-        if size is not None and size != detected:
-            raise ValueError(
-                f"Requested Kumo size {size!r}, but the checkpoint contains {detected!r} weights"
-            )
-        config = cls.config_class(size=detected, task=cls.task, **options)
-        # The public backbone exposes the normalized rows before this head.
-        weights = {
+    @staticmethod
+    def _network_state(raw):
+        # Released checkpoints place the decoder inside the ICL stack.
+        return {
             k.removeprefix("icl_block.") if k.startswith("icl_block.head.") else k: v
             for k, v in raw.items()
         }
-        return cls._from_network_state(config, weights, assign=True)
 
     def _cache_content(self, requested):
         return icl_cache_content(
@@ -146,6 +137,20 @@ class _KumoHead(MaskedSupportMixin, KumoModel):
             self, task.x_context, task.y_context, task.categorical_columns
         )
         return state.predict_once(task.x_query, **options_out)
+
+
+class _KumoHead(KumoHeadMixin, KumoModel):
+    @classmethod
+    def from_native_checkpoint(cls, path, *, size=None, **options):
+        """Infer the released size and let KumoConfig resolve all inference defaults."""
+        raw = torch.load(Path(path), map_location="cpu", weights_only=True)
+        detected = checkpoint_size(raw)
+        if size is not None and size != detected:
+            raise ValueError(
+                f"Requested Kumo size {size!r}, but the checkpoint contains {detected!r} weights"
+            )
+        config = cls.config_class(size=detected, task=cls.task, **options)
+        return cls._from_network_state(config, cls._network_state(raw), assign=True)
 
 
 class KumoForTabClassification(_KumoHead):

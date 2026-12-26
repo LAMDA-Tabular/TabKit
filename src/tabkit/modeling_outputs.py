@@ -371,6 +371,7 @@ class _AttentionTrace:
     rows: int
     support: int
     prefix: int = 0
+    suffix: int = 0
     sites: set = field(default_factory=set)
     parts: list = field(default_factory=list)
 
@@ -413,9 +414,9 @@ def record_attention_heads(module, q, k, *, backend, mask=None, rows_first=False
         raise NotImplementedError("Masked attention has no unmasked support readout")
     if rows_first:
         q, k = q.transpose(-2, -3), k.transpose(-2, -3)
-    if trace.prefix:
-        # Normalize over actual support rows, excluding declared learned prefix tokens.
-        k = k[..., trace.prefix:, :]
+    if trace.prefix or trace.suffix:
+        # Normalize over actual support rows, excluding learned registers.
+        k = k[..., trace.prefix:k.size(-2) - trace.suffix, :]
     # A KV head can serve several adjacent query heads. Bound the temporary
     # score tensor even when fitting a large support set.
     q = q.unflatten(-3, (k.size(-3), -1))
@@ -454,7 +455,8 @@ def capture_readout(head, networks, layer, rows, support):
     if path is None or (index is not None and ".-1" not in path):
         raise NotImplementedError(f"{type(head).__name__} has no {layer!r} attention readout")
     prefix = getattr(head, "icl_prefix_tokens", 0) if key == "last_icl" else 0
-    trace = _AttentionTrace(rows, support, prefix)
+    suffix = getattr(head, "icl_suffix_tokens", 0) if key == "last_icl" else 0
+    trace = _AttentionTrace(rows, support, prefix, suffix)
 
     def capture(module, args, result):
         if _active_readout.get() is trace:

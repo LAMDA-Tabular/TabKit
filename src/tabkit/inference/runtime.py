@@ -512,9 +512,10 @@ def inference_mode(head, params, threads, *, tensor=False):
     device = parameter.device
     use_amp = params.get("cuda_autocast", True)
     default_amp = "bfloat16" if parameter.dtype == torch.bfloat16 else "float16"
-    amp_dtype = {"float16": torch.float16, "bfloat16": torch.bfloat16}[
-        params.get("cuda_autocast_dtype", default_amp)
-    ]
+    precision = params.get("cuda_autocast_dtype", default_amp)
+    if isinstance(precision, dict):
+        precision = precision[head.task]
+    amp_dtype = {"float16": torch.float16, "bfloat16": torch.bfloat16}[precision]
     # FP32 TabFM checkpoints can overflow FP16 in the ICL MLP.
     if (
         device.type == "cuda"

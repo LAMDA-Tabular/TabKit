@@ -61,6 +61,7 @@ export const sidebar = [
       page('Kumo', 'models/kumo', 'Compare Kumo-Small, Medium and Large, extract embeddings and inspect how attention heads affect cache storage.'),
       page('Lattice', 'models/lattice', 'Compare Lattice and Lattice-tiny class probabilities with identical support rows and learn how feature views and pooling work.'),
       page('LightPFN', 'models/lightpfn', 'Choose a LightPFN generation, predict in batches and check when the model can reuse a support cache.'),
+      page('RefineICL-2', 'model-cards/refineicl-2', 'Run the native eight-member classifier or regressor, inspect task registers and find both public checkpoints.'),
       page('Seldon', 'models/seldon', 'Run Seldon-Mini and Seldon with categorical columns, inspect class order and choose an ensemble and cache strategy.'),
       page('TabICL', 'models/tabicl', 'Choose between TabICL and TabICLv2, estimate regression quantiles and understand column encoding and row attention.'),
       page('TabPFN', 'models/tabpfn', 'Load a local TabPFN-3.5 or Fast checkpoint, switch tasks and inspect ensemble members, weights and cache settings.'),
