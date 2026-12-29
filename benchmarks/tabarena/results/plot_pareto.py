@@ -23,7 +23,8 @@ QUICKSTART_SOURCES = {
     "tabkit": LITE_SOURCES["tabkit"],
 }
 LITE_TASKS = {"classification": 38, "regression": 13}
-LITE_UNPUBLISHED = {"EXAONE-Tabular-1.5"}
+LITE_ADDITIONAL_PAIRS = {"EXAONE-Tabular-1.5", "RefineICL-2"}
+LITE_TABKIT_ONLY = {"FirePFN"}
 QUICKSTART_TABKIT_ONLY = ("LightPFN", "Lattice-tiny", "Lattice", "Inpriora")
 INK, MUTED, GRID = "#14161a", "#555c64", "#e6e8eb"
 PURPLE, EDGE, GRAY = "#b07cf0", "#6a4a90", "#acb1b8"
@@ -97,9 +98,14 @@ def read_points(path, *, quickstart=False):
     published = groups["published"].keys()
     if not published:
         raise ValueError("No published models in the plot data")
-    expected = published | (set(QUICKSTART_TABKIT_ONLY) if quickstart else LITE_UNPUBLISHED)
-    for source, rows in groups.items():
-        if source != "published" and rows.keys() != expected:
+    # Each panel requires complete suite coverage. FirePFN's upstream run has 38/51 splits.
+    if quickstart:
+        expected = {"tabkit": published | set(QUICKSTART_TABKIT_ONLY)}
+    else:
+        paired = published | LITE_ADDITIONAL_PAIRS
+        expected = {"upstream": paired, "tabkit": paired | LITE_TABKIT_ONLY}
+    for source, models in expected.items():
+        if groups[source].keys() != models:
             raise ValueError(f"Unexpected model coverage for {source} in {path}")
     return groups
 
@@ -159,20 +165,22 @@ def lite_offsets(view, source, *, paired=False):
     if view == ENSEMBLE_INFERENCE:
         return {
             "Causilo-1.5": (-8, -4),
-            "EXAONE-Tabular-1.5": (-8, 0),
+            "EXAONE-Tabular-1.5": (-8, 11) if source == "upstream" else (-8, 0),
+            "FirePFN": (-8, 6),
             "Inpriora": (-8, 0),
             "Kumo-Medium": (8, 4) if source == "upstream" else (-8, 5),
             "Kumo-Small": (-8, 0),
-            "Lattice": (8, -3) if source == "upstream" else (-8, 3),
+            "Lattice": (8, -3) if source == "upstream" else (8, -4),
             "Lattice-tiny": (-8, 0),
+            "RefineICL-2": (-8, 1) if source == "upstream" else (-8, 5),
             "Seldon-Mini": (0, -14),
             "TabICLv2": (-8, 0),
-            "TabPFN-3.5": (-8, 5) if source == "upstream" else (8, 0),
+            "TabPFN-3.5": (-8, 1) if source == "upstream" else (8, 0),
             "TabPFN-3.5-Fast": (8, 5),
         }
     if view == SIZE_INFERENCE:
         return {
-            "EXAONE-Tabular-1.5": (-8, 0),
+            "EXAONE-Tabular-1.5": (-8, 11) if source == "upstream" else (-8, 0),
             "Inpriora": (-8, 0),
             "Kumo-Large": (-8, 0),
             "Kumo-Medium": (8, -3) if source == "upstream" else (8, -6),
@@ -180,6 +188,7 @@ def lite_offsets(view, source, *, paired=False):
             "Lattice": (7, -3) if source == "upstream" else (-8, 2),
             "Lattice-tiny": (0, 13) if source == "upstream" else (-8, 4),
             "LightPFN-2": (8, 0) if source == "upstream" else (-8, 3),
+            "RefineICL-2": (-8, -2) if source == "upstream" else (-8, 4),
             "Seldon-Mini": (8, -3),
             "TabICLv2": (-8, 0),
             "TabPFN-3.5": (8, 5) if source == "upstream" else (8, 0),
@@ -187,7 +196,7 @@ def lite_offsets(view, source, *, paired=False):
     if view == PARAMETERS:
         return {
             "Causilo-1.5": (0, -15),
-            "EXAONE-Tabular-1.5": (7, -3),
+            "EXAONE-Tabular-1.5": (7, 6),
             "Inpriora": (-7, -6),
             "Kumo-Large": (-8, -7),
             "Kumo-Medium": (-8, -8),
@@ -196,7 +205,8 @@ def lite_offsets(view, source, *, paired=False):
             "Lattice-tiny": (8, 11),
             "LightPFN": (8, 10),
             "LightPFN-2": (-7, -2),
-            "Seldon": (-7, -4),
+            "RefineICL-2": (-8, 6),
+            "Seldon": (7, -6),
             "Seldon-Mini": (-8, -10),
             "TabICLv2": (7, 2),
             "TabPFN-3.5": (7, 1),
@@ -206,7 +216,7 @@ def lite_offsets(view, source, *, paired=False):
     offsets = {
         "Causilo-1.5": (-8, -10),
         "EXAONE-Tabular-1.5": (-7, 0),
-        "Seldon": (8, -10),
+        "Seldon": (-8, -10),
         "Seldon-Mini": (-8, -10),
     }
     if source == "published":
@@ -229,7 +239,7 @@ def lite_offsets(view, source, *, paired=False):
                 "Kumo-Medium": (7, -6),
                 "Kumo-Small": (-6, 6),
                 "Lattice": (6, -6),
-                "Seldon": (-8, -10),
+                "RefineICL-2": (7, 5),
                 "TabPFN-3.5-Fast": (7, 4),
             }
         offsets = {
@@ -237,35 +247,38 @@ def lite_offsets(view, source, *, paired=False):
             "Inpriora": (7, 7) if view == FIT else (-8, -10),
             "Kumo-Small": (-7, 1) if view == FIT else (5, 13),
             "Lattice": (-6, -9),
+            "RefineICL-2": (7, 6),
+            "Seldon": (8, -10),
             "TabPFN-3.5": (7, -5),
         }
-        if paired and view == FIT:
-            offsets.update({"Kumo-Medium": (7, 6), "Kumo-Small": (-7, 3), "TabPFN-3.5-Fast": (7, 12)})
+        if paired:
+            offsets.update({
+                "Kumo-Medium": (7, 6),
+                "Kumo-Small": (-7, 2) if view == FIT else (8, 7),
+                "TabPFN-3.5-Fast": (7, 15),
+            })
         return offsets
+    offsets.update({"EXAONE-Tabular-1.5": (-7, 7), "RefineICL-2": (8, 11), "Lattice": (7, 9)})
     if inference:
         return {
             **offsets,
             "Inpriora": (7, 5),
             "Kumo-Medium": (7, 2),
             "Kumo-Small": (0, -15),
-            "Lattice": (7, 9),
             "Lattice-tiny": (7, 5),
             "Seldon-Mini": (-24, -15, "center"),
             "TabPFN-3.5": (7, -5),
             "TabPFN-3.5-Fast": (5, 13, "center"),
         }
-    offsets = {
+    return {
         **offsets,
         "Inpriora": (-8, -7),
         "Kumo-Medium": (-8, -10),
-        "Kumo-Small": (0, -14),
-        "Lattice": (7, 9),
+        "Kumo-Small": (-12, -15, "center") if paired and view == FIT else (0, -14),
         "Lattice-tiny": (7, 6),
+        "Seldon": (-8, -13) if paired else (-8, -10),
         "TabPFN-3.5-Fast": (0, 13),
     }
-    if paired and view == FIT:
-        offsets.update({"Kumo-Small": (0, -16), "Seldon": (-8, -13)})
-    return offsets
 
 
 def quickstart_offsets(view, source):
@@ -463,8 +476,8 @@ def draw_comparison(groups, view, output, *, quickstart=False):
         subtitle += "   ·   Median seconds per 1,000 test rows   ·   Lower is faster"
     if view == PARAMETERS:
         subtitle = "TabArena-Lite   ·   38 classification and 13 regression datasets   ·   Shared weights counted once"
-    width, height = 1080, 516
-    bottom = 76 if quickstart else 54
+    width, height = 1080, 516 if quickstart else 538
+    bottom = 76
     fig = Figure(figsize=(width / 72, height / 72))
     fig.text(59 / width, 1 - 26 / height, view.title, size=21, weight="heavy", va="center")
     fig.text(
@@ -486,14 +499,10 @@ def draw_comparison(groups, view, output, *, quickstart=False):
     fig.text(0.5, (bottom - 38) / height, view.xlabel, ha="center", size=12, weight="bold")
     if quickstart:
         *missing, last = QUICKSTART_TABKIT_ONLY
-        fig.text(
-            0.5,
-            14 / height,
-            f"The BeyondArena snapshot has no results for {', '.join(missing)}, or {last}.",
-            ha="center",
-            size=10.5,
-            color=MUTED,
-        )
+        note = f"The BeyondArena snapshot has no results for {', '.join(missing)}, or {last}."
+    else:
+        note = "FirePFN appears only in the TabKit panel because its upstream adapter covers 38 of 51 datasets."
+    fig.text(0.5, 14 / height, note, ha="center", size=10.5, color=MUTED)
     save_svg(fig, f"{subtitle} · {view.title} · {' and '.join(sources.values())}", output)
 
 
@@ -528,8 +537,6 @@ def main():
         if not quickstart:
             parameters = points.with_name("parameters.csv")
             sizes = parameter_groups(groups, parameters if parameters.exists() else directory / "parameters.csv")
-            draw_comparison(groups, INFERENCE, output / "inference-comparison.svg")
-            draw_comparison(groups, FIT, output / "fit-comparison.svg")
             draw_comparison(sizes, PARAMETERS, output / "parameters-comparison.svg")
             draw_comparison(sizes, SIZE_INFERENCE, output / "parameters-inference.svg")
             draw_comparison(sizes, ENSEMBLE_INFERENCE, output / "parameters-ensemble-inference.svg")
@@ -537,6 +544,7 @@ def main():
             if quickstart:
                 draw_comparison(groups, view, output / f"{view.axis.lower()}.svg", quickstart=True)
             else:
+                draw_comparison(groups, view, output / f"{view.axis.lower()}-comparison.svg")
                 for source, rows in groups.items():
                     draw_lite(source, rows, view, output / f"{source}-{view.axis.lower()}.svg")
 

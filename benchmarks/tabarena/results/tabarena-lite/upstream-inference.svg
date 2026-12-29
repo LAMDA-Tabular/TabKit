@@ -318,6 +318,11 @@ z
    </g>
    <g id="line2d_40">
     <g clip-path="url(#p519c9cc2f4)">
+     <use xlink:href="#m38503317c5" x="695.527897" y="336.423542" style="fill: #acb1b8; stroke: #000000; stroke-opacity: 0; stroke-width: 0.95"/>
+    </g>
+   </g>
+   <g id="line2d_41">
+    <g clip-path="url(#p519c9cc2f4)">
      <use xlink:href="#m38503317c5" x="710.957835" y="317.524697" style="fill: #acb1b8; stroke: #000000; stroke-opacity: 0; stroke-width: 0.95"/>
     </g>
    </g>
@@ -492,6 +497,17 @@ z
    </g>
    <g id="text_30">
     <g id="patch_22">
+     <path d="M 701.987897 336.463542
+L 749.181647 336.463542
+L 749.181647 326.383542
+L 701.987897 326.383542
+z
+" style="fill: #ffffff"/>
+    </g>
+    <text style="font-weight: 500; font-size: 9px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #555c64" x="702.527897" y="334.168542" transform="rotate(-0 702.527897 334.168542)">RefineICL-2</text>
+   </g>
+   <g id="text_31">
+    <g id="patch_23">
      <path d="M 668.545335 307.564697
 L 753.370335 307.564697
 L 753.370335 297.484697
@@ -502,10 +518,10 @@ z
     <text style="font-weight: 500; font-size: 9px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: middle; fill: #555c64" x="710.957835" y="305.269697" transform="rotate(-0 710.957835 305.269697)">EXAONE-Tabular-1.5</text>
    </g>
   </g>
-  <g id="text_31">
+  <g id="text_32">
    <text style="font-weight: 800; font-size: 20px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #14161a" x="59" y="32.1" transform="rotate(-0 59 32.1)">Pareto Front, inference time</text>
   </g>
-  <g id="text_32">
+  <g id="text_33">
    <text style="font-weight: 600; font-size: 11.7px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #555c64" x="59" y="52.5685" transform="rotate(-0 59 52.5685)">TabArena-Lite   ·   Upstream implementations on RTX PRO 6000   ·   51 datasets</text>
   </g>
  </g>

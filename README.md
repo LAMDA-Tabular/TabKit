@@ -36,6 +36,7 @@
 
 ## 📢 News
 
+- **Dec 28, 2026** — TabKit now supports [RefineICL-2](docs/model-cards/refineicl-2.md) and [FirePFN](docs/model-cards/firepfn.md) for classification and regression.
 - **Dec 25, 2026** — [TabKit 0.1.1](https://github.com/LAMDA-Tabular/TabKit/releases/tag/v0.1.1) brings [streaming context selection](docs/inference.md#sample-a-stream), [out-of-fold predictions](docs/extensions/oof.md) and [memory-aware batching](docs/runtime.md#batching) to the table API.
 - **Dec 22, 2026** — Added [EXAONE-Tabular-1.5](docs/model-cards/exaone-tabular-1.5.md) for classification and regression.
 - **Dec 17, 2026** — The new [Trainer](docs/trainer.md) supports [pretraining from scratch](docs/develop-a-model.md) and [fine-tuning pretrained models](docs/finetuning.md).
@@ -228,7 +229,7 @@ For a longer run, try the [600-step example](examples/README.md#pretrain-a-model
 
 ## 📊 Benchmarks
 
-We compared TabKit with the upstream implementations of 15 models on [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results). Each pair ran on the same RTX PRO 6000 across 51 datasets. The median absolute Elo difference was **0.75**.
+We evaluated 17 models on [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results). For 16 models, we also ran the upstream implementations on the same RTX PRO 6000 across all 51 datasets. The median absolute Elo difference across these pairs was **0.80**.
 
 Under TabKit’s [shared timing protocol](benchmarks/README.md#compare-models-under-one-protocol), fit time includes eight validation folds and a full refit. Inference time includes CPU-to-GPU context transfers.
 
@@ -247,16 +248,17 @@ Each pair shows **upstream → TabKit**, with the lower time in bold. Across the
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Causilo-1.5 | 2129.57 → 2129.57 | **0.8982** → 1.3393 | **1102.50** → 1419.98 | 0.24448 → **0.13589** | 207.16 → **72.14** | 1.80× |
 | Kumo-Large | 2059.55 → 2059.55 | 2.4681 → **1.8751** | 2855.00 → **2495.44** | 0.25402 → **0.14991** | 160.74 → **139.01** | 1.69× |
+| RefineICL-2 | 2045.40 → 2047.50 | 2.6457 → **1.0733** | 1703.91 → **1277.45** | 0.32281 → **0.09364** | 149.59 → **70.07** | 3.45× |
 | Seldon | 1943.34 → 1942.32 | 1.5511 → **1.0064** | 1406.25 → **1262.69** | 0.11464 → **0.06393** | 160.14 → **64.74** | 1.79× |
 | TabPFN-3.5 | 1867.61 → 1866.76 | **1.0222** → 1.1183 | 1305.08 → **1216.03** | 0.27638 → **0.08017** | 230.94 → **65.87** | 3.45× |
 | Lattice | 1834.25 → 1834.25 | 0.8915 → **0.7508** | 674.56 → **566.55** | 0.07741 → **0.06013** | 36.14 → **26.31** | 1.29× |
 | TabICLv2 | 1562.36 → 1563.23 | 0.8454 → **0.6765** | 857.49 → **506.13** | 0.12642 → **0.05042** | 89.08 → **24.79** | 2.51× |
 
-[![TabArena-Lite inference time versus parameter count × ensemble size for 15 models. Upstream implementations are on the left and TabKit is on the right.](benchmarks/tabarena/results/tabarena-lite/parameters-ensemble-inference.svg)](benchmarks/tabarena/results/tabarena-lite/parameters-ensemble-inference.svg)
+[![TabArena-Lite inference time versus parameter count × ensemble size. The left panel shows 16 upstream implementations and the right shows 17 TabKit models.](benchmarks/tabarena/results/tabarena-lite/parameters-ensemble-inference.svg)](benchmarks/tabarena/results/tabarena-lite/parameters-ensemble-inference.svg)
 
-The horizontal axis shows [parameter count × configured ensemble size](benchmarks/tabarena/results/tabarena-lite/parameters.csv), averaged over 38 classification and 13 regression datasets. Lower points indicate faster median inference per 1,000 test rows. Across the 15 models, median inference time correlated more strongly with this product in TabKit (Spearman’s ρ = **0.946**) than in the upstream implementations (ρ = **0.879**).
+The horizontal axis shows [parameter count × configured ensemble size](benchmarks/tabarena/results/tabarena-lite/parameters.csv), averaged over 38 classification and 13 regression datasets. Lower points indicate faster median inference per 1,000 test rows. Across the 16 matched models, median inference time correlated more strongly with this product in TabKit (Spearman’s ρ = **0.935**) than in the upstream implementations (ρ = **0.865**).
 
-[See all 15 variants and the timing protocol](benchmarks/tabarena/README.md#tabarena-lite-results)
+[See all 17 variants and the timing protocol](benchmarks/tabarena/README.md#tabarena-lite-results)
 
 </details>
 
