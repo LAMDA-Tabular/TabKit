@@ -23,7 +23,7 @@ from ...nn.attention import CUDA_GRID_LIMIT, DEFAULT_FP8_MIN_CONTEXT, attend_con
 from ...nn.kv_cache import QuantizedProjection
 from ...nn.query import scale_query, try_scaled_query
 from ...nn.residual import try_add_autocast_rms_norm
-from ...nn.rmsnorm import AutocastRMSNorm, autocast_rms_norm
+from ...nn.rmsnorm import AutocastRMSNorm, autocast_rms_norm, try_packed_key_norm_
 from ...nn.rotary import rotary_tables
 from .architecture import BlockConfig
 
@@ -144,14 +144,17 @@ class MultiheadAttention(nn.MultiheadAttention):
         E = self.embed_dim
         bias = None if self.in_proj_bias is None else self.in_proj_bias[E:]
         kv = F.linear(key, self.in_proj_weight[E:], bias)
-        kv = (
-            kv.unflatten(-1, (2, E))
-            .unsqueeze(0)
-            .transpose(0, -2)
-            .squeeze(-2)
-            .contiguous()
-        )
-        k, v = self._key_value_heads(kv[0], kv[1])
+        heads = None
+        if self.backend in ("native", "sdpa", "chunked_sdpa"):
+            heads = try_packed_key_norm_(
+                kv, self.num_heads, HEAD_NORM_EPS, backend=self.rmsnorm_backend,
+                inv_freq=self.inv_freq, position_dtype=torch.float32,
+            )
+        if heads is None:
+            kv = kv.unflatten(-1, (2, E)).movedim(-2, 0).contiguous()
+            k, v = self._key_value_heads(kv[0], kv[1])
+        else:
+            k, v = heads[0].transpose(-3, -2), heads[1].transpose(-3, -2)
         if kv_heads is not None:
             k, v = k[..., :kv_heads, :, :], v[..., :kv_heads, :, :]
         if torch.is_autocast_enabled(k.device.type):

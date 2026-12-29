@@ -107,7 +107,7 @@ model.fit(X, y)
 print(model.inference_info()["largest_fit_buffer_bytes"])
 ```
 
-Kumo, RefineICL-2, Seldon, TabFM, TabICL, TabICLv2, Lattice and EXAONE-Tabular-1.5 support this option during cached fits. To enable it for a single table, use `model.fit(X, y, offload="cpu")`. Uncached validation folds keep their usual execution. The default `offload=None` leaves each family's workspace policy unchanged. `cache_content` and `cache_device` still control what prediction reuses and where it lives.
+FirePFN, Kumo, RefineICL-2, Seldon, TabFM, TabICL, TabICLv2, Lattice and EXAONE-Tabular-1.5 support this option during cached fits. To enable it for a single table, use `model.fit(X, y, offload="cpu")`. Uncached validation folds keep their usual execution. The default `offload=None` leaves each family's workspace policy unchanged. `cache_content` and `cache_device` still control what prediction reuses and where it lives.
 
 The reported size covers the largest single host workspace. Allow extra RAM for the input, staging buffers and any CPU cache. Transfers can slow fitting, and changes in batch shape can affect mixed-precision rounding. Leave the default in place when GPU memory is sufficient.
 
@@ -319,6 +319,7 @@ with tk.record_inference() as trace:
     model.fit(X_train, y_train)
     proba = model.predict_proba(X_val)
 print(trace.triton_ops)
+print(trace.triton_ops_by_phase)
 ```
 
 Inspect `rmsnorm_backends`, `layernorm_backends`, `rotary_backends`, `swiglu_backends` and `fused_backends` under `tk.model_info(name)["native"]`. Empty tuples mean the option is unavailable.
@@ -327,12 +328,46 @@ Inspect `rmsnorm_backends`, `layernorm_backends`, `rotary_backends`, `swiglu_bac
 - TabICL exposes LayerNorm and RoPE. Both TabPFN-3.5 sizes, LightPFN and TabSil-1.5 also expose RMSNorm. Kumo and Seldon tie fused RoPE to RMSNorm. Inpriora exposes RMSNorm, SwiGLU and LayerNorm in its regression label embedding.
 - TabPFN-3.5 RMSNorm and Inpriora residual RMSNorm use a size heuristic in `auto`. They prefer PyTorch below 32,768 independent vectors per call to limit dispatch overhead. Each token and head can contribute a vector, so this threshold counts more than table rows. TabPFN-3.5 accumulates FP16 inputs in FP32.
 - Kumo, Seldon, EXAONE-Tabular-1.5 and Lattice rotate Q/K before per-head RMSNorm (`rotary_rmsnorm`). TabSil-1.5 normalizes first (`rmsnorm_rotary`). Use `tabkit.nn.rotary_rms_norm(..., norm_first=True)` for the latter order. Both orders support token-major heads (`sequence_dim=-3`), head-major layouts (`-2`) and strided projections. LightPFN's released row attention uses RoPE without per-head normalization.
+- During CUDA autocast inference, Kumo, RefineICL-2, FirePFN's table encoder and Seldon's ICL layers can normalize keys in a fresh K/V projection buffer. SDPA reads both views without a separate value copy. Cache policy and precision stay the same.
 - Under CUDA autocast, Kumo, Seldon and EXAONE-Tabular-1.5 can fuse query normalization with log-length scaling (`scaled_query`) and the optional two-layer gate (`gated_query`). This follows `rmsnorm_backend` and requires an enabled rotary backend where RoPE is configured separately. The gate can introduce small rounding differences. Use `rmsnorm_backend="torch"` for the reference computation.
 - The normalization backend can fuse a residual addition with RMSNorm in Kumo, Seldon, EXAONE-Tabular-1.5, Inpriora, LightPFN and TabSil-1.5, or with LayerNorm in TabICL, TabICLv2 and Lattice. Both outputs remain available to the block. Look for `add_rmsnorm` or `add_layernorm` in the trace.
 - Both Lattice sizes, Causilo-1.5, EXAONE-Tabular-1.5 and LightPFN-2 use `fused_backend="torch"` or `"auto"` for family-specific operations. EXAONE can fuse cell features and their projection (`cell_embedding`).
 - Causilo-1.5 and LightPFN-2 also use the shared residual addition and RMSNorm implementation. Causilo uses it for large, dense column updates and can normalize keys in a packed K/V projection (`packed_k_norm`) under CUDA FP16 autocast. LightPFN-2 uses it in the ICL blocks and may stay entirely on PyTorch for small tables.
 
-`trace.triton_ops` lists each observed Triton operation once, including specialized paths such as `lattice.attn_res`, `causilo.cls_readout` and `lightpfn_2.cell_embedding`. The list excludes warmup, kernel self-checks and kernels generated internally by PyTorch. To inspect prediction alone, put only `predict` or `predict_proba` inside the scope. Use `trace.operator_backends` to see which operations used both PyTorch and Triton.
+`trace.triton_ops` lists each observed Triton operation once. Use `trace.triton_ops_by_phase` for individual stages and `trace.operator_backends` for backend choices. Warmup, kernel self-checks and kernels generated internally by PyTorch are excluded.
+
+`trace.metrics()` groups operations by timing stage. `fit_triton_ops` covers fit, validation predictions and refit. `infer_triton_ops` covers prediction. A direct layer call outside these stages appears only in the overall `triton_ops` list and the `unscoped` entry.
+
+### Optional sequence kernels
+
+[FirePFN](model-cards/firepfn.md) uses the shared `tabkit.nn.mamba3_siso` scan for both tasks and `tabkit.nn.gated_delta_rule` for classification. They mix labeled rows during context construction. Predictions that reuse the fitted context skip these scans. The readout still uses the configured attention backend.
+
+| Setting | Explicit CUDA provider | Optional extra | Requirements for the CUDA path |
+|---|---|---|---|
+| `gated_delta_backend` | `"fla"` | `fla` ([fla-core](https://pypi.org/project/fla-core/)) | SM80+, 64 Q/K channels and 64 or 128 V channels per head |
+| `mamba3_backend` | `"mamba_ssm"` | `mamba3` ([mamba-ssm](https://pypi.org/project/mamba-ssm/)) | SM90+, 64 Q/K/V channels per head, SISO without rotation |
+
+Each setting defaults to `"torch"` for everyday use and `"auto"` for benchmarks. With `"auto"`, each scan independently uses its installed provider for supported BF16 CUDA inputs in eager inference. Missing packages, unsupported inputs, gradient tracking and compilation select PyTorch. Explicit provider names require the CUDA path. Kernel execution errors propagate in either mode.
+
+Install either or both extras. Install PyTorch first. Building `mamba-ssm` from source requires a compatible CUDA toolkit and may require [disabling build isolation](https://github.com/state-spaces/mamba#installation).
+
+```bash
+python -m pip install -e '.[firepfn,fla,mamba3]'
+```
+
+Using the Wine split above, inspect the dispatched providers during fit. First use can include compilation and autotuning.
+
+```python
+model = tk.AutoModel.from_name(
+    "FirePFN", task="classification", device="cuda",
+    gated_delta_backend="auto", mamba3_backend="auto",
+)
+with tk.record_inference() as trace:
+    model.fit(X_train, y_train)
+print(trace.operator_backends["gated_delta"], trace.operator_backends["mamba3"])
+```
+
+The benchmark records `gated_delta_backends_used` and `mamba3_backends_used`. The Mamba-3 SISO kernel also appears in `triton_ops`. FLA selects its own implementation internally.
 
 ## Compilation and warmup
 

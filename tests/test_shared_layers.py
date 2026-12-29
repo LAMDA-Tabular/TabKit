@@ -12,7 +12,7 @@ from tabkit.nn import (
     packed_swiglu, rms_norm, silu_mul,
 )
 from tabkit.nn._backends import fused_kernels, fused_kernels_enabled
-from tabkit.nn.attention import batched_sdpa, flash_attention_3_varlen
+from tabkit.nn.attention import attend_table, batched_sdpa, flash_attention_3_varlen
 from tabkit.nn.readout import hierarchical_probabilities
 
 
@@ -163,6 +163,11 @@ def test_table_batch_sdpa_keeps_broadcast_keys_masks_and_complete_context():
         expected = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
         actual = batched_sdpa(q, k, v, mask, max_batch=2)
         torch.testing.assert_close(actual, expected)
+        actual = attend_table(
+            "sdpa", *(t.transpose(1, 2) for t in (q, k, v)),
+            site="test.rows", chunk_size=2, batch_limit=2, mask=mask,
+        )
+        torch.testing.assert_close(actual, expected.transpose(1, 2))
 
     options = dict(scale=0.35, enable_gqa=True)
     expected = F.scaled_dot_product_attention(q, k[:, :1].expand(5, -1, -1, -1), v[:, :1], **options)
@@ -207,15 +212,26 @@ def test_triton_summary_excludes_warmup_and_combines_specialized_kernels():
     with record_inference() as trace:
         with inference_phase("warmup"):
             observe("swiglu", "triton")
-        for phase in ("refit", "predict"):
-            with inference_phase(phase):
-                observe("rmsnorm", "triton")
-                observe("lattice.attn_res", "triton")
+        with inference_phase("fit"):
+            observe("rotary", "triton")
+        with inference_phase("validation"):
+            observe("mamba3", "mamba_ssm")
+            observe("gated_delta", "fla")
+        with inference_phase("refit"):
+            observe("rmsnorm", "triton")
+            observe("mamba3", "mamba_ssm")
+        with inference_phase("predict"):
+            observe("rmsnorm", "triton")
+            observe("lattice.attn_res", "triton")
+            observe("rotary", "torch")
         observe("rmsnorm", "torch")
+        observe("unscoped", "triton")
 
-    assert trace.triton_ops == ("lattice.attn_res", "rmsnorm")
+    assert trace.triton_ops == ("lattice.attn_res", "mamba3", "rmsnorm", "rotary", "unscoped")
     metrics = trace.metrics()
-    assert metrics["triton_ops"] == "lattice.attn_res,rmsnorm"
+    assert metrics["triton_ops"] == ",".join(trace.triton_ops)
+    assert metrics["fit_triton_ops"] == "mamba3,rmsnorm,rotary"
+    assert metrics["infer_triton_ops"] == "lattice.attn_res,rmsnorm"
     assert metrics["rmsnorm_backends_used"] == "torch,triton"
     assert "lattice.attn_res_backends_used" not in metrics
 
@@ -435,6 +451,38 @@ def test_shared_multihead_matches_pytorch_masks_cache_and_backward(bias):
         layer(query, support, support, attn_mask=mask.T)
     with pytest.raises(ValueError, match="key_padding_mask"):
         layer(query, support, support, key_padding_mask=pad[0])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@torch.no_grad()
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_packed_key_normalization_preserves_values_and_hooks(dtype):
+    pytest.importorskip("triton")
+    from tabkit.models.kumo.layers import Block, Rotary
+    from tabkit.models.seldon.attention import MultiheadAttention as SeldonAttention
+    from tabkit.nn._backends import configure_operators
+    from tabkit.nn.rmsnorm import HAS_FUSED_RMS_NORM
+
+    if not HAS_FUSED_RMS_NORM or torch.cuda.get_device_capability() < (8, 0):
+        pytest.skip("requires fused ATen head reductions and NVIDIA compute capability 8.0+")
+    x = torch.randn(2, 3, 17, 128, device="cuda", dtype=dtype)
+    kumo = Block(128, 4, rope=Rotary(32)).attn.cuda()
+    seldon = SeldonAttention(128, 4, bias=False).cuda()
+    with torch.autocast("cuda", dtype=dtype):
+        for layer in (kumo, seldon):
+            configure_operators(layer, rmsnorm_backend="auto")
+            k, v = layer.key_value(x)
+            assert k.untyped_storage().data_ptr() == v.untyped_storage().data_ptr()
+            if layer is kumo:
+                # Replacing the normalized keys through a hook must still work.
+                with layer.key_transform.register_forward_hook(lambda m, args, out: -out):
+                    negated, expected_v = layer.key_value(x)
+                expected_k = -negated
+            else:
+                projection = F.linear(x, layer.in_proj_weight[128:])
+                expected_k, expected_v = layer._key_value_heads(*projection.chunk(2, -1))
+            torch.testing.assert_close(k, expected_k, rtol=0, atol=0)
+            torch.testing.assert_close(v, expected_v, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("family", ["kumo", "tabfm"])

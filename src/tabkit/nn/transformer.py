@@ -33,6 +33,9 @@ class PackedAttention(nn.Module):
     def key_value(self, rows):
         width = rows.size(-1)
         kv = F.linear(rows, self.qkv_lin.weight[width:], self.qkv_lin.bias[width:])
+        return self._key_value_heads(kv)
+
+    def _key_value_heads(self, kv):
         key, value = (t.unflatten(-1, (self.heads, -1)) for t in kv.chunk(2, -1))
         return self.key_transform(key).to(value.dtype).contiguous(), value.contiguous()
 

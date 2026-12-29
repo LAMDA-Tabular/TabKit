@@ -76,6 +76,10 @@ class KumoConfig(FP8ICLConfigMixin, MemberSamplingMixin, MemberwiseConfig):
         }
 
     @property
+    def num_inducing_points(self):
+        return self.preset.num_inducing_points
+
+    @property
     def preset(self):
         return _PRESETS[self.size]
 

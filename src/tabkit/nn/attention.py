@@ -790,10 +790,14 @@ def attend_table(
     batch_limit=None,
 ):
     """Flatten broadcast table axes while preserving packed heads and their scales."""
-    batch = torch.broadcast_shapes(q.shape[:-3], k.shape[:-3])
+    batch = q.shape[:-3]
+    if batch != k.shape[:-3]:
+        batch = torch.broadcast_shapes(batch, k.shape[:-3])
 
     def flatten(t):
-        return t.expand(*batch, *t.shape[-3:]).reshape(-1, *t.shape[-3:])
+        if t.shape[:-3] != batch:
+            t = t.expand(*batch, *t.shape[-3:])
+        return t if t.ndim == 4 else t.reshape(-1, *t.shape[-3:])
 
     q, k, v = flatten(q), map_projection(flatten, k), map_projection(flatten, v)
     if query_scale is not None:
@@ -822,4 +826,4 @@ def attend_table(
         out = torch.cat(outputs)
     else:
         out = attend(name, q, k, v, query_scale=query_scale, **options)
-    return out.reshape(*batch, *out.shape[-3:])
+    return out if len(batch) == 1 else out.reshape(*batch, *out.shape[-3:])

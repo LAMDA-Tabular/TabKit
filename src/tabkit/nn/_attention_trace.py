@@ -8,7 +8,7 @@ import torch
 
 
 _calls = ContextVar("table_attention_calls", default=None)
-_phase = ContextVar("table_attention_phase", default="unscoped")
+current_phase = ContextVar("table_inference_phase", default="unscoped")
 
 
 class AttentionCalls(set):
@@ -117,16 +117,16 @@ def attention_phase(phase, *, compiled=False):
         # TabKit selects the registered backend outside compiled tensor kernels.
         # Counts may still omit native attention inside a compiled region.
         calls.compiled_phases.add(phase)
-    token = _phase.set(phase)
+    token = current_phase.set(phase)
     try:
         yield
     finally:
-        _phase.reset(token)
+        current_phase.reset(token)
 
 
 def record_attention_rejection(site, name, fallback, reason):
     if not torch.compiler.is_compiling() and (calls := _calls.get()) is not None:
-        calls._rejections[_phase.get(), site, name].add((fallback, reason))
+        calls._rejections[current_phase.get(), site, name].add((fallback, reason))
         if calls.strict:
             raise RuntimeError(f"Attention fallback at {site}: {name} -> {fallback} ({reason})")
 
@@ -134,12 +134,12 @@ def record_attention_rejection(site, name, fallback, reason):
 def record_kv_read(site, name, fmt, mode):
     if not torch.compiler.is_compiling() and (calls := _calls.get()) is not None:
         calls.kv_reads.add((site, name, fmt, mode))
-        calls.read_counts[_phase.get(), site, name, fmt, mode] += 1
+        calls.read_counts[current_phase.get(), site, name, fmt, mode] += 1
 
 
 def record_attention_call(site, name, *, q, k, v, requested=None):
     if not torch.compiler.is_compiling() and (calls := _calls.get()) is not None:
         calls.add((site, name))
-        key = (_phase.get(), site, requested or name, name)
+        key = (current_phase.get(), site, requested or name, name)
         calls.counts[key] += 1
         calls.flops[key] += 2 * q.shape[:-1].numel() * k.shape[-2] * (q.shape[-1] + v.shape[-1])

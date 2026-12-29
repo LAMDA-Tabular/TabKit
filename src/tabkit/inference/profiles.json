@@ -205,6 +205,12 @@
       },
       "member_batch_size": 1
     },
+    "FirePFN": {
+      "num_estimators": 2,
+      "column_types": "category",
+      "cache_content": "auto",
+      "cuda_autocast_dtype": "bfloat16"
+    },
     "RefineICLV2": {
       "num_estimators": 8,
       "cache_content": "auto",

@@ -9,7 +9,7 @@ from torch.nn import functional as F
 
 from ..kernels.triton import can_fuse
 from ._backends import configure_operators, observe, record_operator_backends
-from .rotary import apply_rotary
+from .rotary import apply_rotary, rotary_tables
 
 # ATen uses a different per-head reduction when the fused operator is present.
 HAS_FUSED_RMS_NORM = torch.version.cuda is not None and hasattr(torch.ops.aten, "_fused_rms_norm")
@@ -73,12 +73,13 @@ def try_unit_rms_(packed, *, keys_only=False):
 
 def try_head_rms_norm(
     x, weight, eps, *, rope=None, sequence_dim=-2, interleaved=False,
-    fp32_rotation=False, output_dtype=None, norm_first=False,
+    fp32_rotation=False, output_dtype=None, norm_first=False, _inplace=False,
 ):
     """Read strided projected heads directly, including K views of packed K/V."""
     output_dtype = x.dtype if output_dtype is None else output_dtype
     if (
         not can_fuse(x) or x.dtype not in _DTYPES or output_dtype not in _DTYPES
+        or (_inplace and x.dtype != output_dtype)
         or not 1 <= x.ndim <= 5
         or x.size(-1) not in ((16, 32, 64, 128) if HAS_FUSED_RMS_NORM else (16,))
         or (weight is not None and (
@@ -107,6 +108,7 @@ def try_head_rms_norm(
         x, weight, eps, rope=rope, vectorized=HAS_FUSED_RMS_NORM,
         sequence_dim=sequence_dim, interleaved=interleaved,
         fp32_rotation=fp32_rotation, output_dtype=output_dtype, norm_first=norm_first,
+        inplace=_inplace,
     )
     observe("rmsnorm", "triton")
     if rope is not None:
@@ -292,6 +294,25 @@ def inference_autocast_dtype(x):
     ):
         return torch.get_autocast_dtype("cuda")
     return None
+
+
+def try_packed_key_norm_(kv, heads, eps, *, backend, inv_freq=None, position_dtype=None):
+    """Normalize only K in a fresh linear projection [..., rows, 2 * width].
+
+    The two returned views share the projection. Never pass a stored cache or
+    caller-owned input here. A failed dispatch leaves the projection untouched.
+    """
+    if (
+        backend not in ("auto", "triton") or not can_fuse(kv)
+        or inference_autocast_dtype(kv) != kv.dtype or not kv.is_contiguous()
+        or not 2 <= kv.ndim <= 4 or not kv.numel()
+    ):
+        return None
+    key, value = kv.unflatten(-1, (2, heads, -1)).unbind(-3)
+    rope = None if inv_freq is None else rotary_tables(key, inv_freq, position_dtype=position_dtype)
+    if try_head_rms_norm(key, None, eps, rope=rope, sequence_dim=-3, _inplace=True) is None:
+        return None
+    return key, value
 
 
 def autocast_rms_norm(x, weight, eps, *, backend, rope=None):

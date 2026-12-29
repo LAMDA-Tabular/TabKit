@@ -430,6 +430,8 @@ def predict_with_context(
 class PreparedContext:
     """An independently owned inference context. Operations on one handle are serialized."""
 
+    _request_revision = None
+
     def __init__(self, state, *, kind, rows, owner=None):
         self._state = state
         self._managed = isinstance(state, ManagedCache)
@@ -447,7 +449,7 @@ class PreparedContext:
             if not self.closed:
                 self._check()
             return {
-                k: v for k, v in vars(self).items() if k not in ("_lock", "_version")
+                k: v for k, v in vars(self).items() if k not in ("_lock", "_version", "_request_revision")
             }
 
     def __setstate__(self, state):
@@ -578,6 +580,26 @@ class PreparedContext:
             return min(limit, member_limit)
         return limit if (traversal or self.cache_traversal) == "member_first" else None
 
+    def _revision(self):
+        return getattr(self._owner, "_context_generation", None), getattr(self._owner, "training", None)
+
+    @contextmanager
+    def _checked_request(self):
+        # The lock spans preprocessing, staging and all row batches, including
+        # retries. Inspect every weight once per request, even on re-entry.
+        with self._lock:
+            self._check()
+            previous = self._request_revision
+            self._request_revision = self._revision()
+            try:
+                yield
+            finally:
+                self._request_revision = previous
+
+    def _check_query(self):
+        if self._request_revision is None or self.closed or self._request_revision != self._revision():
+            self._check()
+
     @contextmanager
     def query_batches(self, limit, rows, *, traversal=None, member_limit=None):
         """Select one owner of the query loop and scope staging to this request.
@@ -585,8 +607,7 @@ class PreparedContext:
         An integer delegates slicing to the family. None lets the caller slice
         rows while sharing at most the two existing transfer slots.
         """
-        with self._lock:
-            self._check()
+        with self._checked_request():
             if not limit or rows <= limit:
                 yield None
                 return
@@ -691,7 +712,7 @@ class PreparedContext:
             raise RuntimeError("Model changed; prepare a new context")
 
     def _move(self, *, offload):
-        self._check()
+        self._check_query()
         if not self._managed:
             raise NotImplementedError(
                 f"{self.kind} does not expose movable cache tensors"
@@ -718,7 +739,7 @@ class PreparedContext:
     def prefetch_query(self):
         """Overlap a known first group with preprocessing inside the prediction request."""
         with self._lock:
-            self._check()
+            self._check_query()
             if not self._managed or not self._fixed_groups:
                 yield
                 return
@@ -730,7 +751,7 @@ class PreparedContext:
         if self._offloaded:
             self._move(offload=False)
         else:
-            self._check()
+            self._check_query()
         return self._state
 
     @contextmanager
@@ -819,8 +840,8 @@ class PreparedContext:
         from .modeling_utils import _track_input_grad
 
         with self._lock:
-            self._check()
             if not hasattr(self._state, "predict_tensor"):
+                self._check()
                 options = getattr(self._owner, "tensor_query_requires", None)
                 hint = f". Fit with {options} to enable them" if options else ""
                 raise NotImplementedError(

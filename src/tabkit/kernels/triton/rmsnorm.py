@@ -176,10 +176,11 @@ def _head_norm(x, weight, cos, sin, out, rows, width: tl.constexpr, n1, n2, n3,
 
 
 def head_norm(x, weight, eps, *, rope, vectorized, sequence_dim, interleaved, fp32_rotation,
-              output_dtype, norm_first):
+              output_dtype, norm_first, inplace=False):
     cos, sin = (None, None) if rope is None else rope
     layout = torch.contiguous_format if vectorized or rope is not None else torch.preserve_format
-    out = torch.empty_like(x, memory_format=layout, dtype=output_dtype)
+    # Each program reads complete, disjoint heads before writing its result.
+    out = x if inplace else torch.empty_like(x, memory_format=layout, dtype=output_dtype)
     shape = (1,) * (5 - x.ndim) + x.shape
     pad = (0,) * (5 - x.ndim)
     rows = x.numel() // x.size(-1)
@@ -190,6 +191,8 @@ def head_norm(x, weight, eps, *, rope, vectorized, sequence_dim, interleaved, fp
             sequence_dim, interleaved, fp32_rotation, norm_first,
             enable_fp_fusion=False, num_warps=4,
         )
+    if inplace:
+        torch.autograd.graph.increment_version(x)
     return out
 
 

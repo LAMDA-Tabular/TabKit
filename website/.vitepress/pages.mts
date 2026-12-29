@@ -57,6 +57,7 @@ export const sidebar = [
       page('Model catalog', 'models', 'Find model names, supported tasks, installation extras, checkpoints and PyTorch source for each tabular foundation model.', { title: 'Supported models including TabPFN, TabICL, Kumo and Lattice' }),
       page('Causilo', 'models/causilo', 'Fit Causilo-1.5 with a bounded support set and inspect which labeled rows enter the context.'),
       page('EXAONE-Tabular 1.5', 'model-cards/exaone-tabular-1.5', 'Check EXAONE-Tabular-1.5 weight access, architecture, configuration, prediction examples and benchmark results.'),
+      page('FirePFN', 'model-cards/firepfn', 'Encode labeled rows with bidirectional state space layers and query the fitted context for class probabilities or quantiles.'),
       page('Inpriora', 'models/inpriora', 'Run Inpriora on a mixed table, reuse a fitted context, and inspect feature widths and sampling limits.'),
       page('Kumo', 'models/kumo', 'Compare Kumo-Small, Medium and Large, extract embeddings and inspect how attention heads affect cache storage.'),
       page('Lattice', 'models/lattice', 'Compare Lattice and Lattice-tiny class probabilities with identical support rows and learn how feature views and pooling work.'),

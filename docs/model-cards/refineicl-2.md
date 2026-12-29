@@ -37,12 +37,12 @@ For continuous targets, choose `task="regression"` and call `predict` for the me
 
 ## TabArena-Lite
 
-Both implementations ran all 51 `r0f0` splits of TabArena v0.1 with eight validation folds and a full refit. Each run was scored separately against the [same 117 reference methods](../../benchmarks/tabarena/README.md#tabarena-lite-results). Times per 1,000 rows are medians across splits.
+Both implementations ran all 51 `r0f0` splits of TabArena v0.1 on 26–27 December 2026 with eight validation folds and a full refit. Each run was scored separately against the [same 117 reference methods](../../benchmarks/tabarena/README.md#tabarena-lite-results). Times per 1,000 rows are medians across the [individual splits](../../benchmarks/tabarena/results/tabarena-lite/refineicl-2.csv).
 
-| Implementation | Elo ↑ | Fit s/1k ↓ | Fit total (s) ↓ | Infer s/1k ↓ | Infer total (s) ↓ |
-|---|---:|---:|---:|---:|---:|
-| [Upstream](https://huggingface.co/inclusionAI/LingSante-Pulse-RefineICL-2/tree/4794be330fa7b2c8b76c6100ffdc87688f8af3f2) | 2045.40 | 2.6457 | 1703.91 | 0.32281 | 149.59 |
-| TabKit | 2047.50 | 1.0733 | 1277.45 | 0.09364 | 70.07 |
+| Implementation | Splits | Elo ↑ | Fit s/1k ↓ | Fit total (s) ↓ | Infer s/1k ↓ | Infer total (s) ↓ |
+|---|---:|---:|---:|---:|---:|---:|
+| TabKit | 51/51 | 2047.50 | 1.0733 | 1277.45 | 0.09364 | 70.07 |
+| [Upstream](https://huggingface.co/inclusionAI/LingSante-Pulse-RefineICL-2/tree/4794be330fa7b2c8b76c6100ffdc87688f8af3f2) | 51/51 | 2045.40 | 2.6457 | 1703.91 | 0.32281 | 149.59 |
 
 Both runs used an RTX PRO 6000, 32 CPUs, PyTorch 2.13.0+cu130 and Triton 3.7.1, with eight members and FP16 autocast for classification or BF16 for regression. The shared PyTorch version was above the upstream package's declared range (`>=2.10,<2.13`).
 

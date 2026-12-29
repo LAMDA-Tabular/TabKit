@@ -249,7 +249,7 @@ class RowEmbedding(LabelEmbedding):
         backend = configured_group_backend(config, "row_embedding", native="sdpa")
         self.col_blocks = nn.ModuleList(
             ColumnBlock(
-                width, config.preset.num_inducing_points, backend=backend,
+                width, config.num_inducing_points, backend=backend,
                 chunk=config.attention_chunk_size, family=config.model_type,
             )
             for _ in range(config.num_embedding_layers)

@@ -29,6 +29,13 @@ TabArena v0.1 covers 51 datasets. Lite evaluates the first split of each dataset
 
 The median absolute Elo difference between TabKit and the upstream implementations was **0.75** across the 15 models.
 
+**Additional TabKit results · 27 December 2026.** Both models completed all 51 splits. The model cards link to per-split errors and timings. Upstream results cover all 51 splits for RefineICL-2 and the 38 classification splits for FirePFN.
+
+| Variant | Elo ↑ | Fit s/1k ↓ | Fit total (s) ↓ | Infer s/1k ↓ | Infer total (s) ↓ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [RefineICL-2](../../docs/model-cards/refineicl-2.md#tabarena-lite) | 2047.50 | 1.0733 | 1277.45 | 0.09364 | 70.07 |
+| [FirePFN](../../docs/model-cards/firepfn.md#tabarena-lite) | 1518.54 | 0.4199 | 175.32 | 0.02785 | 6.78 |
+
 <details>
 <summary><strong>Published TabArena-Lite reference · 14 models</strong></summary>
 
@@ -59,7 +66,7 @@ The [pinned snapshot](https://huggingface.co/spaces/TabArena/leaderboard/resolve
 - **Fit s/1k and Infer s/1k** report the median across splits. For each split, multiply seconds by 1,000 and divide by the dataset's mean training or test row count. **End-to-end s/1k** (`total_s_1k`) is the median of the per-split sums.
 - **Environment** — TabKit ran on an RTX PRO 6000 with 32 CPUs, PyTorch 2.13.0+cu130 and Triton 3.7.1. Each split ran in a fresh process. Each model started with an empty compilation cache and reused it across splits.
 
-**TabArena-Lite protocol.** Each `r0f0` split includes eight validation folds and a full refit. TabKit includes [cache transfers](#default-refit-caches) in inference time. We replaced each model's default errors in the leaderboard snapshot and recomputed Elo and Improvability against the other 116 methods. We added EXAONE-Tabular-1.5 as a new entry against all 117 methods. RandomForest (default) anchors Elo at 1,000.
+**TabArena-Lite protocol.** Each `r0f0` split includes eight validation folds and a full refit. TabKit includes [cache transfers](#default-refit-caches) in inference time. For models in the leaderboard snapshot, we replaced their default errors and recomputed Elo and Improvability against the other 116 methods. We scored EXAONE-Tabular-1.5 and RefineICL-2 separately against all 117 methods. RandomForest (default) anchors Elo at 1,000.
 
 ### Quality versus time
 
@@ -226,7 +233,7 @@ For Full, `scores.csv` includes `repeat`, `fold` and TabArena's flattened `split
 
 Track [scores and progress](../README.md#read-the-results) in `scores.csv` and `run_status.json`. Each completed split counts once across resumes. TabKit records batches and `torch_num_threads` in `batch_sizes.jsonl`. With `--continue-on-error`, see `skipped_splits.jsonl` for failed splits.
 
-For both suites, each native `scores.csv` row lists the distinct [Triton operations](../../docs/runtime.md#operator-backends) observed during validation, refit and test prediction in `triton_ops`. Warmup and kernel self-checks are excluded.
+For both suites, native `scores.csv` rows list distinct [Triton operations](../../docs/runtime.md#operator-backends) in `fit_triton_ops` (including validation predictions and refit), `infer_triton_ops` (test prediction) and `triton_ops` (overall). An operation can appear in both stages. Warmup and kernel self-checks are excluded.
 
 ## BeyondArena
 
@@ -350,6 +357,7 @@ Validation retains support rows or fitted preprocessing. Full refit builds reusa
 | Kumo-Small | 8 | MHA | Layer inputs |
 | Kumo-Medium / Large | 8 / 16 | GQA | K/V used by the query heads |
 | RefineICLV2 | 8 | GQA, 8 Q and 2 KV heads | Column K/V and query K/V for support rows and eight task registers |
+| FirePFN | 2 | Four-head cross-attention | Column K/V, final support representations and regression targets where applicable |
 | Seldon-Mini | 4 | MHA | Layer inputs and column summaries |
 | Seldon | 8 classification, 4 regression | GQA, 16 Q and 2 KV heads | Query K/V and column summaries |
 | TabPFN-3.5 / Fast | 8 / 4 in the released checkpoints | MQA, 16 Q and 1 KV head | Query K/V and member processing state |

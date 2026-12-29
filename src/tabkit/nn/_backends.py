@@ -7,12 +7,17 @@ from functools import wraps
 import torch
 from torch.nn.modules import module as torch_module
 
+from ..kernels.recurrence import SCAN_PROVIDERS
+from ._attention_trace import current_phase
+
 FUSION_BACKENDS = ("torch", "auto", "triton")
 FUSION_OPTIONS = {
     "rmsnorm_backend": "RMSNorm",
     "layernorm_backend": "LayerNorm",
     "rotary_backend": "RoPE",
     "swiglu_backend": "SwiGLU",
+    "gated_delta_backend": "Gated Delta Rule",
+    "mamba3_backend": "Mamba-3 SISO",
     "fused_backend": "model-specific fused kernels",
 }
 _observed = ContextVar("operator_backends", default=None)
@@ -71,6 +76,9 @@ def operator_defaults(config, *, benchmark):
 
 
 def operator_backends(option):
+    provider = SCAN_PROVIDERS.get(option.removesuffix("_backend"))
+    if provider is not None:
+        return ("torch", "auto", provider.backend)
     if option == "fused_backend":
         # Composite fast paths always have shape-specific PyTorch fallbacks.
         return ("torch", "auto")
@@ -95,10 +103,10 @@ def configure_operators(network, config=None, **overrides):
 
 
 @contextmanager
-def record_operator_backends():
+def record_operator_backends(*, triton_by_phase=None):
     # A composite policy is not itself an observed operator.
     observed = {key.removesuffix("_backend"): set() for key in FUSION_OPTIONS if key != "fused_backend"}
-    token = _observed.set(observed)
+    token = _observed.set((observed, triton_by_phase))
     try:
         yield observed
     finally:
@@ -117,7 +125,14 @@ def suspend_operator_recording():
 
 def observe(operator, backend):
     """Report a dispatched operation. Use family.name for specialized kernels."""
-    if not torch.compiler.is_compiling() and (observed := _observed.get()) is not None:
-        if operator not in observed:
-            observed[operator] = set()
-        observed[operator].add(backend)
+    if torch.compiler.is_compiling() or (active := _observed.get()) is None:
+        return
+    observed, triton_by_phase = active
+    if operator not in observed:
+        observed[operator] = set()
+    observed[operator].add(backend)
+    # Mamba-3 SISO calls Triton directly. FLA selects its own kernel at runtime.
+    if triton_by_phase is not None and (
+        backend == "triton" or (operator == "mamba3" and backend == "mamba_ssm")
+    ):
+        triton_by_phase[current_phase.get()].add(operator)

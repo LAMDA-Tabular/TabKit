@@ -1,5 +1,6 @@
 """Optional, scoped observations of real table inference calls."""
 
+from collections import defaultdict
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, is_dataclass
@@ -160,15 +161,18 @@ class InferenceTrace:
     transfers: MemberTransfers
     table_conversions: dict
     operator_backends: dict = field(default_factory=dict)
+    triton_ops_by_phase: dict[str, set[str]] = field(default_factory=dict)
 
     @property
     def triton_ops(self) -> tuple[str, ...]:
-        """Distinct TabKit operations observed using Triton in this scope."""
-        names = (op for op, backends in self.operator_backends.items() if "triton" in backends)
-        return tuple(sorted(names))
+        """Distinct TabKit operations observed using Triton, including unscoped calls."""
+        return tuple(sorted(set().union(*self.triton_ops_by_phase.values())))
 
     def metrics(self):
         """Flat observations with the same column names as the Lite runner."""
+        # Validation predictions and the final refit both contribute to Fit.
+        ops = self.triton_ops_by_phase
+        fit_ops = set().union(*(ops.get(phase, ()) for phase in ("fit", "validation", "refit")))
         return {
             **_prediction_counts(self.batches, self.transfers),
             "table_conversions": ",".join(
@@ -206,6 +210,8 @@ class InferenceTrace:
             ),
             "rmsnorm_backends_used": ",".join(sorted(self.rmsnorm)),
             "triton_ops": ",".join(self.triton_ops),
+            "fit_triton_ops": ",".join(sorted(fit_ops)),
+            "infer_triton_ops": ",".join(sorted(ops.get("predict", ()))),
             # Keep model-specific names in the summary instead of widening each row.
             **{
                 f"{op}_backends_used": ",".join(sorted(backends))
@@ -218,14 +224,16 @@ class InferenceTrace:
 @contextmanager
 def record_inference(*, strict=False):
     """Observe fit and/or predict in this scope, including dispatch and stored KV."""
+    triton_by_phase = defaultdict(set)
     with (
         record_batch_sizes() as batches,
         record_attention_backends(strict=strict) as attention,
         record_kv_cache_formats() as kv_formats,
-        record_operator_backends() as operators,
+        record_operator_backends(triton_by_phase=triton_by_phase) as operators,
         record_member_transfers() as transfers,
         record_table_conversions() as conversions,
     ):
         yield InferenceTrace(
-            batches, attention, kv_formats, operators["rmsnorm"], transfers, conversions, operators
+            batches, attention, kv_formats, operators["rmsnorm"], transfers, conversions,
+            operator_backends=operators, triton_ops_by_phase=triton_by_phase,
         )

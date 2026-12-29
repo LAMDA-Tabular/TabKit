@@ -657,6 +657,31 @@ def test_member_grid_uses_actual_quantiles_and_rejects_incompatible_batches():
         collect_members(lambda: collect(True), 3, None)
 
 
+def test_context_checked_once_per_prediction(table):
+    from unittest.mock import patch
+
+    make, x, q = table
+    model = make(
+        "classification", cache_device="cpu_members", query_batch_size=2, cache_traversal="query_first",
+    ).fit(x, np.arange(len(x)) % 3)
+    head = model.backend_.head
+    with patch.object(head, "_context_version", wraps=head._context_version) as version:
+        model.predict_proba(q)
+        version.assert_called_once_with()
+
+    # Even a failed request must release the check before a direct cache call.
+    cache = model.backend_.context
+    with patch.object(cache, "predict", side_effect=RuntimeError("failed query")):
+        with pytest.raises(RuntimeError, match="failed query"):
+            model.predict_proba(q)
+    with torch.no_grad():
+        next(head.parameters()).add_(0.01)
+    with pytest.raises(RuntimeError, match="Model changed"):
+        cache.predict(q)
+    with pytest.raises(RuntimeError, match="Model changed"):
+        model.predict_proba(q)
+
+
 def test_cache_info_reports_one_member_traversal(table):
     make, x, q = table
     model = make("classification", cache_device="cpu_members", query_batch_size=2)

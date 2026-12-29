@@ -303,6 +303,8 @@ def small_config(name, task="classification"):
         return {"nlayers": 1, "emsize": 32, "nhead": 4, "num_buckets": 64}
     if name == "Inpriora":
         return {"architecture": small_inpriora_architecture()}
+    if name == "FirePFN":
+        return dict(cell_channels=16, num_embedding_layers=2, num_inducing_points=4, head_dim=8, hidden_size=16)
     if name == "RefineICLV2":
         return small_kumo_architecture(icl_channels=128, num_embedding_layers=2, num_icl_layers=2)
     if name.startswith("Kumo-Tabular"):

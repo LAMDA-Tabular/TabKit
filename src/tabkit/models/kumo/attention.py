@@ -10,7 +10,7 @@ from ...modeling_outputs import record_attention_heads
 from ...nn._backends import has_forward_hooks
 from ...nn.attention import attend_table
 from ...nn.query import scale_query, try_scaled_query
-from ...nn.rmsnorm import AutocastRMSNorm
+from ...nn.rmsnorm import AutocastRMSNorm, try_packed_key_norm_
 from ...nn.rotary import apply_rotary, rotary_tables
 from ...nn.transformer import PackedAttention
 
@@ -44,6 +44,8 @@ class RotaryRMSNorm(nn.Sequential):
 
 
 class QueryScaling(nn.Module):
+    length_cap = None
+
     def __init__(self, heads, gate_width=None):
         super().__init__()
         self.head_scale = nn.Parameter(torch.rand(heads))
@@ -73,39 +75,52 @@ class Attention(PackedAttention):
         nn.init.zeros_(self.out_lin.weight)
         nn.init.zeros_(self.out_lin.bias)
 
-    def scaled_query(self, rows, length):
-        q = self.project_query(rows)
-        transform, scaling = self.query_transform, self.sdpa.query_scaling
-        if (
-            q.is_cuda and not torch.is_grad_enabled() and not torch.compiler.is_compiling()
-            and type(scaling) is QueryScaling and type(transform) in (nn.Sequential, RotaryRMSNorm)
-            and not has_forward_hooks(scaling) and not has_forward_hooks(transform)
-        ):
-            fused = self._try_scaled_query(q, transform, scaling, length)
-            if fused is not None:
-                return fused
-        return self.sdpa.scale_query(transform(q), length)
-
     @staticmethod
-    def _try_scaled_query(q, transform, scaling, length):
-        """Only bypass the checkpoint's original rotary and weight-free norm slots."""
-        if len(transform) not in (1, 2):
+    def _fusable_norm(transform):
+        """Only bypass the original, unobserved rotary and weight-free norm slots."""
+        if type(transform) is RotaryRMSNorm:
+            if len(transform) != 2 or type(transform[0]) is not Rotary or has_forward_hooks(transform[0]):
+                return None
+        elif type(transform) is not nn.Sequential or len(transform) != 1:
             return None
         norm = transform[-1]
         if (
             type(norm) is not AutocastRMSNorm or norm.rmsnorm_backend not in ("auto", "triton")
-            or norm.eps != 1e-6 or norm.weight is not None or has_forward_hooks(norm)
+            or norm.eps != 1e-6 or norm.weight is not None
+            or has_forward_hooks(transform) or has_forward_hooks(norm)
         ):
             return None
-        tables = None
-        if len(transform) == 2:
-            rotary = transform[0]
-            if type(rotary) is not Rotary or has_forward_hooks(rotary):
-                return None
-            tables = rotary.tables(q)
-        return try_scaled_query(
-            q, scaling.head_scale, length, backend=norm.rmsnorm_backend, rope=tables, gate=scaling.gate,
-        )
+        return norm
+
+    def _key_value_heads(self, kv):
+        if kv.is_cuda and not torch.compiler.is_compiling() and self.sdpa.backend in ("sdpa", "chunked_sdpa"):
+            transform = self.key_transform
+            if (norm := self._fusable_norm(transform)) is not None:
+                heads = try_packed_key_norm_(
+                    kv, self.heads, norm.eps, backend=norm.rmsnorm_backend,
+                    inv_freq=transform[0].inv_freq if len(transform) == 2 else None,
+                )
+                if heads is not None:
+                    return heads
+        return super()._key_value_heads(kv)
+
+    def scaled_query(self, rows, length):
+        q = self.project_query(rows)
+        transform, scaling = self.query_transform, self.sdpa.query_scaling
+        if isinstance(scaling, QueryScaling) and scaling.length_cap is not None:
+            length = min(length, scaling.length_cap)
+        if (
+            q.is_cuda and not torch.is_grad_enabled() and not torch.compiler.is_compiling()
+            and type(scaling) is QueryScaling and not has_forward_hooks(scaling)
+            and (norm := self._fusable_norm(transform)) is not None
+        ):
+            tables = transform[0].tables(q) if len(transform) == 2 else None
+            fused = try_scaled_query(
+                q, scaling.head_scale, length, backend=norm.rmsnorm_backend, rope=tables, gate=scaling.gate,
+            )
+            if fused is not None:
+                return fused
+        return self.sdpa.scale_query(transform(q), length)
 
     def forward(self, query, kv, *, query_scale=None):
         attended = self.sdpa(query, *kv, query_scale=query_scale)

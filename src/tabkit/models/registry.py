@@ -198,6 +198,12 @@ ARCHITECTURES = (
         attention_site=AttentionSite.context_rows("inpriora.icl.rows"),
     ),
     Architecture.standard(
+        "firepfn", "FirePFN", "FirePFN",
+        context_kind="repr",
+        aliases=("LUHAI/FirePFN",),
+        attention_site=AttentionSite.context_rows("firepfn.icl.rows"),
+    ),
+    Architecture.standard(
         "refineicl_v2", "RefineICLV2", "RefineICLV2",
         context_kind="kv",
         aliases=(

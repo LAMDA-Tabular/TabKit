@@ -67,6 +67,8 @@ def load_inference_head(
     rotary_backend="torch",
     rmsnorm_backend="torch",
     swiglu_backend="torch",
+    gated_delta_backend="torch",
+    mamba3_backend="torch",
     fused_backend="torch",
     forward_numerics=None,
     preprocessing=None,
@@ -176,6 +178,8 @@ def load_inference_head(
         "layernorm_backend": layernorm_backend,
         "rotary_backend": rotary_backend,
         "swiglu_backend": swiglu_backend,
+        "gated_delta_backend": gated_delta_backend,
+        "mamba3_backend": mamba3_backend,
         "fused_backend": fused_backend,
     }
     validation_backends = None
