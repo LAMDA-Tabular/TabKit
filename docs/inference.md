@@ -1,6 +1,6 @@
 # Predict on a table
 
-Use `tk.AutoModel.from_name` to select a [model and task](models.md). For this example, install the Kumo extra with `python -m pip install 'tfmkit[kumo]'`. The first fit downloads the weights if needed.
+Use `tk.AutoModel.from_name` to select a [model and task](models.md). For the Kumo-Small examples, [install from source](installation.md#install-from-source) with `python -m pip install -e '.[kumo]'` in the repository root. The first fit downloads the weights if needed.
 
 ```python
 from sklearn.datasets import load_wine
@@ -19,6 +19,18 @@ print(model.classes_, model.predict_proba(X_val.head()))
 `fit` prepares the labeled rows for in-context learning and keeps the weights fixed. Reuse the fitted model for more queries or [save it](checkpoints.md). To switch models, install the corresponding extra and change the name. To update weights, see [fine-tuning](finetuning.md).
 
 Use `help(tk.AutoModel.from_name)` to see common options for classification and regression. Omitted options keep the model's defaults. Inspect `model.recipe.execution` for the resolved settings, including the [random state](#reproduce-an-experiment).
+
+## Predict one task
+
+Use `predict_task` when the support and query rows travel together. It creates a temporary context and leaves any previous fit available. Only the support labels enter prediction. You can keep evaluation labels in `task.y_query`.
+
+```python
+task = tk.TabTask(X_train, y_train, X_val, y_query=y_val)
+result = model.predict_task(task)
+print(result.point[:5], result.probabilities[:5])
+```
+
+`result.point` gives class labels or numerical predictions. A classifier also returns `classes` and `probabilities`. A regressor with [distribution support](predictions.md#regression-distributions) accepts `levels` and `grid_size`. Point-only regressors return `distribution_kind=None`. For repeated queries on the same support, use `fit` once.
 
 ## Single-member and ensemble inference
 
@@ -77,6 +89,22 @@ frozen = tk.StratifiedContext(96, seed=7).fit(X_train, y_train)
 print(frozen.select()[:5])
 model = tk.AutoModel.from_name("TabICLv2", context_selector=frozen)
 ```
+
+### Choose rows for each member
+
+Pass one array of positions per member to `fit` or `predict_task`. This controls the support of each member **within one ensemble**. The number of arrays sets the ensemble size unless you specified `num_estimators`, in which case the counts must match.
+
+```python
+model = tk.AutoModel.from_name("Kumo-Small", task="classification")
+model.check_capabilities("member_contexts", strict=True)
+rows = [tk.StratifiedContext(96, seed=i).fit(X_train, y_train).select() for i in (1, 2)]
+model.fit(X_train, y_train, member_contexts=rows)
+print(model.member_context_indices_[0][:5])
+```
+
+Use equally long, nonempty arrays of distinct positions within the row budget. Each member must see every class. Shared transforms fit on the union of the selected rows. Each member receives its rows in the specified order. This option requires one cached context and excludes a separate `context_selector` or shared sampling.
+
+For models with per-member sampling, `member_context_indices_` also reports the positions drawn by `max_context`. The positions refer to the original fit table. [Training embeddings](predictions.md#training-embeddings) use the same ordering.
 
 ### Combine several contexts
 

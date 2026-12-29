@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import torch
 from torch.utils.checkpoint import checkpoint
 
+from ...modeling_outputs import capturing_support, record_support_layer
 from .cache import (
     LayerCacheEntry,
     TabPFNCache,
@@ -175,6 +176,8 @@ class TabPFNV3Forward(TabPFNCacheMixin):
                 layer_cache[i], kv_dtype = finish_layer_cache(
                     entry, options, block.icl_attention.cache_site
                 )
+                if capturing_support(i):
+                    record_support_layer(i, hidden[:, :num_train])
                 del entry
             elif options.force_recompute_layer:
                 hidden, _ = checkpoint(

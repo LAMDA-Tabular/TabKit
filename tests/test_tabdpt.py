@@ -395,7 +395,7 @@ def test_checkpoint_and_fitted_support(name, classes, device, tmp_path, block_mo
     if not classes and name == "TabDPT-1.3":
         distribution = model.predict_distribution(query, levels=(0.1, 0.5, 0.9))
         assert distribution.quantiles.shape == (len(query), 3)
-        assert np.isfinite(distribution.mean).all()
+        np.testing.assert_allclose(distribution.point, expected, rtol=1e-5, atol=1e-5)
         assert (np.diff(distribution.quantiles, axis=-1) >= 0).all()
 
 

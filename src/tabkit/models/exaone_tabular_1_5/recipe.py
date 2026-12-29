@@ -6,6 +6,7 @@ import numpy as np
 import torch
 
 from ...preprocessing.columns import InputColumns
+from ...preprocessing.context import record_member_rows
 from ...selection import _take_rows, stratified_indices
 from . import transforms
 from .codes import draw_table
@@ -94,8 +95,9 @@ class Ensemble:
 
     def __init__(self, frame, schema, labels, classes, config, views, seed, device, positions=None):
         count = len(views)
-        if config.context_sampling == "native":
+        if config.context_sampling == "native" and positions is None:
             pool, positions = _selection(labels, classes, config.max_context, count, seed)
+            record_member_rows(positions, pool=pool)
             if not isinstance(pool, slice):
                 frame, labels = _take_rows(frame, pool, family=True), labels[pool]
         self.positions = positions

@@ -430,6 +430,7 @@ class NumericalICLModel(SupportSetPredictionMixin, TabModel):
     A task-specific subclass can fix task to a single value.
     """
 
+    supports_member_scores = True
     classification_output = "logits"
     regression_output = "mean"
     supports_distribution = False

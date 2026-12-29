@@ -11,7 +11,8 @@ Start with a [fitted estimator](inference.md) and [check model support](models.m
 | Rank experiments by expected improvement or uncertainty | [`acquisition_scores`](#bayesian-optimization) |
 | Test a feature given the other columns | [`conditional_randomization_test`](extensions/conditional-prediction.md#conditional-randomization) |
 | Predict different columns from one table | [`TabConditionalPredictor`](#conditional-prediction) |
-| Inspect raw scores or input gradients | [PyTorch interface](pytorch.md) |
+| Change temperature or pooling without a new forward pass | [Classification logits](#classification-logits) |
+| Differentiate scores with respect to inputs | [PyTorch interface](pytorch.md) |
 
 ## Query embeddings
 
@@ -28,6 +29,35 @@ hidden = model.get_embeddings(query, layer=-2)              # Penultimate ICL bl
 Each call runs a query against the fitted context. By default, `get_embeddings` averages the inputs to the prediction head over members and returns a float32 NumPy array. Set `layer` to a zero-based ICL layer index or count back from −1. Prepared contexts support the same method.
 
 All built-in families expose query rows and ICL hidden states on dense inputs. Fitted SAP-RPT-OSS models use the target token for each row. LightPFN-2 returns its primary ensemble. Constant or hierarchical predictors can raise `NotImplementedError` when the model cannot align members. See [structured outputs](pytorch.md#structured-outputs) for per-feature representations.
+
+## Training embeddings
+
+To inspect labeled support rows, choose one ICL block at fit time. This example saves the last block's outputs on CPU, including the support computations that a cache-only fit can usually skip.
+
+```python
+model.check_capabilities("support_embeddings", strict=True)
+model.fit(X_train, y_train, support_layer=-1)
+states = model.get_embeddings(data_source="train", return_members=True)
+print(states.shape)  # [members, support rows, width]
+print(model.member_context_indices_[0][:5])
+```
+
+The saved float32 array costs `4 × members × rows × width` bytes and is included in fitted snapshots. Ordinary fits skip recording. If support rows or their order differ across members, use `return_members=True`. These states include labels. Use out-of-fold query embeddings to train a downstream predictor.
+
+## Classification logits
+
+Use the full member axis to tune temperature or compare pooling rules on a validation set. The arrays follow `model.classes_`. Missing classes have score `-inf`.
+
+```python
+model.check_capabilities("logits", strict=True)
+raw = model.predict_raw_logits(X_val)  # [members, queries, classes]
+baseline = model.logits_to_probabilities(raw)
+adjusted = model.logits_to_probabilities(raw, temperature=0.8, average_logits=False)
+```
+
+`predict_logits(X)` returns the mean pre-temperature score for each row and class, equivalent to `raw.mean(0)`. For gradients use `predict_logits_tensor`. The decoder accepts either shape and uses the fitted recipe's temperature, reducer and output transforms by default. With `average_logits=False`, each member gets its own softmax before averaging. Keep the three-dimensional array for that comparison.
+
+The scores cover the primary ensemble. LightPFN-2 can also combine separate binary predictions for multiclass tasks. Use `predict_proba` or `predict_members(X).prediction` for the full result. To study its primary scores alone, set `multiclass="native"` when constructing the classifier. Hierarchical heads and views that expose only normalized probabilities can lack a raw logit axis.
 
 ## Inspect ensemble members
 
@@ -93,7 +123,7 @@ y = X[:, 0] - X[:, 1] ** 2
 model = tk.AutoModel.from_name("Kumo-Small", task="regression", device="cpu")
 model.fit(X[:72], y[:72])
 d = model.predict_distribution(X[72:], levels=(0.1, 0.5, 0.9))
-print(d.distribution_kind, d.mean, d.quantile(0.75), d.variance())
+print(d.distribution_kind, d.mean, d.median(), d.mode(), d.std())
 print(d.cdf(0.0), d.log_prob(y[72:]))
 samples = d.sample(100, random_state=42)  # [100, 8]
 gain = d.expected_improvement(y[:72].min(), maximize=False)
@@ -108,6 +138,8 @@ gain = d.expected_improvement(y[:72].min(), maximize=False)
 | `mixture` | Multiple sampled contexts retain their individual distributions. Probabilities and expected improvements average over the contexts. |
 
 `d.mean` is the model's point prediction. `d.quantiles` preserves the requested order. Quantile heads, pooling member statistics and extra target or output transforms often lead to `quantile_grid`. The integrated mean `d.as_distribution().mean()` can differ from the point prediction. Interpolation affects tail probabilities and density estimates.
+
+`d.median()` returns the 0.5 quantile and `d.std()` is the square root of the predictive variance. `d.mode()` picks the largest point mass when present. Otherwise it uses the densest interval's midpoint or a tail peak. For mixtures the mode is an estimate over the combined knots and interval midpoints.
 
 `cdf` and `log_prob` accept a scalar, a value per row, a `[rows, points]` array or a shared `[1, points]` grid. At repeated quantiles with discrete mass, `log_prob` reports log mass. Variance and expected improvement are row-wise. The default improvement objective maximizes the target.
 

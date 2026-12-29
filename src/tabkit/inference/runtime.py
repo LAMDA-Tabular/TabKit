@@ -24,7 +24,7 @@ from ..compilation import compile_execution, compile_request, is_warmup
 from ..context import PreparedContext, offload_after_prediction, predict_with_context, prepare_table_context
 from ..diagnostics import fitted_inference_settings, inference_phase, record_prediction_batch
 from ..fit_offload import fit_offload
-from ..modeling_outputs import capture_fitted_rows
+from ..modeling_outputs import capture_fitted_rows, capture_support_rows
 from ..postprocessing import transform_prediction
 from ..prepared_query import PreparedQuery
 from ..preprocessing.columns import encode_category_codes, fit_categories
@@ -180,6 +180,8 @@ class TabInferenceState:
     staging_buffer_bytes: int | None = None
     last_compilation: dict | None = None
     features: FittedFeatures | None = None
+    member_positions: tuple[np.ndarray, ...] | None = None
+    support_states: np.ndarray | None = field(default=None, repr=False)
     query_binding: object = field(default_factory=object, repr=False, compare=False)
 
     @classmethod
@@ -199,13 +201,21 @@ class TabInferenceState:
         selection_seed=None,
         stream=None,
         context_index=0,
+        member_rows=None,
+        support_layer=None,
     ):
         """Fit one table. Size the head only after support selection and preprocessing."""
         inputs = prepare_profile_inputs(
             name, task, frame, y, params, seed if selection_seed is None else selection_seed,
             stream=stream, context_index=context_index,
         )
-        loaded = load_head(inputs.frame.shape)
+        requested_rows = None
+        if member_rows is not None and member_rows.requested is not None:
+            # Size execution groups for one member, even if the union is larger.
+            requested_rows = len(member_rows.requested[0])
+            inputs.summary["context_selection"] = "members"
+        rows, columns = inputs.frame.shape
+        loaded = load_head((requested_rows or rows, columns))
         # A custom benchmark loader can supply a bare head and own the batch limit.
         if isinstance(loaded, torch.nn.Module):
             loaded = LoadedHead(loaded)
@@ -213,9 +223,20 @@ class TabInferenceState:
         frame, y, categorical = inputs.frame, inputs.targets, inputs.categorical
         mode = "raw" if params.get("defer_preprocessing") else "support"
         offload = params.get("offload")
-        with inference_phase(fit_phase), fit_offload(
-            offload, next(head.parameters()).device if offload else None, params.get("memory_budget_bytes")
-        ) as workspace:
+        trace = nullcontext()
+        sampled_rows = requested_rows or loaded.member_context_rows
+        if support_layer is not None:
+            if not getattr(head, "can_capture_support", False):
+                raise NotImplementedError(f"{name} does not expose support embeddings")
+            trace = capture_support_rows(head, support_layer, sampled_rows or len(frame))
+        with (
+            member_rows.activate() if member_rows is not None else nullcontext(),
+            trace as states,
+            inference_phase(fit_phase),
+            fit_offload(
+                offload, next(head.parameters()).device if offload else None, params.get("memory_budget_bytes")
+            ) as workspace,
+        ):
             context = prepare_table_context(
                 head.eval(),
                 frame,
@@ -229,6 +250,10 @@ class TabInferenceState:
             )
         support = (frame, y) if context is None else None
         widths = context.member_features if context is not None else None
+        support_states = None
+        if states is not None:
+            support_states = states.result(len(widths) if widths is not None else head.config.num_estimators)
+            inputs.summary["support_layer"] = support_layer
         # Benchmarks may collect refit metadata before the first query. Leave
         # the free-memory check and staging allocations to the serving path.
         plan = loaded.plan
@@ -249,10 +274,11 @@ class TabInferenceState:
             threads=threads,
             seed=seed,
             positions=inputs.positions,
+            member_positions=tuple(member_rows.sampled) if member_rows is not None else None,
+            support_states=support_states,
             summary={
                 **inputs.summary,
-                **({"member_context_rows": loaded.member_context_rows}
-                   if loaded.member_context_rows is not None else {}),
+                **({"member_context_rows": sampled_rows} if sampled_rows is not None else {}),
                 **workspace,
                 "member_features": widths,
                 "effective_members": len(widths) if widths is not None else None,
@@ -269,6 +295,37 @@ class TabInferenceState:
         if self.positions is None:
             return np.arange(self.summary["input_rows"])
         return self.positions.copy()
+
+    def member_context_indices(self):
+        if self.context is None or (self.member_positions is None and self.support_states is None):
+            raise NotImplementedError("This model does not report member context positions")
+        if self.member_positions:
+            return tuple(
+                part.copy() if self.positions is None else self.positions[part]
+                for part in self.member_positions
+            )
+        count = self.summary["effective_members"] or getattr(self.head.config, "num_estimators", None)
+        if self.support_states is not None:
+            count = len(self.support_states)
+        rows = self.summary["context_rows"]
+        if not count or self.summary.get("member_context_rows", rows) < rows:
+            raise NotImplementedError("This recipe did not expose the sampled rows")
+        return tuple(self.context_indices() for _ in range(count))
+
+    def training_embeddings(self, layer, return_members):
+        if self.support_states is None:
+            raise ValueError("Fit with support_layer to record labeled training embeddings")
+        if layer is not None:
+            layers = range(len(self.head.get_submodule(self.head.icl_layer_path)))
+            if layers[layer] != layers[self.summary["support_layer"]]:
+                raise ValueError("Only the support_layer requested at fit was recorded")
+        if return_members:
+            return self.support_states.copy()
+        if self.member_positions and any(
+            not np.array_equal(p, self.member_positions[0]) for p in self.member_positions[1:]
+        ):
+            raise ValueError("Member support rows differ. Use return_members=True and member_context_indices_")
+        return self.support_states.mean(axis=0)
 
     def query_limit(self):
         """Recheck available memory after refit, reload or a change of device."""

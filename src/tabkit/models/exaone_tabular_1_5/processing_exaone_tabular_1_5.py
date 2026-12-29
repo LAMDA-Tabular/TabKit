@@ -1,5 +1,7 @@
 """Prepare support views, replay each group and restore the original target order."""
 
+from contextlib import nullcontext
+
 import numpy as np
 import torch
 from torch.utils._pytree import tree_map
@@ -7,11 +9,12 @@ from torch.utils._pytree import tree_map
 from ..._cgroup_memory import host_memory_budget
 from ..._projection import projection_enabled
 from ...batching import QueryWindow, query_window_size, request_batch_rows, workspace_budget
+from ...callbacks import inner_member, observe_members, observing_members, requesting_logits, retain_logits
 from ...context import CacheBlock, MemberBatchContext, PreparedContext
 from ...modeling_outputs import fitted_tensor_output
 from ...postprocessing import classification_probabilities, mean_members
 from ...preprocessing.columns import categorical_columns
-from ...preprocessing.context import member_context_indices
+from ...preprocessing.context import explicit_member_rows, member_context_indices
 from ...task import ClassificationPrediction, TabSchema, context_labels, regression_targets
 from .recipe import Ensemble
 
@@ -32,11 +35,13 @@ class EXAONE15Context(MemberBatchContext):
         # Sampling spans both statistical groups. Group seeds still determine
         # the release feature views, class shifts and target signs.
         samples = None
-        if config.context_sampling != "native":
+        if config.context_sampling != "native" or explicit_member_rows():
             samples = member_context_indices(
                 len(frame), config.num_estimators, max_context=config.max_context, seed=config.seed,
                 labels=labels if self.count else None, strategy=config.context_sampling,
             )
+            if samples is not None:
+                self.rows = len(samples[0])
         size = config.ensemble_group_size
         self.max_query_group_size = min(config.member_batch_size, size)
         for index, offset in enumerate(range(0, config.num_estimators, size)):
@@ -174,12 +179,15 @@ class EXAONE15Context(MemberBatchContext):
         scores = self._scores(frame)
         policy = self.head.config.output_policy
         groups = []
+        observed = [] if observing_members() and len(self.ensembles) > 1 else None
         for ensemble in self.ensembles:
             values = []
             for member in ensemble.members:
                 value = next(scores)
                 if self.count:
                     if member.codes is not None:
+                        if requesting_logits():
+                            raise NotImplementedError("Class codes do not expose a single raw logit axis")
                         # Each code word singles out nine classes and pools the rest.
                         codes = member.codes.to(value.device)
                         logits = torch.stack([value, *(next(scores) for _ in range(len(codes) - 1))])
@@ -191,12 +199,25 @@ class EXAONE15Context(MemberBatchContext):
                     value = value * member.scale + ensemble.center
                 values.append(value)
             values = torch.stack(values)
-            if self.count:
-                groups.append(classification_probabilities(values, policy))
-            else:
-                groups.append(mean_members(values, policy.trim_fraction, reducer=policy.member_reducer, kind="mean"))
+            if observed is not None:
+                observed.append(values)
+            with inner_member() if observed is not None else nullcontext():
+                if self.count:
+                    groups.append(classification_probabilities(values, policy))
+                else:
+                    groups.append(mean_members(
+                        values, policy.trim_fraction, reducer=policy.member_reducer, kind="mean",
+                    ))
         # Finish the final staged group before leaving the request.
         next(scores, None)
+        if observed is not None:
+            # Statistical groups pool independently but share one member axis.
+            values = torch.cat(observed)
+            if self.count and not policy.average_logits:
+                retain_logits(values)
+                observe_members((values / policy.temperature).softmax(-1), "probabilities")
+            else:
+                observe_members(values, "logits" if self.count else "mean")
         return torch.stack(groups).mean(0)
 
     def predict(self, query):

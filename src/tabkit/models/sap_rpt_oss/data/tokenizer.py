@@ -2,13 +2,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import os
 import datetime
-from typing import Collection, Literal, Union
+import os
+from typing import Collection, Literal
 
 import numpy as np
 import pandas as pd
-import pyarrow
 import torch
 from sklearn.preprocessing import StandardScaler
 
@@ -59,7 +58,7 @@ class Tokenizer:
         return torch.tensor(results, dtype=torch.float16)
 
     @staticmethod
-    def value_or_nan(values: Union[pd.Series, np.ndarray]):
+    def value_or_nan(values: pd.Series | np.ndarray):
         if isinstance(values, pd.Series):
             values = values.values
         return torch.tensor(np.where(np.isnan(values), np.array(0), values + 1))
@@ -173,7 +172,7 @@ class Tokenizer:
         return result, np.asarray(label_classes)
 
     @staticmethod
-    def time_to_seconds(t: Union[datetime.time, pyarrow.time64]):
+    def time_to_seconds(t: datetime.time) -> float:
         try:
             return t.hour * 3600 + t.minute * 60 + t.second + t.microsecond * 1e-6
         except Exception:

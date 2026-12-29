@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
-from ....preprocessing.context import member_context_indices, validate_context_limit
+from ....preprocessing.context import explicit_member_rows, member_context_indices, validate_context_limit
 from ....tab_tensor import TabTensor
 from ..data.dataset import PreparedDataset, prepare_inputs, take_rows
 from ..data.encoding import fit_sampling_columns
@@ -67,7 +67,7 @@ def prepare_state(
         "random_state": random_state,
         "retain_preprocessing": retain_preprocessing,
     }
-    if limit is None or len(labels) <= limit:
+    if not explicit_member_rows() and (limit is None or len(labels) <= limit):
         dataset = PreparedDataset.from_inputs(table, labels, frequencies, **options)
         return FitState(dataset, None, None)
 
@@ -78,7 +78,7 @@ def prepare_state(
     member_count = n_estimators
     if classification:
         classes, encoded_labels = np.unique(labels, return_inverse=True)
-        if limit < len(classes):
+        if limit is not None and limit < len(classes):
             raise ValueError("max_context must be at least the number of observed classes.")
         if len(classes) > NATIVE_CLASSES:
             member_count = 1

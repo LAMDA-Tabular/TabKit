@@ -11,10 +11,11 @@ OutputType = Literal["mean", "full"]
 
 
 class FullPrediction(TypedDict):
-    """Logits and bin borders in the original target space."""
+    """Pooled logits, original-unit borders and the ensemble's point prediction."""
 
     logits: torch.Tensor
     borders: torch.Tensor
+    mean: torch.Tensor
 
 
 class TabDPTRegressor(TabDPTEstimator):
@@ -143,13 +144,14 @@ class TabDPTRegressor(TabDPTEstimator):
             raise ValueError(f"Invalid output type: {output_type}")
 
         if output_type == "full":
-            logits, mean_y, std_y = ensemble_regression(
+            logits, mean_y, std_y, point = ensemble_regression(
                 self, X, n_ensembles, seed, return_logits=True,
                 context_size=context_size, batch_size=batch_size,
             )
             return FullPrediction(
                 logits=logits,
                 borders=self._borders_from_norm_stats(mean_y, std_y),
+                mean=point,
             )
 
         return ensemble_regression(

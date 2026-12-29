@@ -17,6 +17,7 @@ from ....batching import (
     request_batch_rows,
     run_with_oom_backoff,
 )
+from ....callbacks import requesting_logits
 from .cache_residency import evict_cache, on_cuda
 from .cache_storage import CacheWriter
 
@@ -255,7 +256,7 @@ def _predict_members(
         regression = estimator.model_.max_classes == 0
         if not regression:
             kwargs.update(
-                return_logits=estimator.average_logits,
+                return_logits=estimator.average_logits or requesting_logits(),
                 softmax_temperature=estimator.softmax_temperature_,
             )
         with estimator._amp_context():

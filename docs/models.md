@@ -58,6 +58,9 @@ python -m tabkit list-models --task classification --requires tensor_query atten
 | Goal | Pass to `requires` | Interface |
 |---|---|---|
 | Predict a distribution | `distribution` | [`predict_distribution`](predictions.md#regression-distributions) |
+| Inspect individual scores | `member_scores`, `logits` (classification) | [`predict_members`](predictions.md#inspect-ensemble-members) and [`predict_raw_logits`](predictions.md#classification-logits) |
+| Choose rows per member | `member_contexts` | [`fit(..., member_contexts=...)`](inference.md#choose-rows-for-each-member) |
+| Record labeled support states | `support_embeddings` | [`fit(..., support_layer=-1)`](predictions.md#training-embeddings) |
 | Inspect representations | `row_embeddings`, `row_hidden_states`, `feature_embeddings` | [Query embeddings](predictions.md#query-embeddings) and [PyTorch outputs](pytorch.md) |
 | Inspect attention to support rows | `attention_readout`, `decoder_readout` or `last_icl_readout` | [`get_attention_readout`](extensions/interpretability.md) |
 | Differentiate a single member | `input_gradients` | [`forward_tables`](pytorch.md#run-a-single-member) |

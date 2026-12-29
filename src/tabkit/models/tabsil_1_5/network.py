@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ...batching import transformer_chunk_cells
-from ...modeling_outputs import record_query_layer
+from ...modeling_outputs import record_query_layer, record_support_layer
 from ...nn.fourier import fourier_chunk_rows, project_cell_rows
 from ...nn.layernorm import LayerNorm
 from ...nn.rmsnorm import RMSNorm
@@ -204,6 +204,7 @@ class TabSilNetwork(nn.Module):
             rows, kv = layer.context_rows(rows, policy, n_train, kv, store=store)
             record_query_layer(layer, rows)
             if store:
+                record_support_layer(i, rows)
                 saved["layers"].append(kv)
         decoder = self.heads[task]
         if store and task == "regression":

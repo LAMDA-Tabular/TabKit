@@ -366,6 +366,40 @@ def collecting_fitted_rows():
     return isinstance(_active_trace.get(), _FittedRows)
 
 
+_support_capture = ContextVar("support_capture", default=None)
+
+
+@contextmanager
+def capture_support_rows(head, layer, rows):
+    """Capture one block during prefill, including on private copies of the network."""
+    if type(layer) is not int:
+        raise TypeError("support_layer must be an integer ICL layer index")
+    blocks = head.get_submodule(head.icl_layer_path)
+    if not -len(blocks) <= layer < len(blocks):
+        raise IndexError(f"Invalid support_layer {layer} for {len(blocks)} ICL layers")
+    trace = _FittedRows(head, rows, return_members=True, tensor=False)
+    token = _support_capture.set((layer % len(blocks), trace))
+    try:
+        yield trace
+    finally:
+        _support_capture.reset(token)
+
+
+def capturing_support(layer):
+    current = _support_capture.get()
+    return current is not None and current[0] == layer
+
+
+def record_support_layer(layer, rows):
+    """Accept labeled rows in member order, excluding any special tokens."""
+    current = _support_capture.get()
+    if current is not None and current[0] == layer:
+        trace = current[1]
+        if rows.size(-2) != trace.rows:
+            raise NotImplementedError("The requested layer does not preserve the support row axis")
+        trace._append(rows)
+
+
 @dataclass
 class _AttentionTrace:
     rows: int

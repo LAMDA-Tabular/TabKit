@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from ....batching import batch_capacity, predict_chunks, query_window_budget
-from ....callbacks import observe_members
+from ....callbacks import observe_members, requesting_logits, retain_logits
 from ....postprocessing import (
     align_class_logits,
     decode_class_mean,
@@ -21,6 +21,9 @@ from .adaptive_batching import predict
 def aggregate_scores(outputs, shuffles, *, average_logits, temperature, reducer=None):
     """Align member probabilities or logits and reduce on the execution device."""
     aligned = align_class_logits(outputs, shuffles)
+    if not average_logits and requesting_logits():
+        retain_logits(aligned)
+        aligned = (aligned.float() / temperature).softmax(-1)
     observe_members(aligned, "logits" if average_logits else "probabilities")
     if reducer is None:
         pooled = aligned.mean(dim=0, dtype=torch.float32)

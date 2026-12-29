@@ -91,6 +91,7 @@ class TabFMBackbone(TabModel):
 
 
 class _TabFMHead(MaskedSupportMixin, TabFMBackbone):
+    supports_member_scores = True
     tensor_query_requires = {"forward_numerics": "sdm"}
     feature_embedding_site = FeatureSite("network.row_embedding", explicit=True)
     icl_layer_path = "network.icl_block.layers"

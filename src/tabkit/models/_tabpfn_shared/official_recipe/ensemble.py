@@ -8,11 +8,11 @@ from joblib import Parallel, delayed
 from sklearn.pipeline import make_pipeline
 
 from ....batching import cuda_available_bytes, query_windows, request_batch_rows, run_with_oom_backoff
+from ....callbacks import observe_members, observing_members, requesting_logits, retain_logits
 from ....distributions import PredictiveDistribution
 from ....inference.threads import bounded_jobs
 from ....member_cache import MemberBatchCache, iter_member_batches
 from ....preprocessing.ensemble import member_ranges
-from ....callbacks import observe_members, observing_members
 from ....postprocessing import bar_statistics, mean_array_members, mean_members, normalize_member_probabilities
 from ....task import RegressionPrediction
 from ..cache import cache_precision_options
@@ -387,6 +387,8 @@ class ReleaseEnsemble:
     def _scores(self, logits):
         if logits.dtype in (torch.float16, torch.bfloat16):
             logits = logits.float()
+        if self.task == "multiclass" and requesting_logits():
+            return logits
         return logits / self.temperature
 
     def _fit_members(self, members, x, y, schema, shifts):
@@ -489,8 +491,12 @@ class ClassificationEnsemble(ReleaseEnsemble):
         return parts[0] if len(parts) == 1 else np.concatenate(parts)
 
     def _probabilities(self, logits):
+        raw = requesting_logits()
+        if raw:
+            retain_logits(logits)
+            logits = logits / self.temperature
         if self.average_logits:
-            probs = mean_members(logits, reducer=self.member_reducer, kind="logits").softmax(-1)
+            probs = mean_members(logits, reducer=self.member_reducer, kind=None if raw else "logits").softmax(-1)
         else:
             probs = mean_members(logits.softmax(-1), reducer=self.member_reducer, kind="probabilities")
             if self.member_reducer:

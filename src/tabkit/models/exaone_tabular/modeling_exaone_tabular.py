@@ -539,6 +539,7 @@ class EXAONETabularBackbone(TabModel):
 
 
 class _EXAONEHead(CachedSupportMixin, EXAONETabularBackbone):
+    supports_member_scores = True
     tensor_query_requires = {"preprocessing": {"backend": "torch"}}
     row_embedding_site = ("network.transformer.classification_heads.standard", 0)
     classification_output = "logits"

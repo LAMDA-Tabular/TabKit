@@ -9,7 +9,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
-from ....modeling_outputs import record_query_layer
+from ....modeling_outputs import capturing_support, record_query_layer, record_support_layer
 from ....nn.kv_cache import KVCacheEntry, LayerInputCache, cache_projections, projection_input
 from .kv_cache import KVCache
 from .blocks import MultiheadAttention, MultiheadAttentionBlock
@@ -271,7 +271,7 @@ class AttnResEncoder(nn.Module):
         block_residual = empty_block_residual(src)
         inputs = icl_cache if isinstance(icl_cache, LayerInputCache) else None
         for layer_idx, block in enumerate(self.blocks):
-            if cache_only and layer_idx == len(self.blocks) - 1:
+            if cache_only and layer_idx == len(self.blocks) - 1 and not capturing_support(layer_idx):
                 # The last layer only needs to publish its support state.
                 hidden = (
                     prefix_sum
@@ -311,5 +311,7 @@ class AttnResEncoder(nn.Module):
             )
             if use_cache:
                 record_query_layer(block, prefix_sum)
+            else:
+                record_support_layer(layer_idx, prefix_sum)
 
         return self.output_attn_res(prefix_sum, block_residual)

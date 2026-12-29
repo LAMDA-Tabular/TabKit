@@ -161,7 +161,7 @@ class OrionMSPSupport(ShiftedMemberContext):
     def _decode(self, values, targets, orders, tree):
         rows = self._rows(values, targets, orders, query_only=True)
         scores = self.head._decode_rows(rows, tree, self._settings(rows.device))[..., :len(self.classes)]
-        return scores if self.average_logits else (scores / self.temperature).softmax(-1)
+        return scores if self.need_logits else (scores / self.temperature).softmax(-1)
 
     normalize_output = True
 
@@ -188,7 +188,7 @@ class OrionMSPSupport(ShiftedMemberContext):
             torch.as_tensor(values, device=weight.device, dtype=weight.dtype),
             torch.as_tensor(targets, device=weight.device, dtype=weight.dtype),
             feature_shuffles=list(orders),
-            return_logits=self.average_logits,
+            return_logits=self.need_logits,
             softmax_temperature=self.temperature,
             inference_config=self._settings(weight.device),
         ).float()

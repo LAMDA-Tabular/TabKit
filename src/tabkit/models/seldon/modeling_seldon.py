@@ -342,6 +342,8 @@ class SeldonBackbone(TabModel):
 
 
 class _SeldonHead(SeldonBackbone):
+    supports_member_scores = True
+    can_capture_support = True
     row_embedding_site = ("network.icl_predictor.decoder", 0)
     feature_embedding_site = FeatureSite(
         "network.row_interactor", prefix_tokens=True, use_input=True

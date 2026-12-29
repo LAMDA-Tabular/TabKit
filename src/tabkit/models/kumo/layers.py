@@ -18,7 +18,7 @@ from ..._projection import project_once
 from ...batching import batch_capacity, chunk_memory_limit, transformer_workspace_per_token
 from ...compilation import compile_region
 from ...fit_offload import FitBuffer, offloading_fit
-from ...modeling_outputs import record_query_layer
+from ...modeling_outputs import capturing_support, record_query_layer, record_support_layer
 from ...nn._backends import has_forward_hooks
 from ...nn.attention import (
     calibrated_queries,
@@ -464,6 +464,11 @@ class ICLBlock(LabelEmbedding):
             else:
                 support_q, test_q = projected.split((n, x.size(-2) - n), dim=-3)
             if i == len(self.layers) - 1:
+                # Normal prefill only builds the final keys/values. Compute the
+                # labeled rows of this block only for a requested observation.
+                if cache is not None and capturing_support(i):
+                    states = layer(history, kv, projected_query=support_q, query_scale=query_scale)
+                    record_support_layer(i, states[..., :y.size(-1), :])
                 x = layer(
                     x[..., n:, :],
                     query_kv,
@@ -491,5 +496,7 @@ class ICLBlock(LabelEmbedding):
                     dim=-2,
                 )
             # GQA calls the block separately for support and queries.
+            if cache is not None and i != len(self.layers) - 1 and capturing_support(i):
+                record_support_layer(i, x[..., :y.size(-1), :])
             record_query_layer(layer, x)
         return self.norm(x)

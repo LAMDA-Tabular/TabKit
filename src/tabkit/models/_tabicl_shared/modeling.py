@@ -71,6 +71,8 @@ class TabICLFamilyBackbone(TabModel):
 
 
 class TabICLTaskHeadMixin(QuantileSupportMixin, OptionalCacheMixin):
+    supports_member_scores = True
+    can_capture_support = True
     tensor_query_requires = {}
     row_embedding_site = ("network.icl_predictor.decoder", 0)
     feature_embedding_site = FeatureSite("network.col_embedder", prefix_tokens=True)

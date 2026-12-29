@@ -16,6 +16,6 @@ def distribution_statistics(full, levels):
             quantiles = borders[0].expand(logits.shape[0], len(levels)).clone()
         else:
             distribution = BarDistribution(borders)
-            mean = distribution.mean(logits)
+            mean = full["mean"] if "mean" in full else distribution.mean(logits)
             quantiles = torch.stack([distribution.icdf(logits, level) for level in levels], dim=-1)
     return RegressionPrediction(mean.cpu().numpy(), quantiles.cpu().numpy(), tuple(levels))

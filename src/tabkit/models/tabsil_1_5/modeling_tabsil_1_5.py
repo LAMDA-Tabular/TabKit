@@ -19,6 +19,8 @@ from .processing_tabsil_1_5 import TabSilTable
 
 
 class TabSil15Backbone(OptionalCacheMixin, TabModel):
+    supports_member_scores = True
+    can_capture_support = True
     component_paths = {
         "feature_encoder": "network.cell_encoder",
         "column_encoder": "network.column_blocks",

@@ -142,6 +142,7 @@ class LimiX2Backbone(TabModel):
 
 
 class _LimiX2Head(CachedSupportMixin, LimiX2Backbone):
+    supports_member_scores = True
     tensor_query_requires = {"preprocessing": {"backend": "torch"}}
     row_embedding_site = ("decoder", 0)
     context_kind = "kv"

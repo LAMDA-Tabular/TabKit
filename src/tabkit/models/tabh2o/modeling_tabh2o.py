@@ -35,6 +35,7 @@ class TabH2OBackbone(ReleasedTabBackbone):
 
     config_class = TabH2OConfig
     supports_member_cache = True
+    supports_member_scores = True
     tensor_query_requires = {"preprocessing": {"backend": "torch"}}
     supports_tab_tensor = True
 

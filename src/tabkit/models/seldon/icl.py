@@ -12,7 +12,7 @@ import torch
 from torch import Tensor, nn
 
 from ..._projection import project_once
-from ...modeling_outputs import record_query_layer
+from ...modeling_outputs import record_query_layer, record_support_layer
 from ...nn.kv_cache import KVCacheEntry, QuantizedProjection, prepare_context_kv
 from ...nn.readout import MLPReadout
 from .architecture import BlockConfig, SeldonArchitecture
@@ -84,6 +84,7 @@ class ICLearning(nn.Module):
             context = block.attend(
                 context, full, scale_cache=scale, calibration_rows=context.size(1)
             )
+            record_support_layer(len(states), context)
             if scale.query_scale is not None:
                 state["query_scale"] = scale.query_scale
             states.append(state)

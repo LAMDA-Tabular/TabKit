@@ -16,6 +16,7 @@ class TabDPTFamilyBackbone(ReleasedTabBackbone):
         "row_encoder": "network.encoder",
         "head": "network.head",
     }
+    supports_member_scores = True
     tensor_query_requires = {"preprocessing": {"backend": "torch"}}
     classification_output = "logits"
     regression_output = "bucket_logits"

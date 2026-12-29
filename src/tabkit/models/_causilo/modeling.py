@@ -80,6 +80,7 @@ class CausiloTable(ManagedCache):
 
 
 class CausiloTaskHead(OptionalCacheMixin, TabModel):
+    supports_member_scores = True
     tensor_query_requires = {}
     supports_input_grad = True
     supports_distribution = True

@@ -341,6 +341,30 @@ class PredictiveDistribution:
         origin = self.x[:, self.x.shape[1] // 2]
         return self._moments(origin)[0] + origin
 
+    def mode(self):
+        """Choose the largest atom, otherwise a peak tail or the densest bin's midpoint."""
+        widths = np.diff(self.x, axis=1)
+        density = _divide(np.diff(self.p, axis=1), widths)
+        i = np.arange(len(self))
+        if widths.shape[1]:
+            j = density.argmax(axis=1)
+            peak = density[i, j]
+            result = self.x[i, j] + widths[i, j] / 2
+        else:
+            peak = np.zeros(len(self))
+            result = self.x[:, 0].copy()
+        # Quantile tails match the density of the adjacent interior interval.
+        if self.kind == "buckets":
+            for _, edge, mass, scale in self._tails():
+                height = _divide(mass, scale) * self._tail_mean
+                result = np.where(height > peak, edge, result)
+                peak = np.maximum(peak, height)
+        if np.any(widths == 0) or np.any(self.scales == 0):
+            scores, atoms = self._evaluate(self.x, log_prob=True)
+            j = np.where(atoms, scores, -np.inf).argmax(axis=1)
+            result = np.where(atoms.any(1), self.x[i, j], result)
+        return result
+
     def variance(self):
         mean, second = self._moments(self.x[:, self.x.shape[1] // 2])
         return np.maximum(second - mean**2, 0)

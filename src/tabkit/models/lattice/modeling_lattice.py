@@ -274,6 +274,8 @@ class LatticeBackbone(TabModel):
 
 
 class _LatticeHead(QuantileSupportMixin, OptionalCacheMixin, LatticeBackbone):
+    supports_member_scores = True
+    can_capture_support = True
     default_cache_content = "auto"
 
     @staticmethod

@@ -137,7 +137,7 @@ def observe_members(values, kind, *, align=None, quantile_levels=None):
         values = np.asarray(values)
     if kind in ("mean", "standardized_mean") and values.ndim == 3 and values.shape[-1] == 1:
         values = values[..., 0]
-    if (request := _tensor_request.get()) is not None and isinstance(values, torch.Tensor):
+    if (request := _tensor_request.get()) is not None and (request.host or isinstance(values, torch.Tensor)):
         if kind == "logits":
             retain_logits(values)
         if request.members:
@@ -222,9 +222,10 @@ _tensor_request = ContextVar("tab_tensor_members", default=None)
 
 
 class TensorMembers:
-    """Collect differentiable reductions for one query window, separate from host observers."""
+    """Observe a differentiable query or copy aligned pre-temperature logits to the host."""
 
-    def __init__(self, *, logits, members):
+    def __init__(self, *, logits, members, host=False):
+        self.host = host
         self.logits = logits
         self.members = members
         self.raw = []
@@ -268,6 +269,21 @@ class TensorMembers:
             )
         return result
 
+    def collect_logits(self, run, rows, classes):
+        """Use the ordinary table recipe, including non-differentiable preprocessing."""
+        with self.capture():
+            prediction = run()
+        parts = self.raw
+        if (
+            not parts or any(
+                v.ndim != 3 or v.shape[0] != len(parts[0]) or v.shape[2] != len(prediction.classes)
+                for v in parts
+            ) or sum(v.shape[1] for v in parts) != rows
+        ):
+            raise NotImplementedError("No aligned raw member logits for this prediction path")
+        values = np.concatenate(parts, axis=1) if len(parts) > 1 else parts[0]
+        return align_fitted_classes(values, prediction.classes, len(classes), fill=-np.inf)
+
 
 def requesting_logits():
     request = _tensor_request.get()
@@ -276,8 +292,17 @@ def requesting_logits():
 
 def retain_logits(values, align=None):
     """Capture pre-softmax values when the reduction receives probabilities."""
-    if requesting_logits():
-        _tensor_request.get().raw.append(values if align is None else align(values))
+    request = _tensor_request.get()
+    if request is None or not request.logits:
+        return
+    if align is not None:
+        values = align(values)
+    if request.host:
+        if isinstance(values, torch.Tensor):
+            values = values.detach().to("cpu", torch.float32, copy=True).numpy()
+        else:
+            values = np.array(values, dtype=np.float32, copy=True)
+    request.raw.append(values)
 
 
 _blocks = ContextVar("table_member_blocks", default=None)

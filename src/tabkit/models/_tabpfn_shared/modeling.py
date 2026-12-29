@@ -22,6 +22,7 @@ class TabPFNV3Backbone(TabPFNBackbone):
     """TabPFN-3 and 3.5 expose decoder-free embeddings in the same layout."""
 
     # This family folds quantized cache scales into the SDPA inputs.
+    can_capture_support = True
     quantized_key_readout = True
     attention_readouts = {"last_icl": "network.icl_blocks.-1.icl_attention"}
 
@@ -40,6 +41,7 @@ class TabPFNV3Backbone(TabPFNBackbone):
 
 
 class TabPFNTaskMixin(SupportSetPredictionMixin):
+    supports_member_scores = True
     tensor_query_requires = {"preprocessing": {"backend": "torch"}}
     row_embedding_site = ("network.output_norm", None)
     icl_layer_path = "network.icl_blocks"

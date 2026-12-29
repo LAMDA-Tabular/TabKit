@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from copy import copy, deepcopy
 from dataclasses import asdict, replace
 from functools import wraps
-from typing import Self
+from typing import Literal, Self
 
 import numpy as np
 import pandas as pd
@@ -22,13 +22,14 @@ from .compilation import CompileConfig, warmup_mode
 from .configuration import normalize_inference_options
 from .context import PreparedContext
 from .hub import HubMixin
-from .postprocessing import validate_output_transform
+from .postprocessing import repool_logits, validate_output_transform
 from .prepared_query import PreparedQuery
 from .processing_config import ProcessingRecipe, expand_processing
 from .selection import _check_support, selector_config
 from .task import (
     DEFAULT_QUANTILES,
     ClassificationPrediction,
+    RegressionPrediction,
     TabSchema,
     TabTask,
     classification_targets,
@@ -153,7 +154,9 @@ class TabEstimator(BaseEstimator):
         """Adapt validated targets when a backend needs the original metadata."""
         return targets
 
-    def _table_backend(self, schema, declared_categories, *, offload=None, stream=None):
+    def _table_backend(self, schema, declared_categories, *, offload=None, stream=None, **fit_options):
+        if fit_options:
+            raise NotImplementedError("Member contexts and support layers require a native estimator")
         if offload is not None:
             raise ValueError(f"{type(self).__name__} does not support fit activation offload")
         # The internal release adapters expect stable, positional column names.
@@ -174,20 +177,31 @@ class TabEstimator(BaseEstimator):
         prepare = getattr(backend, "prepare_table_features", self._prepare_features)
         return prepare(frame, schema)
 
-    def fit(self, X, y, *, categorical_columns=None, offload=None) -> Self:
-        """Fit a support table. Set offload="cpu" for a one-fit host workspace."""
-        return self._fit_table(X, y, categorical_columns, temporary=False, offload=offload)
+    def fit(
+        self, X, y, *, categorical_columns=None, offload=None,
+        member_contexts=None, support_layer: int | None = None,
+    ) -> Self:
+        """Fit a support table, optionally selecting rows per member or recording an ICL layer.
+
+        member_contexts uses positional row IDs in X. support_layer retains just
+        that block's labeled row states on CPU. offload="cpu" stages fit activations.
+        """
+        return self._fit_table(
+            X, y, categorical_columns, temporary=False, offload=offload,
+            member_contexts=member_contexts, support_layer=support_layer,
+        )
 
     @_record_table_io
     def _fit_table(
-        self, X, y, categorical_columns, *, temporary, offload=None, source_head=None, stream=None
+        self, X, y, categorical_columns, *, temporary, offload=None, source_head=None, stream=None,
+        member_contexts=None, support_layer=None,
     ):
         self._validate_task()
         if y is None:
             raise ValueError(
                 f"{type(self).__name__} requires y to be passed, but the target y is None"
             )
-        if self.options.get("context_selector") is not None and stream is None:
+        if stream is None and (self.options.get("context_selector") is not None or member_contexts is not None):
             _check_support(X, y)
         schema, frame = TabSchema.fit(
             X, categorical_columns, preserve_tensor=self._preserve_tensor
@@ -210,8 +224,13 @@ class TabEstimator(BaseEstimator):
             classes = None
         try:
             declared = schema.categorical if categorical_columns is not None else None
+            fit_options = {}
+            if member_contexts is not None:
+                fit_options["member_contexts"] = tuple(member_contexts)
+            if support_layer is not None:
+                fit_options["support_layer"] = support_layer
             backend, internal = self._table_backend(
-                schema, declared, offload=offload, stream=stream
+                schema, declared, offload=offload, stream=stream, **fit_options
             )
             prepare_targets = getattr(
                 backend, "prepare_table_targets", self._prepare_targets
@@ -222,6 +241,7 @@ class TabEstimator(BaseEstimator):
                 prepare_targets(targets, y),
                 **({"source_head": source_head} if source_head is not None else {}),
                 **({"stream": stream} if stream is not None else {}),
+                **fit_options,
             )
         except ImportError as exc:
             if self.extra:
@@ -313,13 +333,13 @@ class TabEstimator(BaseEstimator):
             "seed": getattr(backend, "seed", getattr(backend, "random_state", seed)),
         }
 
-    def prepare_context(self, X, y, *, categorical_columns=None):
+    def prepare_context(self, X, y, *, categorical_columns=None, member_contexts=None):
         """Fit an independent context that may borrow an eligible frozen network."""
-        return self._prepare_context(X, y, categorical_columns, self.options)
+        return self._prepare_context(X, y, categorical_columns, self.options, member_contexts=member_contexts)
 
-    def _prepare_context(self, X, y, categorical_columns, options):
+    def _prepare_context(self, X, y, categorical_columns, options, *, member_contexts=None):
         fitted = type(self)(task=self.task, **options)
-        fitted._fit_table(X, y, categorical_columns, temporary=True)
+        fitted._fit_table(X, y, categorical_columns, temporary=True, member_contexts=member_contexts)
         return PreparedContext(
             _FittedContext(fitted), kind="fitted_estimator", rows=len(X)
         )
@@ -357,6 +377,28 @@ class TabEstimator(BaseEstimator):
             quantiles=result.quantile(levels),
             distribution=result.as_distribution(),
         )
+
+    def predict_task(
+        self, task: TabTask, *, levels=None, grid_size: int = 99, member_contexts=None
+    ) -> ClassificationPrediction | RegressionPrediction:
+        """Predict one independent task without replacing the estimator's fitted table.
+
+        Both results expose .point. A point-only regressor has no distribution.
+        Query labels are reserved for evaluation and never enter prediction.
+        """
+        if not isinstance(task, TabTask):
+            raise TypeError("predict_task expects a TabTask")
+        point_only = self.task == "regression" and not self.supports_distribution
+        if point_only and (levels is not None or grid_size != 99):
+            raise ValueError("This regressor has no predictive distribution")
+        with self.prepare_context(
+            task.x_context, task.y_context, categorical_columns=task.categorical_columns,
+            member_contexts=member_contexts,
+        ) as context:
+            if point_only:
+                values = context.predict_point(task.x_query)
+                return RegressionPrediction(values, np.empty((len(values), 0)), ())
+            return context.predict(task.x_query, levels=levels, grid_size=grid_size)
 
     @_record_table_io
     def predict(self, X):
@@ -426,6 +468,13 @@ class NativeTabEstimator(TabEstimator, HubMixin):
         if self.backend_ is None:
             raise NotFittedError("Call fit before reading context indices")
         return self.backend_.context_indices()
+
+    @property
+    def member_context_indices_(self) -> tuple[np.ndarray, ...]:
+        """Original fit positions, in each member's support order."""
+        if self.backend_ is None:
+            raise NotFittedError("Call fit before reading member context indices")
+        return self.backend_.fitted.member_context_indices()
 
     @property
     def context_estimators_(self):
@@ -565,6 +614,40 @@ class NativeTabEstimator(TabEstimator, HubMixin):
         """Return aligned pre-temperature logits, averaged over members."""
         return self.predict_tensor(X, return_logits=True).logits
 
+    @available_if(lambda self: self.task == "classification")
+    @_record_table_io
+    def predict_raw_logits(self, X) -> np.ndarray:
+        """Aligned pre-temperature class scores [members, queries, classes]."""
+        frame = self._query(X)
+        if not len(frame):
+            raise ValueError("predict_raw_logits requires at least one query row")
+        return self.backend_.predict_raw_logits(frame, self.classes_)
+
+    @available_if(lambda self: self.task == "classification")
+    def predict_logits(self, X) -> np.ndarray:
+        """Mean pre-temperature logits, matching predict_logits_tensor."""
+        return self.predict_raw_logits(X).mean(axis=0)
+
+    @available_if(lambda self: self.task == "classification")
+    def logits_to_probabilities(
+        self, logits, *, temperature: float | None = None, average_logits: bool | None = None,
+        member_reducer: str | None = None,
+    ) -> np.ndarray:
+        """Re-pool aligned logits without running the network.
+
+        Accept [members, queries, classes] or a single [queries, classes] array.
+        Defaults use the recipe's pooling and temperature. Task-specific
+        auxiliary classifiers cannot be reconstructed from primary logits.
+        """
+        if self.backend_ is None:
+            raise NotFittedError("Fit the classifier before decoding logits")
+        config = self.backend_.head.config
+        return repool_logits(
+            logits, self.classes_, self.recipe.processing,
+            temperature=temperature, average_logits=average_logits, member_reducer=member_reducer,
+            group_size=getattr(config, "ensemble_group_size", None),
+        )
+
     @_record_table_io
     def get_attention_readout(self, X, *, layer=None, average_over_estimators=True):
         """Return query-to-support weights and positional row IDs in the fit table.
@@ -581,13 +664,28 @@ class NativeTabEstimator(TabEstimator, HubMixin):
             frame, layer=layer, average=average_over_estimators
         )
 
-    @_record_table_io
-    def get_embeddings(self, X, *, layer=None, return_members=False):
-        """Query representations [rows, width] or [members, rows, width].
+    def get_embeddings(
+        self, X=None, *, layer: int | None = None, return_members: bool = False,
+        data_source: Literal["test", "train"] = "test",
+    ) -> np.ndarray:
+        """Row representations [rows, width] or [members, rows, width].
 
         By default take the representation used by the prediction head.
         An integer selects an ICL block, with negative indices from the end.
+        Use data_source="train" without X for the support layer recorded at fit.
         """
+        if data_source == "train":
+            if X is not None:
+                raise ValueError("Omit X when reading the fitted training rows")
+            if self.backend_ is None:
+                raise NotFittedError("Fit with support_layer before reading training embeddings")
+            return self.backend_.fitted.training_embeddings(layer, return_members)
+        if data_source != "test" or X is None:
+            raise ValueError("Pass X for data_source='test' or omit X for 'train'")
+        return self._query_embeddings(X, layer=layer, return_members=return_members)
+
+    @_record_table_io
+    def _query_embeddings(self, X, *, layer, return_members):
         frame = self._query(X)
         if not len(frame):
             raise ValueError("get_embeddings requires at least one query row")
@@ -660,10 +758,14 @@ class NativeTabEstimator(TabEstimator, HubMixin):
                 view.classes_ = self.classes_.copy()
         return view
 
-    def _table_backend(self, schema, declared_categories, *, offload=None, stream=None):
+    def _table_backend(
+        self, schema, declared_categories, *, offload=None, stream=None, member_contexts=None, support_layer=None,
+    ):
         from .inference.table import table_inference
 
         options = self._inference_options(fit_seed=self._fit_seed() if stream is None else stream.seed)
+        if member_contexts is not None and options.get("num_estimators") is None:
+            options["num_estimators"] = len(member_contexts)
         if offload is not None:
             options["offload"] = offload
         indices = options.pop("categorical_indices", None)

@@ -54,6 +54,26 @@ def test_reducer_sees_all_aligned_members(processing_hooks, average_logits):
     )
 
 
+def test_saved_logits_apply_member_reducer_and_final_transform_once(processing_hooks, tiny_classifier):
+    calls = []
+
+    def calibrate(p, *, kind):
+        calls.append(kind)
+        return 0.9 * p + 0.1 / p.shape[-1]
+
+    tk.register_output_transform("smooth", calibrate)
+    tk.register_member_reducer("last", lambda members: members[-1])
+    x = np.random.default_rng(3).normal(size=(24, 4))
+    model = tiny_classifier.set_params(
+        num_estimators=3, postprocessing={"member_reducer": "last"}, output_transform="smooth"
+    ).fit(x[:18], np.arange(18) % 3)
+    raw = model.predict_raw_logits(x[18:])
+    assert not calls
+    result = model.logits_to_probabilities(raw)
+    assert calls == ["probabilities"]
+    np.testing.assert_allclose(result, model.predict_proba(x[18:]), atol=1e-6)
+
+
 def test_registered_processing_config_and_guardrails(processing_hooks, tmp_path):
     tk.register_member_reducer("first", lambda x: x[0])
     tk.register_output_transform("keep", lambda x, *, kind: x)

@@ -342,6 +342,7 @@ class TabSwiftBackbone(TabModel):
 
 
 class _TabSwiftHead(OptionalCacheMixin, TabSwiftBackbone):
+    supports_member_scores = True
     tensor_query_requires = {}
     supports_member_cache = True
 

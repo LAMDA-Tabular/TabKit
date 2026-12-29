@@ -9,12 +9,13 @@ from itertools import chain
 import numpy as np
 import torch
 
-from ..callbacks import inner_member, observe_members, observing_members
+from ..callbacks import inner_member, observe_members, observing_members, requesting_logits
 from ..context import CacheBlock, ManagedCache, PreparedContext
 from ..modeling_outputs import fitted_tensor_output
 from ..postprocessing import classification_probabilities, mean_array_members, mean_members
 from ..preprocessing import OrdinalFrameEncoder, member_context_indices
 from ..preprocessing.columns import query_frame
+from ..preprocessing.context import explicit_member_rows
 from ..preprocessing.transforms import fit_member_views, fit_numerical
 from ..processing_config import PreprocessingConfig
 from ..selection import _take_rows, select_shared_context
@@ -63,7 +64,7 @@ class TabViewEnsemble(ManagedCache):
         samples = None
         limit = options.get("max_context", getattr(config, "max_context", None))
         strategy = getattr(config, "context_sampling", None)
-        if strategy == "balanced_permutation" and limit and len(frame) > limit:
+        if explicit_member_rows() or (strategy == "balanced_permutation" and limit and len(frame) > limit):
             labels = None
             if config.task == "classification":
                 y = context_labels(y, len(frame))
@@ -186,6 +187,8 @@ class TabViewEnsemble(ManagedCache):
         return self._predict(x, tensor=False, **options)
 
     def _predict(self, x, *, tensor, **options):
+        if requesting_logits():
+            raise NotImplementedError("These separate table views expose normalized scores only")
         outputs = self._outputs(x, tensor=tensor, **options)
         first = next(outputs)
         results = chain((first,), outputs)
@@ -257,4 +260,5 @@ def with_table_views(prepare):
         state = TabViewEnsemble(prepare, head, x, y, categorical, bound)
         return PreparedContext(state, kind=state.kind, rows=len(x), owner=head)
 
+    wrapped.normalized_views = True
     return wrapped

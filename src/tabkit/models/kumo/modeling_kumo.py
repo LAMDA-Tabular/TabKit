@@ -77,6 +77,8 @@ class KumoModel(TabModel):
 
 
 class KumoHeadMixin(MaskedSupportMixin):
+    supports_member_scores = True
+    can_capture_support = True
     tensor_query_requires = {}
     row_embedding_site = ("network.head", 0)
     feature_embedding_site = FeatureSite(

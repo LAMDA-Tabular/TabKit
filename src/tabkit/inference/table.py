@@ -12,6 +12,7 @@ import torch
 from ..batching import query_parts
 from ..callbacks import TensorMembers, collect_members
 from ..modeling_outputs import align_fitted_classes, capture_fitted_rows, capture_readout
+from ..preprocessing.context import MemberRows
 from ..preprocessing.features import tensor_feature_steps
 from ..preprocessing.targets import preserve_target_metadata
 from ..tab_tensor import TabTensor, record_table_fallback
@@ -148,14 +149,33 @@ class TabInference:
 
     prepare_table_targets = staticmethod(preserve_target_metadata)
 
-    def fit_temporary(self, frame, y):
+    def fit_temporary(self, frame, y, **options):
         """A prepared context never hands out its mutable network."""
         modules, reuse = network_reuse(
             inference_preset(self.name), self.params, self.policy, sequential=True
         )
-        return self.fit(frame, y, readonly_modules=modules, reuse=reuse)
+        return self.fit(frame, y, readonly_modules=modules, reuse=reuse, **options)
 
-    def fit(self, frame, y, *, readonly_modules=(), reuse=False, source_head=None, stream=None):
+    def fit(
+        self, frame, y, *, readonly_modules=(), reuse=False, source_head=None, stream=None,
+        member_contexts=None, support_layer=None,
+    ):
+        preset = inference_preset(self.name)
+        if member_contexts is not None or support_layer is not None:
+            if len(self.tables) > 1 or not self.params["cache_context"]:
+                raise ValueError("Member contexts and support layers require one cached context")
+        if member_contexts is not None:
+            if not preset.member_context_option:
+                raise NotImplementedError(f"{self.name} does not support per-member row selection")
+            if self.params.get("context_selector") is not None:
+                raise ValueError("Use member_contexts or context_selector, not both")
+            if (self.params.get("member_config") or {}).get("context_sampling") == "shared":
+                raise ValueError("member_contexts conflicts with shared row sampling")
+            if self.params["num_estimators"] != len(member_contexts):
+                raise ValueError("Expected one member context per estimator (num_estimators)")
+            union, selection = MemberRows.from_positions(
+                member_contexts, len(frame), np.asarray(y) if self.task == "classification" else None
+            )
         if stream is not None and stream.classes is not None:
             num_classes = len(stream.classes)
         else:
@@ -167,14 +187,22 @@ class TabInference:
         self.num_classes = num_classes
         for i, table in enumerate(self.tables):
             table.num_classes = num_classes
+            params = table.params
+            rows = MemberRows() if preset.member_context_option and params["cache_context"] else None
+            if member_contexts is not None:
+                from ..selection import IndexContext
+
+                params = {**params, "context_selector": IndexContext(union)}
+                rows = selection
             table.fitted = TabInferenceState.fit(
-                table.name, table.task, frame, y, table.params,
+                table.name, table.task, frame, y, params,
                 load_head=partial(
                     table._load_head, readonly_modules=readonly_modules, reuse=reuse,
                     source_head=source_head,
                 ),
                 cache_device=table.policy, threads=table.threads, seed=table.seed,
                 selection_seed=table.selection_seed, stream=stream, context_index=i,
+                member_rows=rows, support_layer=support_layer,
             )
             table.fitted.query_limit()
         return self
@@ -236,13 +264,15 @@ class TabInference:
         if self.context is None:
             raise ValueError("Readout requires a cached fit")
         indices = self.fitted.context_indices()
+        samples = self.fitted.member_positions
+        support = len(samples[0]) if samples else len(indices)
         expected = self.fitted.summary.get("effective_members")
         windows = []
         for query in query_parts(frame, self.fitted.query_limit()):
             with (
                 self.context._embedding_networks() as copies,
                 capture_readout(
-                    self.head, copies or (self.head,), layer, len(query), len(indices)
+                    self.head, copies or (self.head,), layer, len(query), support
                 ) as parts,
             ):
                 self.fitted.predict_batch(
@@ -252,6 +282,12 @@ class TabInference:
             if not parts or (expected is not None and sum(map(len, parts)) != expected):
                 raise NotImplementedError("Expected one attention readout per member")
             values = np.concatenate(parts, axis=0)
+            if samples:
+                # Place weights back on the common support axis, adding repeated draws.
+                aligned = np.zeros((*values.shape[:-1], len(indices)), dtype=values.dtype)
+                for dest, weights, positions in zip(aligned, values, samples, strict=True):
+                    np.add.at(dest.T, positions, weights.T)
+                values = aligned
             windows.append(values.mean(0) if average else values)
         return np.concatenate(windows, axis=0 if average else 1), indices
 
@@ -309,6 +345,18 @@ class TabInference:
     def predict_members(self, frame, classes):
         return collect_members(
             lambda: self._predict(frame, point=classes is None), len(frame), classes
+        )
+
+    def predict_raw_logits(self, frame, classes):
+        if len(self.tables) > 1:
+            raise NotImplementedError("Read raw logits via context_estimators_")
+        request = TensorMembers(logits=True, members=False, host=True)
+        # As with embeddings, avoid both final user transforms and compiled
+        # regions that would bypass the observations inside the reduction.
+        params = {**self.params, "compile_config": None, "output_transform": None}
+        return request.collect_logits(
+            lambda: self.fitted.predict(frame, params, limit=self.fitted.query_limit(), point=False),
+            len(frame), classes,
         )
 
     def predict(self, frame):

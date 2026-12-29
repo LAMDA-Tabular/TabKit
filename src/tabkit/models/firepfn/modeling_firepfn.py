@@ -222,6 +222,7 @@ class FirePFNBackbone(TabModel):
 
 
 class _FirePFNHead(MaskedSupportMixin, FirePFNBackbone):
+    supports_member_scores = True
     supports_member_cache = True
     row_embedding_site = ("network.head", 0)
     feature_embedding_site = FeatureSite("network.table_encoder.col_blocks.-1", columns_first=True)

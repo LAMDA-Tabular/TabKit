@@ -24,10 +24,20 @@ def _restrictions(recipe, native, requested):
     execution, processing = recipe.execution, recipe.processing
     blocked = {}
     if not execution["cache_context"]:
-        for key in ("cpu_members", "kv_quantization", "tensor_query"):
+        for key in ("cpu_members", "kv_quantization", "tensor_query", "member_contexts", "support_embeddings"):
             blocked[key] = "requires cache_context=True"
     elif reason := _missing(recipe, native["kv_cache_requires"]):
         blocked["kv_quantization"] = reason
+
+    if execution.get("num_contexts", 1) > 1:
+        for key in ("logits", "member_scores", "member_contexts", "support_embeddings"):
+            blocked[key] = "requires a single context"
+    if execution.get("context_selector") is not None:
+        blocked["member_contexts"] = "explicit member contexts replace context_selector"
+    if processing.get("context_sampling") == "shared":
+        blocked["member_contexts"] = "requires per-member row sampling"
+    if processing["view_source"] == "shared" and native.get("normalized_views"):
+        blocked["logits"] = "the shared views expose normalized class scores only"
 
     if native["tensor_input"] == "common" and processing.get("input_recipe") != "common":
         blocked["tensor_input"] = "requires the common input recipe"

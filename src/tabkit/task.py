@@ -62,6 +62,11 @@ class ClassificationPrediction:
     def labels(self):
         return self.classes[self.probabilities.argmax(axis=1)]
 
+    @property
+    def point(self):
+        """Predicted labels, in the same order as the query rows."""
+        return self.labels
+
     def _law(self):
         labels = pd.Index(self.classes)
         if not len(labels) or not labels.is_unique or labels.hasnans:
@@ -319,6 +324,11 @@ class RegressionPrediction:
     levels: tuple[float, ...]
     distribution: "PredictiveDistribution | RegressionMixture | None" = field(default=None, repr=False)
 
+    @property
+    def point(self):
+        """Point predictions in the original target units."""
+        return self.mean
+
     def __post_init__(self):
         if self.mean.ndim != 1 or self.quantiles.shape != (
             len(self.mean),
@@ -361,11 +371,24 @@ class RegressionPrediction:
     def as_distribution(self):
         if self.distribution is not None:
             return self.distribution
+        if len(self.levels) == 0:
+            raise ValueError("This regressor returned point estimates only")
         return PredictiveDistribution.from_quantiles(self.levels, self.quantiles)
 
     @property
     def distribution_kind(self):
+        if self.distribution is None and len(self.levels) == 0:
+            return None
         return self.as_distribution().kind
+
+    def median(self):
+        return self.quantile(0.5)
+
+    def mode(self):
+        return self.as_distribution().mode()
+
+    def std(self):
+        return np.sqrt(self.variance())
 
     def quantile(self, level):
         """Keep requested model quantiles, interpolating only additional levels."""

@@ -5,7 +5,7 @@ from copy import copy
 import numpy as np
 import torch
 
-from ...callbacks import observe_members
+from ...callbacks import observe_members, requesting_logits
 from ...context import CacheBlock, MemberBatchContext
 from ...member_cache import MemberBatchCache
 from ...postprocessing import (
@@ -25,7 +25,10 @@ def ensemble_probabilities(estimator, x, n_ensembles, seed, temperature, permute
     policy = getattr(estimator, "member_policy", None)
     reducer = policy.member_reducer if policy else None
     if n_ensembles == 1:
-        if policy is not None:
+        if policy is not None or requesting_logits():
+            from ...processing_config import PostprocessingConfig
+
+            policy = policy or PostprocessingConfig(temperature=temperature)
             logits = estimator.predict_proba(x, seed=seed, return_logits=True, **options)
             # The task head can have more output slots than fitted labels.
             scores = torch.as_tensor(logits)[None, ..., :estimator.num_classes]
@@ -60,6 +63,7 @@ def ensemble_regression(estimator, x, count, seed, *, return_logits=False, **opt
     """Keep per-member neighbor selection and target decoding in the release estimator."""
     policy = getattr(estimator, "member_policy", None)
     center = scale = None
+    points = []
 
     def predictions():
         nonlocal center, scale
@@ -70,6 +74,10 @@ def ensemble_regression(estimator, x, count, seed, *, return_logits=False, **opt
                 logits, center, scale = estimator._predict(
                     x, seed=member_seed, return_logits=True, **options
                 )
+                # The point recipe averages expectations. Taking the expectation
+                # after pooling logits changes the result for multiple members.
+                point = estimator._expectation_from_regression_logits(logits) * scale + center
+                points.append(point)
                 yield logits
             else:
                 yield estimator._predict(x, seed=member_seed, **options)
@@ -80,7 +88,8 @@ def ensemble_regression(estimator, x, count, seed, *, return_logits=False, **opt
         logits = mean_members(
             (z.unsqueeze(0) for z in predictions()), trim, reducer=reducer, kind="bucket_logits"
         )
-        return logits, center, scale
+        point = mean_members(torch.stack(points), trim, reducer=reducer, kind=None)
+        return logits, center, scale, point
     return mean_array_members(predictions(), trim, reducer=reducer, kind="mean")
 
 

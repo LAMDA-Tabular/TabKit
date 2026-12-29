@@ -4,6 +4,7 @@ from __future__ import annotations
 from torch import Tensor, nn
 from torch.utils.checkpoint import checkpoint
 
+from ....modeling_outputs import record_support_layer
 from ....nn.kv_cache import KVCache, KVCacheEntry, LayerInputCache
 from ....nn.rotary import RotaryEmbedding
 from ....nn.set_transformer import validate_cache_usage
@@ -114,6 +115,7 @@ class Encoder(nn.Module):
                     icl_cache.store(
                         layer_idx, support, scale.query_scale, normalized=block.norm_first,
                     )
+                    record_support_layer(layer_idx, out)
                 continue
             if use_cache:
                 # When using cache, src is already test-only data; no train_size needed
@@ -129,5 +131,6 @@ class Encoder(nn.Module):
                     cached_kv=entry,
                 )
                 icl_cache.kv[layer_idx] = entry
+                record_support_layer(layer_idx, out)
 
         return out

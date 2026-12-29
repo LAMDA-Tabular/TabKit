@@ -84,7 +84,10 @@ _FLAGS = (
     "dense_tables", "tensor_input", "categorical_mask", "input_gradients", "trainable",
     "independent_queries", "member_batching", "fit_offload",
 )
-_BY_TASK = ("encoded_support", "tensor_query", "row_embeddings", "row_hidden_states", "feature_embeddings")
+_BY_TASK = (
+    "encoded_support", "tensor_query", "row_embeddings", "row_hidden_states", "feature_embeddings",
+    "member_scores", "logits", "support_embeddings", "member_contexts",
+)
 _CAPABILITIES = frozenset({
     *_FLAGS, *_BY_TASK, "distribution", "attention_readout", "decoder_readout",
     "last_icl_readout", "fp8_attention", "sdpa", "kv_quantization", "cpu_members",
@@ -212,6 +215,8 @@ def _native_info(family):
 
     config, preset = family.config, family.inference
     heads = {task: getattr(family, task) for task in family.tasks}
+    member_scores = tuple(t for t, head in heads.items() if getattr(head, "supports_member_scores", False))
+    classifier = heads.get("classification")
     axes = {
         task: site.axis
         for task, head in heads.items()
@@ -221,11 +226,22 @@ def _native_info(family):
         "model_type": config.model_type,
         "config_defaults": deepcopy(family.config_defaults),
         "tasks": tuple(heads),
+        "member_scores": member_scores,
+        "logits": tuple(
+            t for t in member_scores
+            if t == "classification" and getattr(heads[t], "classification_output", None) == "logits"
+        ),
+        "normalized_views": getattr(classifier, "normalized_views", False) or any(
+            getattr(getattr(classifier, method, None), "normalized_views", False)
+            for method in ("prepare_context", "prepare_support")
+        ),
+        "member_contexts": tuple(heads) if preset and preset.member_context_option else (),
+        "support_embeddings": tuple(t for t, head in heads.items() if getattr(head, "can_capture_support", False)),
         "dense_tables": getattr(family.backbone, "supports_dense_tables", False),
         "input_gradients": bool(heads) and all(
             getattr(head, "supports_input_grad", False) for head in heads.values()
         ),
-        "class_capacity": getattr(heads.get("classification"), "class_capacity", None),
+        "class_capacity": getattr(classifier, "class_capacity", None),
         "quantized_key_readout": getattr(family.backbone, "quantized_key_readout", False),
         "attention_readouts": {
             task: tuple(head.attention_readouts)

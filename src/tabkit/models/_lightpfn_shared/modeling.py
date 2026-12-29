@@ -9,6 +9,7 @@ from .weights import read_lightpfn_checkpoint
 
 
 class LightPFNFamilyBackbone(ReleasedTabBackbone):
+    supports_member_scores = True
     component_paths = {
         "column_encoder": "network.col",
         "row_encoder": "network.row",

@@ -9,6 +9,65 @@ from sklearn.base import clone
 import tabkit as tk
 
 
+def test_member_contexts_preserve_order_and_bind_recorded_rows(tiny_weights, tmp_path):
+    x = pd.DataFrame(np.random.default_rng(7).normal(size=(34, 4)), index=np.arange(34)[::-1])
+    y = np.arange(30) % 3
+    ids = np.stack([np.arange(2, 20), np.arange(27, 9, -1)])
+    model = tk.AutoModel.from_name(
+        "Kumo-Small", task="classification", device="cpu", weights=tiny_weights,
+        query_batch_size=3, member_batch_size=1,
+    )
+    model.check_capabilities("member_contexts", "support_embeddings", strict=True)
+    model.fit(x[:30], y, member_contexts=ids, support_layer=-1)
+    q = x[30:]
+    expected = model.predict_proba(q)
+    states = model.get_embeddings(data_source="train", return_members=True)
+    assert states.shape == (2, 18, 64)
+    with pytest.raises(ValueError, match="return_members"):
+        model.get_embeddings(data_source="train")
+    model.member_context_indices_[0][0] = -1
+    np.testing.assert_array_equal(model.member_context_indices_, ids)
+    attention, positions = model.get_attention_readout(q, average_over_estimators=False)
+    np.testing.assert_array_equal(positions, np.unique(ids))
+    for member, rows in zip(attention, ids, strict=True):
+        assert not member[:, ~np.isin(positions, rows)].any()
+        np.testing.assert_allclose(member.sum(-1), 1, atol=1e-6)
+    model.save_fitted(tmp_path / "member.pt")
+    restored = tk.AutoModel.load_fitted(tmp_path / "member.pt", trusted=True)
+    np.testing.assert_array_equal(restored.member_context_indices_, ids)
+    np.testing.assert_allclose(restored.get_embeddings(data_source="train", return_members=True), states)
+    task = tk.TabTask(x[:30], y, q)
+    np.testing.assert_allclose(model.predict_task(task, member_contexts=ids).probabilities, expected)
+    model.fit(x[:30], y, member_contexts=ids)
+    np.testing.assert_allclose(model.predict_proba(q), expected)
+    with pytest.raises(ValueError, match="support_layer"):
+        model.get_embeddings(data_source="train")
+    model.fit(x[:30], y, member_contexts=[ids[0], ids[0]], support_layer=-1)
+    members = model.get_embeddings(data_source="train", layer=0, return_members=True)
+    np.testing.assert_allclose(model.get_embeddings(data_source="train"), members.mean(0))
+
+
+def test_member_context_validation_and_sampling(tiny_classifier):
+    x = np.random.default_rng(10).normal(size=(30, 3))
+    y = np.arange(30) % 3
+    model = tiny_classifier.set_params(num_estimators=2, max_context=12)
+    model.fit(x, y)
+    ids = np.stack(model.member_context_indices_)
+    assert ids.shape == (2, 12)
+    assert not np.array_equal(ids[0], ids[1])
+    for invalid, reason in (
+        ([ids[0]], "num_estimators"), ([ids[0], ids[1][1:]], "equally sized"),
+        ([[0, 1, 2], [0, 1, 3]], "every fitted class"), ([[0, 1, 2], [0, 1, 30]], "in-bounds"),
+    ):
+        with pytest.raises(ValueError, match=reason):
+            model.fit(x, y, member_contexts=invalid)
+    np.testing.assert_array_equal(model.member_context_indices_, ids)
+    uncached = clone(model).set_params(cache_context=False)
+    assert not uncached.check_capabilities("member_contexts")["compatible"]
+    with pytest.raises(ValueError, match="cached context"):
+        uncached.fit(x, y, member_contexts=ids)
+
+
 def test_frozen_selector_replays_original_positions(tiny_classifier):
     X = pd.DataFrame({"time": np.arange(30), "n": np.arange(30) ** 2}, index=np.arange(30)[::-1])
     y = np.array(["z", "a", "b"] * 10)

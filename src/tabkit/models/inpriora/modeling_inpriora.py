@@ -314,6 +314,8 @@ class InprioraBackbone(TabModel):
 
 
 class _InprioraHead(OptionalCacheMixin, InprioraBackbone):
+    supports_member_scores = True
+    can_capture_support = True
     tensor_query_requires = {}
     row_embedding_site = ("network.icl_stage.head", 0)
     feature_embedding_site = FeatureSite("network.column_stage", grouped=True)

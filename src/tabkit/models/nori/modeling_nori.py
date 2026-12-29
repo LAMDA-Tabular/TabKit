@@ -80,6 +80,7 @@ class NoriForTabRegression(SupportSetPredictionMixin, NoriBackbone):
     task = "regression"
     regression_output = "quantiles"
     supports_distribution = True
+    supports_member_scores = True
 
     def output_levels(self, width, device):
         levels = getattr(self.network, "regression_quantiles", None)

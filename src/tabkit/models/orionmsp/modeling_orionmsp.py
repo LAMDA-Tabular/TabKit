@@ -142,6 +142,7 @@ class OrionMSPBackbone(TabModel):
 
 
 class OrionMSPForTabClassification(CachedSupportMixin, OrionMSPBackbone):
+    supports_member_scores = True
     tensor_query_requires = {}
     task = "classification"
     classification_output = "logits"

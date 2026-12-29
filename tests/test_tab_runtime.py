@@ -42,7 +42,6 @@ def episode(task, n=36, q=5, h=3):
 def test_training_batch(name, task):
     if name == "SAP-RPT-OSS":
         pytest.importorskip("transformers")
-        pytest.importorskip("pyarrow")
     factory = task_factory(task)
     assert tk.model_info(name)["native"]["trainable"]
     model = factory.from_name(name, interface="native", **small_config(name, task)).train().to(

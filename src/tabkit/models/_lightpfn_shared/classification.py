@@ -7,7 +7,7 @@ from contextlib import nullcontext
 import numpy as np
 import torch
 
-from ...callbacks import member_block
+from ...callbacks import member_block, requesting_logits
 from ...postprocessing import classification_probabilities
 from .batching import cell_chunk_size
 from .device import kind, resolve_device
@@ -36,13 +36,17 @@ class LightPFNClassPooling:
             start = 0 if row_slice is None else row_slice.start
             acc.setdefault(start, []).append(scores.cpu())
             return
+        raw = requesting_logits()
+        if raw:
+            member_block(scores.cpu().numpy(), "logits", rows=row_slice)
         if self.temperature != 1:
             scores = scores / self.temperature
         values = torch.log_softmax(scores, -1) if self._average_logits() else torch.softmax(scores, -1)
         target = acc if row_slice is None else acc[row_slice]
         # Both generations accumulate in float64, one member at a time.
         host = values.cpu().numpy()
-        member_block(host, "log_probabilities" if self._average_logits() else "probabilities", rows=row_slice)
+        if not raw:
+            member_block(host, "log_probabilities" if self._average_logits() else "probabilities", rows=row_slice)
         for value in host:
             target += value
 

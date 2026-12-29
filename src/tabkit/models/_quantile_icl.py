@@ -362,7 +362,7 @@ class QuantileICLContext(MemberBatchContext):
 
     def _probabilities(self, frame, *, tensor):
         policy = self.postprocessing
-        raw = tensor and requesting_logits()
+        raw = requesting_logits()
         if raw and len(self.classes) > self.network.max_classes:
             raise NotImplementedError("Hierarchical probabilities have no single raw logit axis")
         outputs = self._outputs(
@@ -370,7 +370,7 @@ class QuantileICLContext(MemberBatchContext):
             return_logits=True if policy or raw else self.average_logits,
             softmax_temperature=1.0 if policy else self.temperature,
         )
-        if policy is not None or tensor:
+        if policy is not None or tensor or raw:
             aligned = (
                 align_class_logits(batch, patterns).float() for patterns, batch in outputs
             )

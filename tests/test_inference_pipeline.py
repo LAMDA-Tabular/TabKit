@@ -150,6 +150,10 @@ def test_tensor_query_reuses_fitted_steps_and_aligns_classes(table):
             assert grad[1:].abs().max() > 0
     with pytest.raises(RuntimeError, match="closed"):
         ctx.predict_tensor(values)
+    model.fit(train, labels)
+    raw = model.predict_raw_logits(query)
+    assert np.isneginf(raw[..., 1]).all()
+    np.testing.assert_allclose(model.logits_to_probabilities(raw), expected, atol=1e-6)
 
 
 def test_tensor_pipeline_reuses_custom_target_and_output_without_detaching(table, monkeypatch):

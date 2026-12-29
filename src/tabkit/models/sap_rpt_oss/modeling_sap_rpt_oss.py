@@ -95,6 +95,7 @@ class SAPRPTOSSBackbone(TabModel):
 
 
 class _SAPRPTTaskHead(OptionalCacheMixin, SAPRPTOSSBackbone):
+    supports_member_scores = True
     tensor_query_requires = {}
 
     def encode_support(self, support, labels):

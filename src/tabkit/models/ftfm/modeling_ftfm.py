@@ -414,6 +414,8 @@ class FTFMForTabClassification(OptionalCacheMixin, FTFMBackbone):
     """Return vote scores for each query row and checkpoint class slot."""
 
     task = "classification"
+    supports_member_scores = True
+    normalized_views = True
     tensor_query_requires = {}
     classification_output = "logits"
     supports_member_cache = True

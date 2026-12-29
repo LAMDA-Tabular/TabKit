@@ -298,6 +298,7 @@ def numpy_classification_probabilities(logits, policy):
     if policy.average_logits:
         observe_members(logits, "logits")
         return numpy_softmax(np.mean(logits, axis=0), policy.temperature)
+    retain_logits(logits)
     probs = numpy_softmax(np.asarray(logits), policy.temperature)
     observe_members(probs, "probabilities")
     return np.mean(probs, axis=0)
@@ -418,6 +419,50 @@ def classification_probabilities(logits, config, *, align=None):
     if config.member_reducer is not None:
         return normalize_member_probabilities(pooled)
     return pooled
+
+
+def repool_logits(
+    logits, classes, processing, *, temperature, average_logits, member_reducer, group_size=None,
+):
+    """Decode saved member logits using the fitted recipe and class order."""
+    from .modeling_outputs import align_fitted_classes
+    from .processing_config import PostprocessingConfig
+    from .task import ClassificationPrediction
+
+    scores = np.asarray(logits)
+    if (
+        scores.ndim not in (2, 3) or scores.shape[-1] != len(classes)
+        or not scores.size or scores.dtype.kind not in "fiu"
+    ):
+        raise ValueError("Expected nonempty logits [members, rows, classes] or [rows, classes]")
+    if scores.ndim == 2:
+        scores = scores[None]
+    if np.isnan(scores).any() or np.isposinf(scores).any() or np.isneginf(scores).all(-1).any():
+        raise ValueError("Logits require finite scores or -inf for absent classes")
+    defaults = processing["output"]
+    policy = PostprocessingConfig(
+        temperature=defaults["temperature"] if temperature is None else temperature,
+        average_logits=defaults["average_logits"] if average_logits is None else average_logits,
+        member_reducer=defaults["member_reducer"] if member_reducer is None else member_reducer,
+    )
+    # Missing fitted classes are represented by -inf in every member.
+    keep = ~np.isneginf(scores).all((0, 1))
+    if not keep.all():
+        scores = scores[..., keep]
+    values = torch.from_numpy(np.ascontiguousarray(scores, dtype=np.float64))
+    with torch.no_grad():
+        if group_size is None or len(values) <= group_size:
+            probabilities = classification_probabilities(values, policy).numpy()
+        else:
+            if len(values) % group_size:
+                raise ValueError("Logits must cover complete ensemble groups")
+            groups = [classification_probabilities(group, policy) for group in values.split(group_size)]
+            probabilities = torch.stack(groups).mean(0).numpy()
+    if not np.isfinite(probabilities).all():
+        raise ValueError("No common finite class scores for this reduction")
+    result = ClassificationPrediction(probabilities, classes[keep])
+    result = transform_prediction(result, processing["output_steps"])
+    return align_fitted_classes(result.probabilities, np.flatnonzero(keep), len(keep))
 
 
 def normalize_member_probabilities(scores):

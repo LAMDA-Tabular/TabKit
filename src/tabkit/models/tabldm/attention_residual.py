@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
+from ...modeling_outputs import record_support_layer
 from ...nn.kv_cache import KVCacheEntry
 from ...nn.rotary import RotaryEmbedding
 from ...stage_batching import EncoderStages
@@ -178,6 +179,8 @@ class AttentionResidualEncoder(nn.Module):
                 cache.store(step - 1, hidden[..., :train_size, :], cached.query_scale)
             elif store_cache:
                 cache.kv[step - 1] = entry
+            if store_cache:
+                record_support_layer(step - 1, partial)
         return partial
 
     def forward_with_cache(

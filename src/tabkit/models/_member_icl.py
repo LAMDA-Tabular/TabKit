@@ -4,6 +4,7 @@ import numpy as np
 import torch
 from torch.utils._pytree import tree_map
 
+from ..callbacks import requesting_logits, retain_logits
 from ..context import CacheBlock, MemberBatchContext
 from ..member_cache import iter_group_queries, iter_member_outputs
 from ..modeling_outputs import fitted_tensor_output
@@ -67,6 +68,10 @@ class ShiftedMemberContext(MemberBatchContext):
     query_only = False
     normalize_output = False
 
+    @property
+    def need_logits(self):
+        return self.average_logits or requesting_logits()
+
     def _aligned_groups(self, features):
         weight = next(self.head.parameters())
         batches = self._batches(features, query_only=self.query_only and self.cache is not None)
@@ -85,6 +90,10 @@ class ShiftedMemberContext(MemberBatchContext):
         regression = self.classes is None
         kind = "logits" if self.average_logits else "probabilities"
         batches = self._aligned_groups(features)
+        if not regression and not self.average_logits and requesting_logits():
+            logits = torch.cat(list(batches))
+            retain_logits(logits)
+            batches = ((logits / self.temperature).softmax(-1),)
         groups = batches if tensor else (z for batch in batches for z in batch.cpu().numpy())
         reduce = mean_members if tensor else mean_array_members
         result = reduce(

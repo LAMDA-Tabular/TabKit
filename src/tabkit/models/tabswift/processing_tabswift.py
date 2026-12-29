@@ -85,7 +85,7 @@ class TabSwiftSupport(ShiftedMemberContext):
             return self.head._cached_rows(x, labels=targets, mode=self.cache_content)
         count = None if self.classes is None else len(self.classes)
         logits = self.head.decode_query(x, (self.cache_content, count, kv))
-        return logits if count is None or self.average_logits else (logits / self.temperature).softmax(-1)
+        return logits if count is None or self.need_logits else (logits / self.temperature).softmax(-1)
 
     def build_cache(self, stream_from_cpu, mode):
         self.cache_content = mode
@@ -214,5 +214,5 @@ class TabSwiftSupport(ShiftedMemberContext):
         return self.head(
             torch.as_tensor(values, device=weight.device, dtype=weight.dtype),
             torch.as_tensor(labels, device=weight.device, dtype=weight.dtype),
-            return_logits=self.average_logits, temperature=self.temperature,
+            return_logits=self.need_logits, temperature=self.temperature,
         )

@@ -11,7 +11,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from ...._projection import project_once
-from ....modeling_outputs import record_query_layer
+from ....modeling_outputs import capturing_support, record_query_layer, record_support_layer
 from ....nn.attention import DEFAULT_FP8_MIN_CONTEXT, calibrated_queries
 from ....nn.kv_cache import LayerInputCache, cache_projections, projection_input
 from ....nn.residual import add_rms_norm_layer
@@ -376,6 +376,7 @@ class RoleStack(nn.Module):
         output = context
         for layer in self.layers:
             output, cache = layer.encode(output, persist=persist)
+            record_support_layer(len(caches), output)
             caches.append(cache)
         return output, StackCache.from_layers(caches)
 
@@ -385,8 +386,9 @@ class RoleStack(nn.Module):
             normalized = layer.attention_norm(context)
             rows = projection_input(normalized)
             cache.store(index, rows, layer.replay_scale(normalized))
-            if index + 1 < len(self.layers):
+            if index + 1 < len(self.layers) or capturing_support(index):
                 context = layer._consume(context, layer.project(rows), support=normalized)
+                record_support_layer(index, context)
         return cache
 
     def decode(self, query: Tensor, cache: StackCache | LayerInputCache) -> Tensor:

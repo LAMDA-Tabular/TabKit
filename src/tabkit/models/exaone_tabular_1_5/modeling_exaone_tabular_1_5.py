@@ -316,6 +316,7 @@ class EXAONETabular15Backbone(TabModel):
 
 
 class _EXAONE15Head(CachedSupportMixin, EXAONETabular15Backbone):
+    supports_member_scores = True
     tensor_query_requires = {}
     row_embedding_site = ("network.head", 0)
 

@@ -93,6 +93,9 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
     supports_dense_tables = True
     supports_input_grad = False
     supports_missing_values = False
+    # A fitted recipe must publish an aligned member axis before pooling.
+    supports_member_scores = False
+    can_capture_support = False
     # Minimal estimator options for cached tensor queries. None means unsupported.
     tensor_query_requires = None
     uses_categorical_mask = False

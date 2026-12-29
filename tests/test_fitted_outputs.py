@@ -3,10 +3,70 @@
 import numpy as np
 import pandas as pd
 import pytest
-from scipy.special import ndtri
+import torch
+from scipy.special import ndtri, softmax
 
 import tabkit as tk
 from tabkit.task import concatenate_predictions
+
+
+@pytest.mark.parametrize("average", [True, False])
+def test_aligned_logits_can_be_repooled_without_prediction(tiny_classifier, average, monkeypatch):
+    x = np.random.default_rng(7).normal(size=(29, 4))
+    q = x[24:]
+    model = tiny_classifier.set_params(
+        num_estimators=3, query_batch_size=2, member_batch_size=2,
+        postprocessing={"average_logits": average, "temperature": 0.7},
+    )
+    model.check_capabilities("logits", "member_scores", strict=True)
+    model.fit(x[:24], ["z", "a", "b"] * 8)
+    raw = model.predict_raw_logits(q)
+    assert raw.shape == (3, 5, 3)
+    np.testing.assert_allclose(model.predict_logits(q), raw.mean(0), atol=1e-6)
+    tensor = model.predict_logits_tensor(torch.as_tensor(q).float())
+    np.testing.assert_allclose(tensor.detach(), raw.mean(0), atol=1e-6)
+    expected = model.predict_proba(q)
+    monkeypatch.setattr(model.backend_.fitted, "predict", lambda *a, **kw: pytest.fail("unexpected forward"))
+    np.testing.assert_allclose(model.logits_to_probabilities(raw), expected, atol=1e-6)
+    for pool in (False, True):
+        values = model.logits_to_probabilities(raw, average_logits=pool, temperature=0.8)
+        target = softmax(raw.mean(0) / 0.8, -1) if pool else softmax(raw / 0.8, -1).mean(0)
+        np.testing.assert_allclose(values, target, atol=1e-6)
+    with pytest.raises(ValueError, match="temperature"):
+        model.logits_to_probabilities(raw, temperature=0)
+    with pytest.raises(ValueError, match="classes"):
+        model.logits_to_probabilities(raw[..., :2])
+
+
+def test_task_prediction_keeps_existing_fit_and_ignores_query_labels(tiny_classifier):
+    x = np.random.default_rng(7).normal(size=(29, 4))
+    model = tiny_classifier.fit(x[:18], ["first", "second"] * 9)
+    q = x[24:]
+    before = model.predict_proba(q)
+    task = tk.TabTask(x[:24], ["z", "a", "b"] * 8, q, y_query=object())
+    result = model.predict_task(task)
+    np.testing.assert_array_equal(result.classes, ["a", "b", "z"])
+    np.testing.assert_array_equal(result.point, result.classes[result.probabilities.argmax(-1)])
+    np.testing.assert_allclose(model.predict_proba(q), before)
+    np.testing.assert_array_equal(model.classes_, ["first", "second"])
+
+
+@pytest.mark.parametrize("name", ["Kumo-Small", "TabFM"])
+def test_regression_task_prediction(tiny_weights, name):
+    x = np.random.default_rng(7).normal(size=(28, 4))
+    model = tk.AutoModel.from_name(name, task="regression", device="cpu", weights=tiny_weights, num_estimators=1)
+    task = tk.TabTask(x[:24], x[:24, 0], x[24:])
+    result = model.predict_task(task)
+    assert result.point.shape == (4,)
+    assert model.backend_ is None
+    if name == "TabFM":
+        assert result.distribution_kind is None
+        with pytest.raises(ValueError, match="point estimates"):
+            result.median()
+    else:
+        np.testing.assert_allclose(result.median(), result.quantile(0.5))
+        np.testing.assert_allclose(result.std()**2, result.variance())
+        assert np.isfinite(result.mode()).all()
 
 
 def test_bucket_masses_survive_batching_and_tail_integration():
@@ -19,6 +79,7 @@ def test_bucket_masses_survive_batching_and_tail_integration():
     assert result.distribution_kind == "buckets"
     midpoint = np.array([0.0, 10.0])
     np.testing.assert_allclose(result.mean, midpoint)
+    np.testing.assert_allclose(result.mode(), midpoint)
     np.testing.assert_allclose(result.log_prob(midpoint), np.log(0.25))
     levels = [1e-4, 0.25, 0.6, 0.75, 0.9999]
     np.testing.assert_allclose(result.cdf(result.quantile(levels)), [levels, levels])
@@ -67,6 +128,7 @@ def test_improvement_excludes_ties_and_keeps_small_tail_probabilities():
     )
     best = np.array([0, 1, 1])
     np.testing.assert_allclose(law.cdf(best), [0.6, 1, 0.4])
+    np.testing.assert_allclose(law.mode(), [0, 1, 1])
     np.testing.assert_allclose(law.cdf(best, side="left"), [0.4, 0, 0])
     np.testing.assert_allclose(law.probability_of_improvement(best), [0.4, 0, 0.6])
     np.testing.assert_allclose(
@@ -93,6 +155,7 @@ def test_acquisition_scores_keep_mixture_moments_across_batches():
 
     prediction = concatenate_predictions([pooled(0), pooled(3)])
     assert prediction.distribution_kind == "mixture"
+    np.testing.assert_allclose(prediction.mode(), [0, 3])
     for maximize in [True, False]:
         best = np.array([0.0, 3.0])
         np.testing.assert_allclose(

@@ -98,13 +98,26 @@ class RegressionMixture:
 
     def log_prob(self, y):
         # At an atom, only components with mass at that precise value contribute.
+        return self._log_terms(y)[0]
+
+    def _log_terms(self, y):
         mass = density = -np.inf
         for w, d in self.components:
             logp, atom = d._evaluate(y, log_prob=True)
             term = np.log(w) + logp
             mass = np.logaddexp(mass, np.where(atom, term, -np.inf))
             density = np.logaddexp(density, np.where(atom, -np.inf, term))
-        return np.where(np.isneginf(mass), density, mass)
+        return np.where(np.isneginf(mass), density, mass), mass
+
+    def mode(self):
+        """Approximate the mixture peak on component knots and interval midpoints."""
+        knots = np.sort(np.concatenate([d.x for _, d in self.components], axis=1), axis=1)
+        midpoints = (knots[:, 1:] + knots[:, :-1]) / 2
+        candidates = np.concatenate((midpoints, knots), axis=1)
+        i = np.arange(len(self))
+        scores, atoms = self._log_terms(candidates)
+        j = np.where(np.isfinite(atoms).any(1), atoms.argmax(1), scores.argmax(1))
+        return candidates[i, j]
 
     def sample(self, n=1, *, random_state=None, temperature=1.0):
         """Select a component independently per row and draw, then sample within it."""

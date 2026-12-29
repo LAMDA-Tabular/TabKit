@@ -21,6 +21,7 @@ class TabAbaxBackbone(QuantileSupportMixin, OptionalCacheMixin, ReleasedTabBackb
         return "kv" if requested == "auto" else requested
 
     tensor_query_requires = {}
+    supports_member_scores = True
     feature_embedding_site = FeatureSite("network.col_embedder", prefix_tokens=True)
     row_embedding_site = ("network.icl_predictor.decoder", 0)
     icl_layer_path = "network.icl_predictor.tf_icl.blocks"

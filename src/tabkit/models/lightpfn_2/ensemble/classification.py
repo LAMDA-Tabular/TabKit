@@ -20,7 +20,7 @@ from sklearn.utils.multiclass import check_classification_targets
 from sklearn.utils.validation import check_is_fitted, validate_data
 
 from ....batching import cuda_available_bytes, request_batch_rows
-from ....callbacks import grouped_members
+from ....callbacks import grouped_members, requesting_logits
 from ....inference.threads import estimator_threads
 from ....modeling_outputs import collecting_fitted_rows, collecting_readout
 from ....nn.kv_cache import QuantizedProjection, map_projection
@@ -1224,7 +1224,9 @@ class LightPFNClassifier(IQRViewMixin, LightPFNClassifierMixin, ClassifierMixin,
             P = self._predict_encoded(X)
         dec_k0 = dec_k_box[0] if dec_k_box else None
         # Binary calibration heads can run on different subsets of the query rows.
-        if getattr(self, "decomp_", None) is not None and not (collecting_fitted_rows() or collecting_readout()):
+        if getattr(self, "decomp_", None) is not None and not (
+            collecting_fitted_rows() or collecting_readout() or requesting_logits()
+        ):
             P = self._predict_decomp(X, P, dec_k0=dec_k0)
         return P
 
