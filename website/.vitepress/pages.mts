@@ -42,7 +42,11 @@ export const sidebar = [
     items: [
       page('Runnable examples', 'examples', 'Run Python examples for prediction, processing, training and research, or explore interactive notebooks in Colab.', { source: 'examples/README.md' }),
       tutorial('TabKit in 5 minutes', demo, 'five-minutes', 'Compare Kumo-Small and Lattice-tiny on handwritten digits. See which mistakes disappear when you double the labeled context.', 'TabKit in 5 minutes with Kumo-Small and Lattice-tiny'),
+      tutorial('Classification', 'classification', 'classification', 'Predict Iris species, inspect class probabilities and a confusion matrix, then select the positive class for binary ROC AUC.'),
+      tutorial('Regression', 'regression', 'regression', 'Predict a continuous score on Diabetes, compare mean absolute error with a median baseline and check prediction interval coverage.'),
+      tutorial('Time series forecasting', 'forecasting', 'forecasting', 'Turn AirPassengers into a regression table, forecast twelve months at a time and backtest against a seasonal baseline.'),
       tutorial('Compare three classifiers', 'compare_models', 'compare-models', 'Choose between Lattice, Kumo-Small and TabICLv2 on Wine with validation log loss, paired resampling and a final held-out test.'),
+      tutorial('Explain a prediction', 'interpretability', 'interpretability', 'Explain an Iris misclassification with permutation importance, a SHAP waterfall, PDP and ICE curves. Compare attention with the effect of removing training rows.'),
       tutorial('Embeddings and imputation', 'explore_embeddings_and_imputation', 'embeddings-and-imputation', 'Recover missing wine measurements with Lattice-tiny and compare nearest neighbors from Kumo-Small embeddings with raw pixels.'),
       tutorial('Distribution shift', 'research_with_tfms', 'distribution-shift', 'Simulate a sensor reversal and test how context selection, numerical transforms and pooling affect predictions under concept drift.'),
       tutorial('Pretrain DeepNW', 'pretrain_deepnw', 'pretrain-deepnw', 'Learn a kernel on synthetic tables, export the trained DeepNW network and transfer it to a different number of features on Iris.', 'Build and pretrain a tabular foundation model with PyTorch'),

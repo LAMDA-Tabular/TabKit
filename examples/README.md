@@ -6,12 +6,23 @@ Run the Python examples from the repository root with `python -m examples.<folde
 
 ## Tutorials
 
-Explore the <a href="https://lamda-tabular.github.io/TabKit/TabKit_in_5_minutes.html" target="_blank" rel="noopener">interactive digit demo</a> in your browser, or open a [notebook](notebooks/) in Jupyter or Colab. Choose **Runtime → Run all** in Colab. All seven tutorials run on CPU with Python 3.12+.
+Explore the <a href="https://lamda-tabular.github.io/TabKit/TabKit_in_5_minutes.html" target="_blank" rel="noopener">interactive digit demo</a> in your browser, or open a [notebook](notebooks/) in Jupyter or Colab. Choose **Runtime → Run all** in Colab. Each notebook runs independently on CPU with Python 3.12+ and includes saved outputs.
+
+### Start with a prediction task
 
 | Notebook | What you will do | Run |
 |---|---|---|
 | [TabKit in 5 minutes](notebooks/TabKit_in_5_minutes.ipynb) | Find the digits two models both misread and see what changes when you double their context. | [Colab](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/TabKit_in_5_minutes.ipynb) |
+| [Classification](notebooks/classification.ipynb) | Read class probabilities on Iris, inspect a confusion matrix and choose the positive class for binary ROC AUC. | [Colab](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/classification.ipynb) |
+| [Regression](notebooks/regression.ipynb) | Compare predictions with the training median on Diabetes and check how often prediction intervals cover the target. | [Colab](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/regression.ipynb) |
+| [Forecasting](notebooks/forecasting.ipynb) | Forecast twelve months of AirPassengers in one call and compare with a seasonal baseline at three cutoffs. | [Colab](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/forecasting.ipynb) |
+
+### Experiment with models
+
+| Notebook | What you will do | Run |
+|---|---|---|
 | [Compare three classifiers](notebooks/compare_models.ipynb) | Choose between Lattice, Kumo-Small and TabICLv2 using validation log loss. | [Colab](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/compare_models.ipynb) |
+| [Explain a prediction](notebooks/interpretability.ipynb) | Investigate an Iris mistake with permutation importance, SHAP, partial dependence and training-row deletions. | [Colab](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/interpretability.ipynb) |
 | [Explore embeddings and imputation](notebooks/explore_embeddings_and_imputation.ipynb) | Classify Iris flowers, estimate missing wine measurements and retrieve similar digits with embeddings. | [Colab](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/explore_embeddings_and_imputation.ipynb) |
 | [Study distribution shift](notebooks/research_with_tfms.ipynb) | Replay a changing data stream and isolate the effects of context, preprocessing and pooling. | [Colab](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/research_with_tfms.ipynb) |
 | [Build and pretrain DeepNW](notebooks/pretrain_deepnw.ipynb) | Write a PyTorch model, train on synthetic tables, reload it on Iris and try a gated Kumo encoder. | [Colab](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/pretrain_deepnw.ipynb) |

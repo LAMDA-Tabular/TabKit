@@ -1,8 +1,10 @@
 # Interpretability
 
-Use `tk.analyze` to explore one fitted model and a batch of queries. The individual functions live in [`tabkit.explain`](../../src/tabkit/explain/). Code using the old `tabkit.interpretability` imports should switch to `tabkit.explain`.
+Use `tk.analyze` to explore one fitted model and a batch of queries. The individual functions live in [`tabkit.explain`](../../src/tabkit/explain/).
 
-For plotting, shapiq and SHAP, run `python -m pip install 'tfmkit[interpretability]'`. Feature selection and decoder weight extraction work with the base package and the model's dependencies.
+Follow the [Explain a prediction notebook](../../examples/notebooks/interpretability.ipynb) to investigate an Iris misclassification. Read a SHAP waterfall and test whether the training flower with the most attention has the largest effect when removed.
+
+To run the Kumo-Small examples with plotting, shapiq and SHAP, install from the repository root with `python -m pip install -e '.[kumo,interpretability]'`. Feature selection and decoder weight extraction only require the base package and the model's dependencies.
 
 ## From a batch to one prediction
 

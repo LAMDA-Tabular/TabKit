@@ -196,6 +196,8 @@ Here `fit` prepares the labeled rows as context and keeps the weights fixed. Use
 
 TabKit uses each model's default ensemble. Pass `num_estimators=1` to `from_name` to [run a single member](docs/inference.md#single-member-and-ensemble-inference).
 
+Try a notebook on [classification](examples/notebooks/classification.ipynb), [regression with prediction intervals](examples/notebooks/regression.ipynb) or [time series forecasting](examples/notebooks/forecasting.ipynb). Each runs independently on CPU.
+
 ### Pretrain a model from scratch
 
 Train a small Kumo classifier on CPU without downloading weights or datasets. At each of five training steps, `GaussianPrior` generates four new tables and `Trainer` updates the model weights.
@@ -275,7 +277,7 @@ TabKit's [extensions](docs/extensions/README.md) use the same estimator interfac
 | [Conformal prediction](docs/extensions/conformal-prediction.md) | Use held-out data to calibrate prediction sets for classification or prediction intervals for regression.                                   |
 | [Conditional randomization](docs/extensions/conditional-prediction.md#conditional-randomization) | Test whether a feature helps predict the target given the other columns. |
 | [Bayesian optimization](docs/predictions.md#bayesian-optimization) | Rank candidates by expected improvement, probability of improvement or a confidence bound. |
-| [Interpretability](docs/extensions/interpretability.md) | Use `tk.analyze` to inspect member disagreement, [feature importance](docs/extensions/grouped-permutation-importance.md), Shapley values and attention to training rows. |
+| [Interpretability](docs/extensions/interpretability.md) | Use `tk.analyze` to inspect member disagreement and [feature importance](docs/extensions/grouped-permutation-importance.md), or [explain a prediction](examples/notebooks/interpretability.ipynb) with SHAP and training-row deletions. |
 | [Unsupervised learning](docs/extensions/unsupervised.md)        | Impute missing values, detect outliers and sample new rows from mixed numerical and categorical data.                                       |
 | [Synthetic data generation](docs/extensions/tabebm.md)          | Generate numerical samples for each class with TabEBM.                                                                                      |
 | [Many-class classification](docs/extensions/many-class.md)      | Split a task that exceeds a model's class limit into smaller classification problems.                                                       |

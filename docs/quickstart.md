@@ -2,7 +2,15 @@
 
 Predict a flower species with a pretrained classifier, switch to regression, or train a small network on CPU. Each example runs independently.
 
-Read [TabKit in 5 minutes](../examples/notebooks/TabKit_in_5_minutes.ipynb), explore the [interactive demo](https://lamda-tabular.github.io/TabKit/TabKit_in_5_minutes.html) or [run the notebook in Colab](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/TabKit_in_5_minutes.ipynb) to see how two classifiers can tie on accuracy while making different mistakes. [More tutorials](../examples/README.md#tutorials) cover model development, experiments and benchmarking.
+Read [TabKit in 5 minutes](../examples/notebooks/TabKit_in_5_minutes.ipynb), explore the [interactive demo](https://lamda-tabular.github.io/TabKit/TabKit_in_5_minutes.html) or [run the notebook in Colab](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/TabKit_in_5_minutes.ipynb) to see how two classifiers can tie on accuracy while making different mistakes.
+
+For a worked example, choose a [tutorial](../examples/README.md#tutorials) by task.
+
+| Task | What you will learn |
+|---|---|
+| [Classification](../examples/notebooks/classification.ipynb) | Use class probabilities to investigate mistakes and score a binary classifier. |
+| [Regression](../examples/notebooks/regression.ipynb) | Measure prediction error and check how often an interval contains the observed value. |
+| [Time series forecasting](../examples/notebooks/forecasting.ipynb) | Build features from past observations and predict a full year with a regressor. |
 
 ## Install TabKit
 
