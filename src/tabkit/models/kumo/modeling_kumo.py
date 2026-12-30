@@ -44,9 +44,9 @@ class KumoNetwork(ProjectedCacheNetwork):
             x=self.row_project(rows), y=y, cache=cache, cache_content=cache_content
         )
 
-    def forward(self, x, y, categorical_mask, *, cache=None, cache_content="kv"):
+    def forward(self, x, y_context, categorical_mask, *, cache=None, cache_content="kv"):
         hidden = self.query_embeddings(
-            x, y, categorical_mask, cache=cache, cache_content=cache_content
+            x, y_context, categorical_mask, cache=cache, cache_content=cache_content
         )
         return self.head(hidden)
 
@@ -69,10 +69,10 @@ class KumoBackbone(TabModel):
         self.network = self.network_class(config)
         configure_operators(self.network, config)
 
-    def forward(self, x, y, categorical_mask=None):
+    def forward(self, x, y_context, categorical_mask=None):
         """Return normalized query-row embeddings, shaped [..., query rows, icl_channels]."""
         return self.network.query_embeddings(
-            x, y, categorical_mask_for(x, categorical_mask)
+            x, y_context, categorical_mask_for(x, categorical_mask)
         )
 
 
@@ -92,9 +92,9 @@ class KumoHeadMixin(MaskedSupportMixin):
     regression_output = "quantiles"
     supports_member_cache = True
 
-    def forward(self, x, y, categorical_mask=None):
+    def forward(self, x, y_context, categorical_mask=None):
         """Return differentiable single-member scores on already processed tensors."""
-        return self.network(x, y, categorical_mask_for(x, categorical_mask))
+        return self.network(x, y_context, categorical_mask_for(x, categorical_mask))
 
     @staticmethod
     def _network_state(raw):

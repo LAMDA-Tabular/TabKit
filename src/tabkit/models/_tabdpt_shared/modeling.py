@@ -112,9 +112,9 @@ class TabDPTFamilyBackbone(ReleasedTabBackbone):
 class StackedTabDPTBackbone(TabDPTFamilyBackbone):
     """Turbo and 1.3 project both tasks at once in row-first order."""
 
-    def forward(self, x, y, *, store=None, kv=None):
+    def forward(self, x, y_context, *, store=None, kv=None):
         is_cls = self.config.task == "classification"
         x = pad_x(x, self.network.num_features)
-        scores = self.network(x, y, is_cls=is_cls, store=store, kv=kv).transpose(0, 1)
+        scores = self.network(x, y_context, is_cls=is_cls, store=store, kv=kv).transpose(0, 1)
         split = self.network.n_out
         return scores[..., :split] if is_cls else scores[..., split:]

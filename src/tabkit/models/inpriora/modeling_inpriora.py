@@ -309,8 +309,8 @@ class InprioraBackbone(TabModel):
         with torch.random.fork_rng(devices=[]):
             return cls._from_network_state(config, load_file(str(path)))
 
-    def forward(self, x, y, ranks=None):
-        return self.network.query_embeddings(x, y.float(), ranks)
+    def forward(self, x, y_context, ranks=None):
+        return self.network.query_embeddings(x, y_context.float(), ranks)
 
 
 class _InprioraHead(OptionalCacheMixin, InprioraBackbone):
@@ -330,8 +330,8 @@ class _InprioraHead(OptionalCacheMixin, InprioraBackbone):
     def output_borders(self, device):
         return self.network.bucket_distribution.borders
 
-    def forward(self, x, y, ranks=None):
-        return self.network(x, y.float(), ranks=ranks)
+    def forward(self, x, y_context, ranks=None):
+        return self.network(x, y_context.float(), ranks=ranks)
 
     def _cache_content(self, requested):
         return icl_cache_content(

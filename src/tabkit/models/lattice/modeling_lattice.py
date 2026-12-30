@@ -266,11 +266,11 @@ class LatticeBackbone(TabModel):
         config = cls.config_class(size=size, architecture=architecture, **options)
         return cls._from_network_state(config, raw["state_dict"], assign=True)
 
-    def forward(self, x, y, cat_mask=None):
+    def forward(self, x, y_context, categorical_mask=None):
         from .processing_lattice import stage_config
 
-        stage = stage_config(x.device, (y.size(1), x.size(-1)))
-        return self.network.query_embeddings(x, y, stage, cat_mask=cat_mask)
+        stage = stage_config(x.device, (y_context.size(1), x.size(-1)))
+        return self.network.query_embeddings(x, y_context, stage, cat_mask=categorical_mask)
 
 
 class _LatticeHead(QuantileSupportMixin, OptionalCacheMixin, LatticeBackbone):
@@ -295,14 +295,14 @@ class _LatticeHead(QuantileSupportMixin, OptionalCacheMixin, LatticeBackbone):
     regression_output = "quantiles"
     supports_member_cache = True
 
-    def forward(self, x, y, cat_mask=None):
+    def forward(self, x, y_context, categorical_mask=None):
         from .processing_lattice import stage_config
 
         return self.network(
             x,
-            y,
-            cat_mask=cat_mask,
-            inference_config=stage_config(x.device, (y.size(1), x.size(-1))),
+            y_context,
+            cat_mask=categorical_mask,
+            inference_config=stage_config(x.device, (y_context.size(1), x.size(-1))),
         )
 
     @staticmethod

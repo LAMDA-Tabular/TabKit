@@ -199,7 +199,7 @@ The example generates a raw `tk.TabTask` and uses a [shared processor](trainer.m
 | `y_query` | `[16]` | Query labels used only in the loss |
 | `classes` | Tuple | Class vocabulary in output order, empty for regression |
 
-Implement `forward(x, y)` on the numerical head with batched features `[B, 64, F]` and support labels `[B, 48]`. Return logits `[B, 16, C]` or standardized means `[B, 16]`. The default `head.batch_loss` selects the valid class outputs per table. For regression, standardize the support and query targets using the support mean and standard deviation. For raw tables, supply [TabTask objects](trainer.md#train-on-independent-tasks) and let TabKit encode them.
+Implement `forward(x, y_context)` on the numerical head with batched features `[B, 64, F]` and support labels `[B, 48]`. Return logits `[B, 16, C]` or standardized means `[B, 16]`. The default `head.batch_loss` selects the valid class outputs per table. For regression, standardize the support and query targets using the support mean and standard deviation. For raw tables, supply [TabTask objects](trainer.md#train-on-independent-tasks) and let TabKit encode them.
 
 ## Swap the architecture
 

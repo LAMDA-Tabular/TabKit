@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass, replace
 from threading import RLock
 
 import numpy as np
@@ -13,6 +13,7 @@ from .batching import (
     QueryWindow, query_batch_limit, query_parts, query_windows, request_batch_rows, request_member_limit,
 )
 from .callbacks import observing_members
+from .fit_offload import fit_memory_budget
 from .member_cache import MemberBatchCache, iter_member_batches, prefetch_first_group, reuse_staging_slots
 from .modeling_outputs import collecting_fitted_rows, collecting_readout
 from .tab_tensor import is_cuda_table
@@ -177,6 +178,16 @@ class MemberBatchContext(ManagedCache):
     """
 
     cache: MemberBatchCache | None = None
+
+    def plan_member_batches(self, sizing, config, device, *, retained_bytes=0):
+        """Tighten the initial member cap once the encoded table shape is known."""
+        members = config.num_estimators
+        self.batch_sizing = sizing
+        self.fitted_plan = sizing.fit_plan(
+            members, requested=None, family_default=min(members, config.member_batch_size),
+            query_limit=None, device=device, cap=fit_memory_budget(), retained_bytes=retained_bytes,
+        )
+        return self.fitted_plan.member_batch_size
 
     def fit_groups(self, groups, encode, *, stream_from_cpu, layer_key=None):
         """Prefill atomically. Return False if any group needs its raw support."""
@@ -635,6 +646,14 @@ class PreparedContext:
         """Widths of the fitted member inputs, when known before receiving queries."""
         widths = getattr(self._state, "member_features", None)
         return None if widths is None else tuple(map(int, widths))
+
+    def fitted_batching(self, plan, sizing, *, stream_from_cpu):
+        """Use the encoded fit plan while preserving the caller's query row limit."""
+        fitted = getattr(self._state, "fitted_plan", None)
+        if fitted is not None:
+            plan = replace(fitted, query_batch_size=plan.query_batch_size)
+            sizing = self._state.batch_sizing
+        return plan.with_fitted_groups(self, stream_from_cpu=stream_from_cpu), sizing
 
     @property
     def max_query_group_size(self):

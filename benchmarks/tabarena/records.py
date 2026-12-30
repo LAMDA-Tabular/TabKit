@@ -88,6 +88,10 @@ def describe_run(args, ctx, scope, model, count, default_limit, time_limits):
         default_dataset_time_limit_s=default_limit,
         dataset_time_limit_overrides_s=time_limits,
     )
+    if native:
+        warmup = config.get("warmup_hyperparameters", {})
+        env["warmup_num_estimators"] = warmup.get("num_estimators", config.get("num_estimators"))
+        env["extra_warmup"] = config.get("extra_warmup", False)
     if beyond:
         env.update(predicates=scope.subset, data_foundry=optional_version("data-foundry"))
         if env["data_foundry"] is None:
@@ -211,6 +215,10 @@ def score_row(result, identity, task, split, sizes, run):
         if test_rows != split.num_instances_test:
             raise ValueError(f"Unexpected test size for {identity}: {test_rows}")
     row.update(n_train=train_rows, n_test=test_rows, mean_n_train=sizes[0], mean_n_test=sizes[1])
+    metadata = result.get("experiment_metadata") or {}
+    row["time_warmup_s"] = metadata.get("time_warmup_s")
+    report = metadata.get("warmup_report") or {}
+    row["warmup_dummy_fit_ran"] = (report.get("dummy_fit") or {}).get("ran")
     row.update(timing(result["time_train_s"], result["time_infer_s"], *sizes))
     if plan is not None:
         row.update(

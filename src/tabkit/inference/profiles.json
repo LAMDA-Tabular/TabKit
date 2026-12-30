@@ -1,7 +1,8 @@
 {
   "execution": {
     "warmup_hyperparameters": {
-      "num_estimators": 1
+      "num_estimators": 1,
+      "cache_context": false
     },
     "torch_threads": "allocated",
     "validation_context": "raw",
@@ -107,8 +108,7 @@
         "recipe": "official"
       },
       "member_batch_size": null,
-      "query_batch_size": null,
-      "warmup_hyperparameters": {}
+      "query_batch_size": null
     },
     "Nori-30M": {
       "num_estimators": 8,
@@ -117,8 +117,7 @@
         "recipe": "official"
       },
       "member_batch_size": null,
-      "query_batch_size": null,
-      "warmup_hyperparameters": {}
+      "query_batch_size": null
     },
     "SAP-RPT-OSS": {
       "num_estimators": 8,
@@ -158,8 +157,7 @@
     },
     "EXAONE-Tabular-1.5": {
       "num_estimators": 32,
-      "validation_context": "support",
-      "warmup_hyperparameters": {"num_estimators": 4, "cache_context": false}
+      "validation_context": "support"
     },
     "EXAONE-Tabular": {
       "custom_processing": {"context_options": {"recipe": "common"}},
@@ -304,14 +302,12 @@
     },
     "Lattice-1.1-Small": {
       "cuda_autocast_dtype": "bfloat16",
-      "warmup_hyperparameters": {"num_estimators": 8, "cache_context": false},
       "column_types": "category",
       "num_estimators": 8,
       "validation_context": "support"
     },
     "Lattice-1.1-Tiny": {
       "cuda_autocast_dtype": "bfloat16",
-      "warmup_hyperparameters": {"num_estimators": 4, "cache_context": false},
       "column_types": "category",
       "num_estimators": 4,
       "validation_context": "support"
@@ -320,10 +316,6 @@
       "cache_content": "auto",
       "custom_processing": {"context_options": {"recipe": "common"}},
       "column_types": "category",
-      "warmup_hyperparameters": {
-        "num_estimators": 1,
-        "cache_context": false
-      },
       "num_estimators": 8,
       "validation_context": "support",
       "context_options": {
@@ -335,10 +327,6 @@
       "cache_content": "auto",
       "custom_processing": {"context_options": {"recipe": "common"}},
       "column_types": "category",
-      "warmup_hyperparameters": {
-        "num_estimators": 1,
-        "cache_context": false
-      },
       "num_estimators": 4,
       "validation_context": "support",
       "context_options": {

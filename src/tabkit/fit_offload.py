@@ -10,7 +10,7 @@ from ._pinned_memory import try_pin
 from .batching import chunk_memory_limit, workspace_budget
 
 
-_active = ContextVar("fit_offload", default=None)
+_active = ContextVar("fit_offload", default=(None, None))
 _MAX_TILE_BYTES = 64 << 20
 
 
@@ -22,7 +22,8 @@ def fit_offload(mode, device, memory_budget_bytes=None):
         if mode != "cpu" or device.type not in ("cuda", "cpu"):
             raise ValueError("offload='cpu' requires a CUDA or CPU model")
         info = {"offload": mode, "largest_fit_buffer_bytes": 0}
-    token = _active.set((info, memory_budget_bytes) if mode else None)
+    # Encoders can refine the fit plan after feature expansion, with or without offload.
+    token = _active.set((info if mode else None, memory_budget_bytes))
     try:
         yield info
     finally:
@@ -30,14 +31,18 @@ def fit_offload(mode, device, memory_budget_bytes=None):
 
 
 def offloading_fit():
-    return not torch.compiler.is_compiling() and _active.get() is not None
+    return not torch.compiler.is_compiling() and _active.get()[0] is not None
+
+
+def fit_memory_budget():
+    """Return the explicit workspace cap scoped to the current fit."""
+    return _active.get()[1]
 
 
 def record_fit_buffer(tensor):
     """Report the largest host workspace, independently of the retained cache size."""
-    active = _active.get()
-    if active is not None and tensor.device.type == "cpu":
-        info, _ = active
+    info, _ = _active.get()
+    if info is not None and tensor.device.type == "cpu":
         info["largest_fit_buffer_bytes"] = max(info["largest_fit_buffer_bytes"], tensor.nbytes)
 
 
@@ -58,7 +63,7 @@ def host_buffer(shape, dtype, *, pin):
 
 def fit_chunk_bytes(device):
     """Reserve room for projections, attention and the MLP beside a staged tile."""
-    _, cap = _active.get()
+    cap = fit_memory_budget()
     if device.type == "cuda":
         cap = min(chunk_memory_limit(device), workspace_budget(device, cap))
     return max(1, min(_MAX_TILE_BYTES, (cap if cap is not None else 1 << 30) // 16))

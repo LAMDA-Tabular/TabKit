@@ -39,10 +39,10 @@ class TabDPTBackbone(TabDPTFamilyBackbone):
             clip_sigma=config.clip_sigma,
         )
 
-    def forward(self, x, y, *, store=None, kv=None):
+    def forward(self, x, y_context, *, store=None, kv=None):
         task = "cls" if self.config.task == "classification" else "reg"
         x = pad_x(x, self.network.num_features)
-        values = None if y is None else y.to(x).reshape(*y.shape[:2], 1)
+        values = None if y_context is None else y_context.to(x).reshape(*y_context.shape[:2], 1)
         return self.network(x, values, task=task, store=store, kv=kv).transpose(0, 1)
 
     def table_backend(self, **options):

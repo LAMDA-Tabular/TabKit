@@ -7,13 +7,14 @@ from pathlib import Path
 
 import pandas as pd
 
-from ...batching import ServingBatchSizing
+from ...batching import MemberBatchBudget, ServingBatchSizing
 from ...inference import InferencePreset
 from ...preprocessing.columns import categorical_columns as infer_categories
 from ...preprocessing.context import DEFAULT_MEMBER_ROWS
 from ...tab_tensor import TabTensor
 from ...weights import HubWeights
 
+MEMBER_BUDGET = MemberBatchBudget(cells=400_000)
 REVISIONS = {
     "seldon": "290b8e3e6f3d5748c02d2414742cc4b4f9ac01d3",
     "seldon-mini": "67d1672fa193a82d9bf5a3b8f921fa5c9587c280",
@@ -77,7 +78,7 @@ def checkpoint(task, root=None, *, size, revision=None, token=None, subfolder=No
 
 def member_batch(rows, columns, count):
     """Maximum members in 400,000 context cells from the packaged recipe."""
-    return max(1, min(count, 400_000 // max(rows * columns, 1)))
+    return min(count, MEMBER_BUDGET.member_limit(rows, columns))
 
 
 def release_member_batch(rows, columns, count):

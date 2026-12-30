@@ -281,9 +281,9 @@ class SeldonNetwork(nn.Module):
         rows = self._query_rows(query, context, categorical_mask)
         return self.icl_predictor.represent(rows, context["icl"], chunk_size)
 
-    def forward(self, x: Tensor, y: Tensor, categorical_mask: Tensor | None = None) -> Tensor:
+    def forward(self, x: Tensor, y_context: Tensor, categorical_mask: Tensor | None = None) -> Tensor:
         """Score the query rows following the labeled support prefix."""
-        query, context = self._split_table(x, y, categorical_mask)
+        query, context = self._split_table(x, y_context, categorical_mask)
         return self.predict_query(query, context, categorical_mask)
 
     def _cells(self, state: Tensor) -> Tensor:
@@ -334,10 +334,10 @@ class SeldonBackbone(TabModel):
         )
         return cls._from_network_state(config, load_file(str(path)), assign=True)
 
-    def forward(self, x, y, categorical_mask=None):
+    def forward(self, x, y_context, categorical_mask=None):
         """Normalized query representations before the task decoder."""
         return self.network.query_embeddings(
-            x, y, categorical_mask, chunk_size=self.config.max_query_rows
+            x, y_context, categorical_mask, chunk_size=self.config.max_query_rows
         )
 
 
@@ -357,8 +357,8 @@ class _SeldonHead(SeldonBackbone):
     supports_member_cache = True
     tensor_query_requires = {}
 
-    def forward(self, x, y, categorical_mask=None):
-        return self.network(x, y, categorical_mask=categorical_mask)
+    def forward(self, x, y_context, categorical_mask=None):
+        return self.network(x, y_context, categorical_mask=categorical_mask)
 
     def _cache_content(self, requested):
         icl = self.network.icl_predictor

@@ -223,7 +223,7 @@ For Full, `scores.csv` includes `repeat`, `fold` and TabArena's flattened `split
 |---|---|
 | Select datasets | Pass names or task IDs with `--datasets anneal QSAR_fish_toxicity`. Reuse downloaded data with `--openml-cache-dir`. |
 | Match validation | The default runs eight validation folds, refits on all training rows and predicts the test rows. `--no-cv` fits once. Use it on both sides and report separately. |
-| Match compute | Keep CPU allocation, BLAS thread limits, warmup, process boundaries and initial compilation cache state the same. `num_cpus=None` delegates allocation to the framework. |
+| Match compute | Match CPU allocation, BLAS thread limits, process boundaries and initial compilation cache state. `num_cpus=None` delegates allocation to the framework. |
 | Set the model directory | Set `TMPDIR` before starting Python or use `TABARENA_MODEL_ARTIFACTS_BASE_PATH` for AutoGluon artifacts. |
 | Resume Lite or Full | Repeat the command with `--resume`. Keep settings and completed split budgets unchanged. The runner skips completed dataset, repeat and fold combinations. Remove `--defer-datasets` to include postponed tables. |
 | Record failures | `--continue-on-error` continues after timeouts or CUDA memory errors and returns a nonzero status if any split fails. |
@@ -231,6 +231,15 @@ For Full, `scores.csv` includes `repeat`, `fold` and TabArena's flattened `split
 Track [scores and progress](../README.md#read-the-results) in `scores.csv` and `run_status.json`. Each completed split counts once across resumes. TabKit records batches and `torch_num_threads` in `batch_sizes.jsonl`. With `--continue-on-error`, see `skipped_splits.jsonl` for failed splits.
 
 For both suites, native `scores.csv` rows list distinct [Triton operations](../../docs/runtime.md#operator-backends) in `fit_triton_ops` (including validation predictions and refit), `infer_triton_ops` (test prediction) and `triton_ops` (overall). An operation can appear in both stages. Warmup and kernel self-checks are excluded.
+
+### Warmup and timing
+
+TabKit uses TabArena's synthetic fit and prediction with one ensemble member and no persistent context cache. Validation and refit keep the model's configured ensemble. The official backend follows the upstream adapter's warmup. For a separate LightPFN-2 experiment, `--extra-warmup` also exercises the model's CUDA kernels on a range of synthetic shapes.
+
+Use a fresh `--output` for each model and backend. By default, Triton, TorchInductor and CUDA start with empty disk caches under `<output>/compile`. Splits and `--resume` reuse them. When launching one process per split, set `TRITON_CACHE_DIR`, `TORCHINDUCTOR_CACHE_DIR` and `CUDA_CACHE_PATH` to the same three directories for that model and backend.
+
+- `run.json` records the native settings `warmup_num_estimators` and `extra_warmup`, plus which compilation caches the launcher supplied.
+- `scores.csv` reports TabArena's `time_warmup_s` separately from Fit and Infer. `warmup_dummy_fit_ran` tracks the synthetic fit, which TabArena can skip after the first matching task in a process. Compilation on unseen shapes stays in the stage that triggers it. Test prediction includes staging the fitted context on the GPU.
 
 ## BeyondArena
 
@@ -376,6 +385,7 @@ Set `WEIGHTS_DIR` to the checkpoint directory. Each variant uses a separate comp
 for variant in sdpa-native sdpa-fp8_per_head_centered fp8-native fp8-auto; do
     TRITON_CACHE_DIR="$PWD/results/compile/$variant/triton" \
     TORCHINDUCTOR_CACHE_DIR="$PWD/results/compile/$variant/inductor" \
+    CUDA_CACHE_PATH="$PWD/results/compile/$variant/cuda" \
     python -m benchmarks.tabarena.main --model Kumo-Small --backend native \
         --datasets houses HR_Analytics_Job_Change_of_Data_Scientists \
         --weights-dir "$WEIGHTS_DIR" --cache-root "$CACHE_ROOT" --cache-content kv \

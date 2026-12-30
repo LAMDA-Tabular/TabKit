@@ -53,15 +53,15 @@ class TabFMNetwork(ProjectedCacheNetwork):
         hidden = release_embeddings(self, query, None, mask, cache=state, cache_content=cache_content)
         return self.icl_block.head(hidden)
 
-    def forward(self, x, y, categorical, *, cache=None, cache_content="kv"):
+    def forward(self, x, y_context, categorical_mask, *, cache=None, cache_content="kv"):
         if self.google_forward:
             from .official_forward import release_embeddings
 
             # The published head projects the full sequence before selecting query rows.
-            return self.icl_block.head(release_embeddings(self, x, y, categorical))[
-                :, y.size(1) :
+            return self.icl_block.head(release_embeddings(self, x, y_context, categorical_mask))[
+                :, y_context.size(1) :
             ]
-        hidden = self.query_embeddings(x, y, categorical, cache=cache)
+        hidden = self.query_embeddings(x, y_context, categorical_mask, cache=cache)
         return self.icl_block.head(hidden)
 
 
@@ -85,9 +85,9 @@ class TabFMBackbone(TabModel):
                     module.release_numerics = True
             self.network.to(torch.bfloat16)
 
-    def forward(self, x, y, categorical=None):
+    def forward(self, x, y_context, categorical_mask=None):
         """Encode the query rows of an already processed context/query table."""
-        return self.network.query_embeddings(x, y, categorical_mask_for(x, categorical))
+        return self.network.query_embeddings(x, y_context, categorical_mask_for(x, categorical_mask))
 
 
 class _TabFMHead(MaskedSupportMixin, TabFMBackbone):
@@ -102,8 +102,8 @@ class _TabFMHead(MaskedSupportMixin, TabFMBackbone):
     regression_output = "mean"
     supports_member_cache = True
 
-    def forward(self, x, y, categorical=None):
-        return self.network(x, y, categorical_mask_for(x, categorical))
+    def forward(self, x, y_context, categorical_mask=None):
+        return self.network(x, y_context, categorical_mask_for(x, categorical_mask))
 
     @classmethod
     def from_native_checkpoint(cls, path, **options):

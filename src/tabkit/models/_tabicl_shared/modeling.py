@@ -64,10 +64,10 @@ class TabICLFamilyBackbone(TabModel):
         config = cls.config_class(architecture=architecture, **options)
         return cls._from_network_state(config, raw["state_dict"])
 
-    def forward(self, x, y):
+    def forward(self, x, y_context):
         """Return the query-row representations that feed the native ICL decoder."""
-        cfg = EncoderStages.for_table(x.device, (y.size(-1), x.size(-1)))
-        return self.network.query_embeddings(x, y, cfg)
+        cfg = EncoderStages.for_table(x.device, (y_context.size(-1), x.size(-1)))
+        return self.network.query_embeddings(x, y_context, cfg)
 
 
 class TabICLTaskHeadMixin(QuantileSupportMixin, OptionalCacheMixin):
@@ -82,12 +82,11 @@ class TabICLTaskHeadMixin(QuantileSupportMixin, OptionalCacheMixin):
     supports_member_cache = True
     context_class = TabICLContext
 
-    def forward(self, x, y):
+    def forward(self, x, y_context):
         if self.training:
-            return self.network(x, y)
-        return self.network(
-            x, y, inference_config=EncoderStages.for_table(x.device, (y.size(-1), x.size(-1)))
-        )
+            return self.network(x, y_context)
+        config = EncoderStages.for_table(x.device, (y_context.size(-1), x.size(-1)))
+        return self.network(x, y_context, inference_config=config)
 
     def prepare_context(
         self,

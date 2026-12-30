@@ -65,12 +65,12 @@ class TabH2OBackbone(ReleasedTabBackbone):
             block.attn.dispatch_heads = network.icl_predictor.row_attention.dispatch
         return network
 
-    def forward(self, x, y):
+    def forward(self, x, y_context):
         # Input tensors are already encoded and standardized for the network.
         n_classes = (
-            int(y.max().item()) + 1 if self.config.task == "classification" else None
+            int(y_context.max().item()) + 1 if self.config.task == "classification" else None
         )
-        return self.network(x, y, n_classes=n_classes, amp=False)
+        return self.network(x, y_context, n_classes=n_classes, amp=False)
 
     def _cache_content(self, requested):
         return icl_cache_content(

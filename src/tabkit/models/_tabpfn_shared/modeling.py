@@ -36,8 +36,8 @@ class TabPFNV3Base(TabPFNBackbone):
     def task_type(self):
         return "regression" if self.config.task == "regression" else "multiclass"
 
-    def forward(self, x, y):
-        return self.network.query_embeddings(x, y, self.task_type)
+    def forward(self, x, y_context):
+        return self.network.query_embeddings(x, y_context, self.task_type)
 
 
 class TabPFNTaskMixin(SupportSetPredictionMixin):
@@ -72,8 +72,8 @@ class TabPFNTaskMixin(SupportSetPredictionMixin):
     def context_borders(self):
         return self.network.regression_borders
 
-    def forward(self, x, y):
-        return self.network(x, y, self.task_type)
+    def forward(self, x, y_context):
+        return self.network(x, y_context, self.task_type)
 
     def _cache_content(self, requested):
         if requested not in ("kv", "auto"):

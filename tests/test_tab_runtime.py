@@ -120,17 +120,15 @@ def test_batch_first_tensor_forward_and_hooks(name):
     mask = torch.zeros(2, 5, dtype=torch.bool)
     mask[:, 0] = True
     x[:, :, 0] = torch.arange(19) % 4
-    if name == "FTFM":
-        expected = head(x[:, :16], y, x[:, 16:])
-    elif name == "TabPFNv2":
-        expected = head(x.transpose(0, 1), y.T).transpose(0, 1)
+    if name == "TabPFNv2":
+        expected = head(x=x.transpose(0, 1), y_context=y.T).transpose(0, 1)
     elif name == "Kumo-Tabular-Small":
-        expected = head(x, y, mask)
+        expected = head(x=x, y_context=y, categorical_mask=mask)
         numerical = head(x, y, torch.zeros_like(mask))
         torch.testing.assert_close(head(x, y), numerical)
         torch.testing.assert_close(head.forward_tables(x, y), numerical)
     else:
-        expected = head(x, y)
+        expected = head(x=x, y_context=y)
     calls = []
     with head.register_forward_hook(lambda *args: calls.append(1)):
         actual = head.forward_tables(x, y, categorical_mask=mask)

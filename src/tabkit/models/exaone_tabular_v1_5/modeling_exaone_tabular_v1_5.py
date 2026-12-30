@@ -261,10 +261,10 @@ class EXAONETabularV15Network(nn.Module):
     def _normalize(self, rows):
         return rms_norm(rows, self.context_final_norm, EPS, backend=self.rmsnorm_backend)
 
-    def forward(self, x, y, flags, *, store=None, compact=False):
-        support = y.size(1)
-        rows = self.encode(x, y, flags, support, store=store)
-        rows[:, :support] += embed_labels(self.context_label, y)
+    def forward(self, x, y_context, categorical_mask, *, store=None, compact=False):
+        support = y_context.size(1)
+        rows = self.encode(x, y_context, categorical_mask, support, store=store)
+        rows[:, :support] += embed_labels(self.context_label, y_context)
         if store is not None:
             if compact:
                 store["context_rows"] = rows
@@ -311,8 +311,8 @@ class EXAONETabularV15Backbone(TabModel):
             raise ValueError("EXAONE-Tabular-1.5 checkpoint does not match the requested task")
         return cls._from_network_state(cls.config_class(task=task, **options), weights, assign=True)
 
-    def forward(self, x, y, categorical_mask=None):
-        return self.network(x, y, categorical_mask_for(x, categorical_mask))
+    def forward(self, x, y_context, categorical_mask=None):
+        return self.network(x, y_context, categorical_mask_for(x, categorical_mask))
 
 
 class _EXAONETabularV15Head(CachedSupportMixin, EXAONETabularV15Backbone):
@@ -320,8 +320,8 @@ class _EXAONETabularV15Head(CachedSupportMixin, EXAONETabularV15Backbone):
     tensor_query_requires = {}
     row_embedding_site = ("network.head", 0)
 
-    def forward(self, x, y, categorical_mask=None):
-        return self.network.head(super().forward(x, y, categorical_mask))
+    def forward(self, x, y_context, categorical_mask=None):
+        return self.network.head(super().forward(x, y_context, categorical_mask))
 
     def encode_support(self, support, labels, categorical_mask=None, *, compact=False):
         flags = categorical_mask_for(support, categorical_mask)

@@ -105,15 +105,15 @@ class LimiXV2Backbone(TabModel):
             targets = self.label_embedding(y.to(x).unsqueeze(-1))
         return targets
 
-    def forward(self, x, y, *, seed=None, store=None, kv=None):
+    def forward(self, x, y_context, *, seed=None, store=None, kv=None):
         """Use the labeled prefix for a joint forward or only new rows with a cache."""
         if x.ndim != 3 or not x.size(0) or not x.size(2):
             raise ValueError("Expected [batch, rows, features]")
         x = x.to(self.position.weight)
         if kv is None:
-            if y.ndim != 2 or x.size(0) != y.size(0):
+            if y_context.ndim != 2 or x.size(0) != y_context.size(0):
                 raise ValueError("Expected [batch, support rows]")
-            support = y.size(1)
+            support = y_context.size(1)
             if not 0 < support <= x.size(1) or (support == x.size(1) and store is None):
                 raise ValueError("Provide at least one support row and one query row")
         else:
@@ -127,7 +127,7 @@ class LimiXV2Backbone(TabModel):
         classification = self.config.task == "classification"
         targets = self.query_embedding.weight.expand(x.size(0), x.size(1) - support, -1)
         if support:
-            targets = torch.cat((self._label_tokens(x, y.to(x.device)), targets), dim=1)
+            targets = torch.cat((self._label_tokens(x, y_context.to(x.device)), targets), dim=1)
         targets = targets.unflatten(-1, (self.config.target_tokens, -1))
         targets = targets + self.task_embedding.weight[int(not classification)]
         cells = torch.cat((features, targets), dim=2)
@@ -171,8 +171,8 @@ class _LimiXV2Head(CachedSupportMixin, LimiXV2Backbone):
         layers.append(nn.Linear(4 * size, config.max_classes if cls else config.bins))
         self.decoder = nn.Sequential(*layers)
 
-    def forward(self, x, y, *, seed=None, store=None, kv=None):
-        hidden = super().forward(x, y, seed=seed, store=store, kv=kv)
+    def forward(self, x, y_context, *, seed=None, store=None, kv=None):
+        hidden = super().forward(x, y_context, seed=seed, store=store, kv=kv)
         return self.decoder(self.adapter_norm(self.adapter(hidden)))
 
     def prepare_support(

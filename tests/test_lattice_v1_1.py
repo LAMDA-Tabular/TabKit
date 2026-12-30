@@ -86,11 +86,12 @@ def test_many_classes_keep_support(seed):
 @pytest.mark.parametrize("k", [2, 3, 5, 10, 11, 14, 100, 101])
 @pytest.mark.parametrize("seed", [0, 7])
 def test_member_schedule(k, seed):
+    from tabkit.models.lattice_v1_1.configuration_lattice_v1_1 import LatticeV11Config
     from tabkit.models.lattice_v1_1.recipe import Ensemble
 
     x = np.random.default_rng(9).normal(size=(2 * k, 5))
     y = np.arange(len(x)) % k
-    plan = Ensemble(True, [], seed, torch.device("cpu"))
+    plan = Ensemble(LatticeV11Config(task="classification", seed=seed), [], torch.device("cpu"))
     _, labels = plan.fit_transform(x, y)
     assert torch.equal(labels, plan.labels[:, y])
     assert torch.equal(plan.labels.sort(1).values, torch.arange(k).expand(8, k))
@@ -193,6 +194,44 @@ def test_default_members(tmp_path, name, count, task):
     y = np.arange(len(x)) % 3 if task == "classification" else np.arange(len(x), dtype=float)
     model = tk.AutoModel.from_name(name, task=task, device="cpu", pretrained_dir=tmp_path)
     assert model.fit(x, y).inference_info()["effective_members"] == count
+
+
+def test_group_and_query_limits_use_encoded_width(tmp_path, monkeypatch):
+    # A high-cardinality category adds a count column after the initial plan.
+    rows = np.arange(96)
+    x = pd.DataFrame({"group": pd.Categorical(rows % 64), "a": rows, "b": rows**2})
+    query = pd.concat([x, x.iloc[:1]], ignore_index=True)
+    head = _head("classification")
+    head.save_pretrained(tmp_path)
+
+    def predict(cells=0, cap=None):
+        monkeypatch.setenv("LATTICE_MAX_BATCH_ROWS", "0")
+        monkeypatch.setenv("LATTICE_MAX_BATCH_CELLS", str(cells))
+        model = tk.AutoModel.from_name(
+            "Lattice-1.1-Tiny", task="classification", device="cpu", pretrained_dir=tmp_path,
+            member_batch_size=4, query_batch_size="auto", cache_device="cpu_members",
+            memory_budget_bytes=cap,
+        ).fit(x, np.arange(len(x)) % 3)
+        with tk.record_inference() as trace:
+            scores = model.predict_proba(query)
+        return scores, trace
+
+    expected, full = predict()
+    assert full.batches[0]["query_batch_size"] is None
+    scores, split = predict(cells=3 * 96 * 4)
+    batch = split.batches[0]
+    assert batch["member_batch_size"] == batch["query_group_size"] == 3
+    assert batch["internal_query_batch_size"] == 96
+    assert split.metrics()["member_cache_reads"] == 2  # Each group serves both query batches.
+    np.testing.assert_allclose(scores, expected, rtol=2e-5, atol=2e-6)
+
+    # The original table fits four members. The encoded table only fits three.
+    sizing = tk.inference_preset("Lattice-1.1-Tiny").serving_batch_sizing
+    raw = sizing(head, x.shape, 3, torch.device("cpu"))
+    _, bounded = predict(cap=4 * raw.fit_per_member)
+    assert bounded.batches[0]["member_batch_size"] == 3
+    with pytest.raises(MemoryError, match="workspace budget"):
+        predict(cap=raw.fit_per_member)
 
 
 @pytest.mark.parametrize("seed, classes", [(0, 3), (7, 3), (7, 11)])

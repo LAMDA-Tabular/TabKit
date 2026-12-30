@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import os
 import warnings
 from collections import OrderedDict
 
@@ -18,6 +17,7 @@ from ....batching import (
     run_with_oom_backoff,
 )
 from ....callbacks import requesting_logits
+from ..inference import member_batch_budget
 from .cache_residency import evict_cache, on_cuda
 from .cache_storage import CacheWriter
 
@@ -92,26 +92,14 @@ def choose_batch(estimator, members, support, query, columns, phase):
     rows = query if phase == "cached_predict" else support + query
     if phase == "cached_predict" and mode == "repr":
         rows += support
-    shape_limit = member_budget(rows, columns, estimator.model_.embed_dim)
-    limit = min(limit, shape_limit)
+    shape_limit = member_batch_budget(estimator.model_.embed_dim).member_limit(rows, columns)
+    if shape_limit is not None:
+        limit = min(limit, shape_limit)
     # Uniform powers of two avoid a large first batch and a tiny tail for the
     # usual 4/8-member ensemble. Explicit batch_size still overrides this path.
     if 1 < limit < members:
         limit = 1 << (int(limit).bit_length() - 1)
     return limit, free
-
-
-def member_budget(rows, columns, embed_dim):
-    """Bound aggregate rows/cells as well as bytes; zero disables either cap."""
-    row_budget = int(os.environ.get("LATTICE_MAX_BATCH_ROWS", "49152"))
-    cell_budget = int(os.environ.get("LATTICE_MAX_BATCH_CELLS", "8388608"))
-    scale = max(1, embed_dim / 128)
-    limits = [2**31]
-    if row_budget > 0:
-        limits.append(max(1, int(row_budget / scale) // max(1, rows)))
-    if cell_budget > 0:
-        limits.append(max(1, int(cell_budget / scale) // max(1, rows * columns)))
-    return min(limits)
 
 
 def record(estimator, phase, batch, rows, support, columns, available, retries):

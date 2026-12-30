@@ -4,7 +4,7 @@ import argparse
 import gc
 import json
 import os
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from time import perf_counter
 
@@ -77,6 +77,10 @@ def argument_parser(*, suite=None):
     parser.add_argument("--memory-budget-gib", type=float)
     parser.add_argument("--embed-weights", action="store_true")
     parser.add_argument("--no-share-weights", action="store_true")
+    parser.add_argument(
+        "--extra-warmup", action="store_true",
+        help="Also warm up model-specific synthetic shapes on CUDA (native adapters with a warmup hook)",
+    )
     parser.add_argument("--compile", action="store_true", help="Compile native prediction tensor regions")
     parser.add_argument("--compile-dynamic", choices=("all", "rows", "static"))
     parser.add_argument("--fail-on-recompile", action="store_true")
@@ -119,10 +123,40 @@ def select_tasks(args, *, recipe=None):
     return ctx, scope, splits
 
 
+@contextmanager
+def compilation_cache(out):
+    """Share one disk cache across splits. A launcher can supply its own paths."""
+    from torch._inductor.runtime.cache_dir_utils import default_cache_dir
+
+    names = {
+        "TRITON_CACHE_DIR": "triton",
+        "TORCHINDUCTOR_CACHE_DIR": "inductor",
+        "CUDA_CACHE_PATH": "cuda",
+    }
+    previous = {key: os.environ.get(key) for key in names}
+    external = []
+    try:
+        for key, name in names.items():
+            path = previous[key]
+            # Importing Dynamo can itself populate TORCHINDUCTOR_CACHE_DIR.
+            if path and not (key == "TORCHINDUCTOR_CACHE_DIR" and path == default_cache_dir()):
+                external.append(name)
+            else:
+                path = out / "compile" / name
+                os.environ[key] = str(path)
+            Path(path).mkdir(parents=True, exist_ok=True)
+        yield external
+    finally:
+        for key, path in previous.items():
+            if path is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = path
+
+
 def run_jobs(ctx, jobs, splits, run, yamls, args):
     out = args.output.resolve()
-    resuming = args.resume and out.exists()
-    out.mkdir(parents=True, exist_ok=resuming)
+    resuming = args.resume and (out / "run.json").exists()
     limits = run["dataset_time_limit_overrides_s"]
     rows = resume_scores(out, run, yamls["experiments.yaml"], limits, splits) if resuming else []
     completed = {(row["dataset"], row["repeat"], row["fold"]) for row in rows}
@@ -210,14 +244,21 @@ def main(argv=None, *, suite=None):
             return
         model = benchmark_model(args, recipe=recipe)
         jobs, yamls, default_limit, limits = build_jobs(ctx, scope, splits, model, args)
-        run = describe_run(args, ctx, scope, model, len(jobs), default_limit, limits)
     except ValueError as error:
         parser.error(str(error))
-    if run["inference_precision"] == "float32":
-        if run["nvidia_tf32_override"] == "1":
-            parser.error("Set NVIDIA_TF32_OVERRIDE=0 for strict FP32 inference")
-        torch.set_float32_matmul_precision("highest")
-    run_jobs(ctx, jobs, splits, run, yamls, args)
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=args.resume and (out / "run.json").is_file())
+    with compilation_cache(out) as external:
+        try:
+            run = describe_run(args, ctx, scope, model, len(jobs), default_limit, limits)
+        except ValueError as error:
+            parser.error(str(error))
+        run["external_compilation_caches"] = external
+        if run["inference_precision"] == "float32":
+            if run["nvidia_tf32_override"] == "1":
+                parser.error("Set NVIDIA_TF32_OVERRIDE=0 for strict FP32 inference")
+            torch.set_float32_matmul_precision("highest")
+        run_jobs(ctx, jobs, splits, run, yamls, args)
 
 
 if __name__ == "__main__":

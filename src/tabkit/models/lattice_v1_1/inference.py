@@ -7,6 +7,7 @@ from pathlib import Path
 from ...batching import ServingBatchSizing
 from ...inference import InferencePreset
 from ...weights import HubWeights
+from ..lattice.inference import member_batch_budget
 
 RELEASES = {
     "small": ("hachure-ai/Lattice", "c5e091638476696c72d1939ba1a9bf0663482a09"),
@@ -35,7 +36,9 @@ def checkpoint(task, root=None, *, size):
     return path / ("cls.ckpt" if task == "classification" else "reg.ckpt")
 
 
-def memory(config, columns, element_bytes):
+def batch_sizing(config, shape, classes, element_bytes):
+    """Estimate one member's workspace and retained cache at the encoded width."""
+    rows, columns = shape
     groups = (columns + 2) // 3 + config.num_readout_tokens
     cell, icl = config.cell_channels, config.icl_channels
     layers = config.num_icl_layers
@@ -44,14 +47,27 @@ def memory(config, columns, element_bytes):
         work += 4 * 999
     kv = 2 * layers * icl * element_bytes + 8 * columns
     fixed = 2 * config.num_embedding_layers * groups * config.num_inducing_points * cell * element_bytes
-    return (work * 3 + 1) // 2, kv, fixed
+    work = (work * 3 + 1) // 2
+    cache = rows * kv + fixed
+    limits = member_batch_budget(cell)
+    row_limit = limits.row_limit(columns)
+    cost = ServingBatchSizing(
+        fit_per_member=rows * work + 2 * cache,
+        query_per_member_row=work,
+        query_output_per_row=config.num_estimators * (classes or 999) * 4,
+        max_group_size=limits.member_limit(rows, columns),
+        max_batched_rows=row_limit,
+        max_query_rows=max(1, row_limit) if row_limit is not None else None,
+    )
+    return cost, cache
 
 
 def serving_batch_sizing(head, shape, classes, device):
     rows, columns = shape
-    work, kv, fixed = memory(head.config, columns, 2 if device.type == "cuda" else 4)
-    output = head.config.num_estimators * (classes or 999) * 4
-    return ServingBatchSizing(rows * (work + 2 * kv) + 2 * fixed, work, output)
+    config = head.config
+    columns = min(columns, config.max_features)
+    cost, _ = batch_sizing(config, (rows, columns), classes, 2 if device.type == "cuda" else 4)
+    return cost
 
 
 def preset(size):

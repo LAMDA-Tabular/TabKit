@@ -11,6 +11,7 @@ import torch
 from safetensors import safe_open
 from torch import nn
 
+from ...batching import MemberBatchBudget
 from ...context import icl_cache_content
 from ...modeling_outputs import FeatureSite
 from ...nn._backends import configure_operators
@@ -19,7 +20,6 @@ from ...nn.layernorm import LayerNorm
 from .._tabpfn_shared.encoding import embed_targets
 from .._tabpfn_shared.layers import SoftmaxScalingMLP, TrainableOrthogonalEmbedding
 from .._tabpfn_shared.modeling import TabPFNTaskMixin, TabPFNV3Base
-from .._tabpfn_shared.runtime import MemberBatchBudget
 from .._tabpfn_shared.v3_backbone import TabPFNV3Forward
 from .configuration_tabpfn_v3_5 import TabPFNV35Architecture, TabPFNV35Config
 from .heads import MultiTaskHeads

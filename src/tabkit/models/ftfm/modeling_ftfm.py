@@ -385,20 +385,17 @@ class FTFMBackbone(TabModel):
         for layer in (*self.layers, self.readout):
             layer.row_mha.row_attention = attention
 
-    def _encode(self, support, labels, query):
-        one_hot = F.one_hot(labels.long(), self.config.max_classes).to(support.dtype)
-        cells = self.embedder(support, query, one_hot)
+    def _encode(self, x, y_context):
+        boundary = y_context.size(1)
+        one_hot = F.one_hot(y_context.long(), self.config.max_classes).to(x.dtype)
+        cells = self.embedder(x[:, :boundary], x[:, boundary:], one_hot)
         for layer in self.layers:
             cells = layer(cells, one_hot)
         return self.readout.hidden_rows(cells, one_hot), one_hot
 
-    def forward(self, support, labels, query):
-        rows, _ = self._encode(support, labels, query)
-        return rows[:, labels.size(1):]
-
-    def _forward_tables(self, x, y_context, categorical_mask):
-        n_support = y_context.size(1)
-        return self(x[:, :n_support], y_context, x[:, n_support:])
+    def forward(self, x, y_context):
+        rows, _ = self._encode(x, y_context)
+        return rows[:, y_context.size(1):]
 
     @classmethod
     def from_native_checkpoint(cls, path, **options):
@@ -421,8 +418,8 @@ class FTFMForTabClassification(OptionalCacheMixin, FTFMBackbone):
     supports_member_cache = True
     batches_queries_within_member = True
 
-    def forward(self, support, labels, query):
-        return self.readout(*self._encode(support, labels, query))
+    def forward(self, x, y_context):
+        return self.readout(*self._encode(x, y_context))
 
     def encode_support(self, support, labels):
         labels = F.one_hot(labels.long(), self.config.max_classes).to(support.dtype)

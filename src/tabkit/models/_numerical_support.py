@@ -424,7 +424,7 @@ def prepare_family_support(head, x, y, categorical_columns, state_cls, **options
 class NumericalICLModel(SupportSetPredictionMixin, TabModel):
     """A numerical task head with a complete table recipe for independent queries.
 
-    Implement forward(x, y) with support followed by queries, batch first.
+    Implement forward(x, y_context) with support followed by queries, batch first.
     Return logits [batch, queries, classes] or standardized means [batch, queries].
     Declare config_class and register this network for one or both tasks.
     A task-specific subclass can fix task to a single value.
@@ -501,7 +501,7 @@ class CachedNumericalICLModel(CachedSupportMixin, NumericalICLModel):
 
     State can be a nested tensor tree. The same two operations serve joint
     forward, prefill and cached replay. Heads needing the entire input on
-    replay can instead implement forward(x, y, *, store=None, kv=None).
+    replay can instead implement forward(x, y_context, *, store=None, kv=None).
     """
 
     context_kind = "kv"
@@ -517,7 +517,7 @@ class CachedNumericalICLModel(CachedSupportMixin, NumericalICLModel):
             raise TypeError("Implement both encode_support and decode_query")
         return EncodedNumericalSupport if hasattr(self, "encode_support") else CachedNumericalSupport
 
-    def forward(self, x, y):
-        boundary = y.size(1)
-        state = self.encode_support(x[:, :boundary], y)
+    def forward(self, x, y_context):
+        boundary = y_context.size(1)
+        state = self.encode_support(x[:, :boundary], y_context)
         return self.decode_query(x[:, boundary:], state)

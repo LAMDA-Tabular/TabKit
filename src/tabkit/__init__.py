@@ -123,7 +123,7 @@ _MODULES = {
         "PreparedContext",
     ),
     "estimator": ("TabEstimator", "NativeTabEstimator"),
-    "batching": ("BatchMemory", "BatchPlan", "ServingBatchSizing"),
+    "batching": ("BatchMemory", "BatchPlan", "MemberBatchBudget", "ServingBatchSizing"),
     "inference": ("InferencePreset", "inference_preset", "load_inference_head"),
     "member_cache": ("MemberBatchCache", "record_member_transfers"),
     "modeling_outputs": ("OutputMetadata", "TabModelOutput"),

@@ -26,15 +26,16 @@ class _RegressionView(LatticeNumericView):
 
 
 class Ensemble:
-    def __init__(self, classification, categorical_indices, seed, device):
-        self.classification = classification
+    def __init__(self, config, categorical_indices, device):
+        self.classification = config.task == "classification"
         self.device = device
-        self.seed = seed
+        self.seed = config.seed
+        self.max_features = config.max_features
         self.encoder = LatticeEncoder(
             categorical_indices=categorical_indices,
             onehot_width=0,
             max_onehot_card=0,
-            count_card=50 if classification else np.inf,
+            count_card=50 if self.classification else np.inf,
             max_missing_indicators=0,
         )
 
@@ -133,7 +134,7 @@ class Ensemble:
         generator = torch.Generator(device=device).manual_seed(self.seed)
         k = len(np.unique(y)) if self.classification else 0
         self.diversify = self.seed != 0 and 2 < k <= NATIVE_CLASSES**2
-        limit = 500 if self.classification else 1000
+        limit = self.max_features
         if self.diversify and k <= NATIVE_CLASSES:
             self._codes(features, generator)
             cols, signs = self._paired_features(numeric, limit)

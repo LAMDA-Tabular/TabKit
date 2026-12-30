@@ -42,9 +42,9 @@ class LightPFNFamilyBackbone(ReleasedTabBackbone):
             return self.network.predict_quantiles(state, query)
         return self.network.predict_logits(state, query)
 
-    def forward(self, x, y, categorical_mask=None):
-        boundary = y.size(1)
-        state = self.encode_support(x[:, :boundary], y, categorical_mask)
+    def forward(self, x, y_context, categorical_mask=None):
+        boundary = y_context.size(1)
+        state = self.encode_support(x[:, :boundary], y_context, categorical_mask)
         return self.decode_query(x[:, boundary:], state)
 
     def table_backend(self, **options):

@@ -61,14 +61,16 @@ class NativeTabArenaModel(AbstractTorchModel):
     def warmup(
         cls, *, problem_type=None, num_gpus=None, hyperparameters=None, **kwargs
     ):
+        """Opt in to a family's extra synthetic shapes before TabArena's dummy fit."""
         params = hyperparameters or {}
+        if not params.get("extra_warmup") or num_gpus == 0 or not torch.cuda.is_available():
+            return
         for plugin in params.get("tabkit_plugins", ()):
             load_plugin(plugin)
         name = params.get("model_name", cls.model_name)
-        if name and num_gpus != 0 and torch.cuda.is_available():
-            hook = inference_preset(name).benchmark_warmup
-            if hook is not None:
-                hook(problem_type, params)
+        hook = inference_preset(name).benchmark_warmup if name else None
+        if hook is not None:
+            hook(problem_type, params)
 
     def __setstate__(self, state):
         # Deserialization creates its own module tree, including when tensors share storage.
@@ -145,6 +147,7 @@ class NativeTabArenaModel(AbstractTorchModel):
         # A spawned fold worker has a fresh process-local catalog.
         for plugin in params.pop("tabkit_plugins", ()):
             load_plugin(plugin)
+        params.pop("extra_warmup", None)
         warmup = params.pop("warmup_hyperparameters", {})
         if params.pop("use_warmup_hyperparameters", False):
             # A synthetic warm-up has neither the training row positions nor its time column.

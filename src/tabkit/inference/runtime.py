@@ -257,9 +257,10 @@ class TabInferenceState:
         # Benchmarks may collect refit metadata before the first query. Leave
         # the free-memory check and staging allocations to the serving path.
         plan = loaded.plan
+        sizing = loaded.sizing
         if plan is not None and context is not None:
-            plan = plan.with_fitted_groups(
-                context,
+            plan, sizing = context.fitted_batching(
+                plan, sizing,
                 stream_from_cpu=cache_device == "cpu_members" and next(head.parameters()).is_cuda,
             )
         return cls(
@@ -284,7 +285,7 @@ class TabInferenceState:
                 "effective_members": len(widths) if widths is not None else None,
             },
             plan=plan,
-            sizing=loaded.sizing,
+            sizing=sizing,
             auto_query_rows=loaded.auto_query_rows,
             fit_phase=fit_phase,
             auto_members=params.get("member_batch_size") == "auto",

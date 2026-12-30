@@ -62,9 +62,9 @@ class TabPFNV2Backbone(TabPFNBackbone):
                 torch.linspace(-3, 3, config.num_buckets + 1)
             )
 
-    def forward(self, x, y):
+    def forward(self, x, y_context):
         """Extract query embeddings from [rows, batch, features] and context labels."""
-        return self.network.query_embeddings(x, y.to(x))
+        return self.network.query_embeddings(x, y_context.to(x))
 
     @classmethod
     def from_native_checkpoint(
@@ -152,9 +152,9 @@ class _TabPFNV2Head(TabPFNTaskMixin, TabPFNV2Backbone):
         # The last token of each row represents its target, as in the decoder.
         return state[:, :, -1]
 
-    def forward(self, x, y):
+    def forward(self, x, y_context):
         """Return differentiable native [query rows, batch, class] scores."""
-        return self.network(x, y.to(x))
+        return self.network(x, y_context.to(x))
 
     default_table_recipe = "official"
 

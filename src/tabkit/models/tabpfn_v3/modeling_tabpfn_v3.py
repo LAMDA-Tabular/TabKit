@@ -9,6 +9,7 @@ from functools import partial
 import torch
 from torch import nn
 
+from ...batching import MemberBatchBudget
 from ...modeling_outputs import FeatureSite
 from ...nn.readout import MLPReadout
 from .._tabpfn_shared.encoding import _spline_based_regression_borders, embed_targets
@@ -19,7 +20,7 @@ from .._tabpfn_shared.layers import (
 )
 from .._tabpfn_shared.modeling import TabPFNTaskMixin, TabPFNV3Base
 from .._tabpfn_shared.row_encoder import ColumnAggregator, FeatureDistributionEmbedder
-from .._tabpfn_shared.runtime import MemberBatchBudget, TorchStandardScaler
+from .._tabpfn_shared.runtime import TorchStandardScaler
 from .._tabpfn_shared.v3_backbone import TabPFNV3Forward
 from .configuration_tabpfn_v3 import TabPFNV3Architecture, TabPFNV3Config
 from .inference import release_recipe

@@ -494,8 +494,8 @@ class EXAONETabularBackbone(TabModel):
                 embeddings=embeddings,
             )
 
-    def forward(self, x, y):
-        return self._episode(x, y, embeddings=True)
+    def forward(self, x, y_context):
+        return self._episode(x, y_context, embeddings=True)
 
     @classmethod
     def from_native_checkpoint(cls, path, **options):
@@ -555,8 +555,8 @@ class _EXAONEHead(CachedSupportMixin, EXAONETabularBackbone):
     def output_levels(self, width, device):
         return self.network.quantile_levels
 
-    def forward(self, x, y):
-        return self._episode(x, y, embeddings=False)
+    def forward(self, x, y_context):
+        return self._episode(x, y_context, embeddings=False)
 
     def encode_support(self, support, labels):
         if not self.network.can_cache_support(support.float()):

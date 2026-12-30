@@ -332,6 +332,28 @@ class BatchMemory:
 
 
 @dataclass(frozen=True)
+class MemberBatchBudget:
+    """Limit the combined rows and cells in one forward across ensemble members.
+
+    Each unset limit is unbounded. A single support table stays intact even
+    when its encoded shape exceeds a limit.
+    """
+
+    rows: int | None = None
+    cells: int | None = None
+
+    def row_limit(self, columns: int) -> int | None:
+        if self.cells is None:
+            return self.rows
+        by_width = self.cells // max(1, columns)
+        return by_width if self.rows is None else min(self.rows, by_width)
+
+    def member_limit(self, rows: int, columns: int) -> int | None:
+        limit = self.row_limit(columns)
+        return None if limit is None else max(1, limit // max(1, rows))
+
+
+@dataclass(frozen=True)
 class ServingBatchSizing:
     """Per-member fit bytes and per-query-row costs for the SDM serving budget."""
 
@@ -407,10 +429,10 @@ class ServingBatchSizing:
             max_query_rows=max_query_rows,
         )
 
-    def fit_plan(self, total, requested, family_default, query_limit, device, cap):
-        """Bound the release group during fit; automatic query rows use the fitted cache later."""
+    def fit_plan(self, total, requested, family_default, query_limit, device, cap, *, retained_bytes=0):
+        """Bound member groups at fit time. Automatic query sizing uses the fitted cache."""
         budget = (
-            workspace_budget(device, cap)
+            workspace_budget(device, cap, retained_bytes=retained_bytes)
             if device.type == "cuda" or cap is not None
             else None
         )
@@ -424,7 +446,7 @@ class ServingBatchSizing:
             group = min(group, self.max_group_size)
         if requested == "auto" and query_limit == "auto" and self.minimum_group_size == 1:
             # Preserve the number of transfers but avoid one large group and a tiny tail.
-            cohort = self.max_group_size or total
+            cohort = min(total, self.max_group_size or total)
             if total % cohort == 0 and 0 < 2 * (cohort % group) < group:
                 group = batch_capacity(cohort, 1, group, balanced=True)
         if group < self.minimum_group_size:
@@ -468,9 +490,9 @@ class ServingBatchSizing:
         return budget
 
     def members(self, total, budget):
-        return (
-            1 if budget is None else max(1, min(total, budget // self.fit_per_member))
-        )
+        if self.max_group_size is not None:
+            total = min(total, self.max_group_size)
+        return 1 if budget is None else batch_capacity(total, self.fit_per_member, budget)
 
     def joint_query_plan(self, members, rows, row_limit):
         """Trade members for rows inside the already admitted workspace.
@@ -597,7 +619,8 @@ def plan_batches(
     raise MemoryError("No allowed batch fits the estimated workspace budget")
 
 
-def workspace_budget(device, cap):
+def workspace_budget(device, cap, *, retained_bytes=0):
+    """Leave half the available CUDA memory free, or more for a resident cache."""
     if cap is not None and (type(cap) is not int or cap <= 0):
         raise ValueError("memory_budget_bytes must be a positive integer")
     device = _budget_device(device)
@@ -605,5 +628,6 @@ def workspace_budget(device, cap):
         if cap is None:
             raise ValueError("Set memory_budget_bytes for automatic batching on CPU")
         return cap
-    available = cuda_available_bytes(device) // 2
-    return available if cap is None else min(cap, available)
+    available = cuda_available_bytes(device)
+    budget = min(available // 2, max(0, available - retained_bytes))
+    return budget if cap is None else min(cap, budget)

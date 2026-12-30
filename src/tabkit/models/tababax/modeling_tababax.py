@@ -46,9 +46,9 @@ class TabAbaxBackbone(QuantileSupportMixin, OptionalCacheMixin, ReleasedTabBackb
             raise ValueError("TabAbax weights and requested task disagree")
         return network
 
-    def forward(self, x, y):
-        config = EncoderStages.for_table(x.device, (y.size(-1), x.size(-1)))
-        return self.network(x, y, inference_config=config)
+    def forward(self, x, y_context):
+        config = EncoderStages.for_table(x.device, (y_context.size(-1), x.size(-1)))
+        return self.network(x, y_context, inference_config=config)
 
     def prepare_context(self, x, y, *, categorical_columns=None, cache=True, recipe=None, **options):
         from .processing_tababax import TabAbaxContext

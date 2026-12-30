@@ -150,25 +150,27 @@ class FirePFNNetwork(ProjectedCacheNetwork):
             self.retrieval.project(context) if self.regression else None,
         )
 
-    def forward(self, x, y, categorical_mask=None, *, cache=None, cache_content="repr", embeddings=False):
-        n = y.size(-1)
+    def forward(
+        self, x, y_context, categorical_mask=None, *, cache=None, cache_content="repr", embeddings=False
+    ):
+        n = y_context.size(-1)
         x = _normalize(x, n, cache)
         # The release sends ordinal codes through the numeric Fourier path.
         mask = x.new_zeros((*x.shape[:-2], x.size(-1)), dtype=torch.bool)
-        rows = self.table_encoder(x, y, mask, cache=cache).float()
+        rows = self.table_encoder(x, y_context, mask, cache=cache).float()
         if n:
-            context = self._support(rows[..., :n, :], y)
+            context = self._support(rows[..., :n, :], y_context)
             state = context if cache_content == "repr" else self._project(context)
             if cache is not None:
                 cache["context"] = state
                 if self.regression:
-                    cache["targets"] = y
+                    cache["targets"] = y_context
                 if n == x.size(-2):
                     return
         else:
             state = cache["context"]
             if self.regression:
-                y = cache["targets"]
+                y_context = cache["targets"]
         kv, retrieval = self._project(state) if cache_content == "repr" else state
         query = rows[..., n:, :]
         query = self.query_proj(query + self.task if self.regression else query)
@@ -177,7 +179,7 @@ class FirePFNNetwork(ProjectedCacheNetwork):
         if embeddings:
             return hidden
         if self.regression:
-            return self.head(hidden, *self.retrieval(query, retrieval, y))
+            return self.head(hidden, *self.retrieval(query, retrieval, y_context))
         logits = self.head(hidden)
         return logits - logits.mean(-1, keepdim=True)
 
@@ -217,8 +219,8 @@ class FirePFNBackbone(TabModel):
         self.network = FirePFNNetwork(config)
         configure_operators(self.network, config)
 
-    def forward(self, x, y):
-        return self.network(x, y, embeddings=True)
+    def forward(self, x, y_context):
+        return self.network(x, y_context, embeddings=True)
 
 
 class _FirePFNHead(MaskedSupportMixin, FirePFNBackbone):
@@ -246,8 +248,8 @@ class _FirePFNHead(MaskedSupportMixin, FirePFNBackbone):
         model.network.load_state_dict(_network_state(ckpt["state_dict"], model.network), strict=True)
         return model.eval()
 
-    def forward(self, x, y):
-        return self.network(x, y)
+    def forward(self, x, y_context):
+        return self.network(x, y_context)
 
     def _cache_content(self, requested):
         return icl_cache_content(requested, self.config.num_heads)

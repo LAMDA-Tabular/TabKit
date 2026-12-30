@@ -21,7 +21,7 @@ from tabkit.nn._backends import FUSION_OPTIONS
 from tabkit.task import ClassificationPrediction
 
 
-pytestmark = pytest.mark.tabarena_cpu
+pytestmark = [pytest.mark.tabarena_cpu, pytest.mark.usefixtures("arena_runner")]
 
 
 def test_training_export_selects_task_and_keeps_benchmark_policy(arena_runner, tmp_path):
@@ -202,9 +202,7 @@ def test_profile_reaches_validation_warmup_and_refit(arena_model, name):
         == refit["num_estimators"]
         == recipe["num_estimators"]
     )
-    assert warmup["num_estimators"] == recipe["warmup_hyperparameters"].get(
-        "num_estimators", recipe["num_estimators"]
-    )
+    assert warmup["num_estimators"] == 1
     for key in (
         "preprocessing",
         "postprocessing",
@@ -320,7 +318,6 @@ def test_new_family_small_table_bag_refit(arena_model, monkeypatch, tmp_path, na
 
 
 def test_classification_only_dataset_selection():
-    pytest.importorskip("tabarena")
     from benchmarks.tabarena.suites import select_datasets
 
     classification = Namespace(tabarena_task_name="anneal", problem_type="multiclass")
@@ -332,9 +329,8 @@ def test_classification_only_dataset_selection():
 
 
 def test_only_timed_queries_contribute_to_test_work(monkeypatch):
-    pytest.importorskip("tabarena")
-    from tabkit.integrations._tabarena_api import AGSingleBagWrapper
     from tabkit import record_inference
+    from tabkit.integrations._tabarena_api import AGSingleBagWrapper
     from tabkit.integrations._tabarena_measure import MeasuredBagWrapper
 
     with record_inference() as trace:
@@ -370,8 +366,31 @@ def test_only_timed_queries_contribute_to_test_work(monkeypatch):
 @pytest.mark.parametrize("name, count", [("Lattice-1.1-Small", 8), ("Lattice-1.1-Tiny", 4)])
 def test_lattice_11_member_defaults(arena_model, name, count):
     cfg = arena_model(name).manual_configs[0]
-    assert cfg["num_estimators"] == cfg["warmup_hyperparameters"]["num_estimators"] == count
+    assert cfg["num_estimators"] == count
     assert cfg["cache_device"] == "cpu_members"
+
+
+def test_extra_warmup_is_native_and_opt_in(arena_model, monkeypatch):
+    from unittest.mock import Mock
+
+    from tabkit.integrations import tabarena
+
+    with pytest.raises(ValueError, match="--extra-warmup"):
+        arena_model("LightPFN-2", backend="official", extra_warmup=True)
+    with pytest.raises(ValueError, match="--extra-warmup"):
+        arena_model("Kumo-Small", extra_warmup=True)
+    default = arena_model("LightPFN-2").manual_configs[0]
+    model = arena_model("LightPFN-2", extra_warmup=True)
+    enabled = model.manual_configs[0]
+    assert model.model_cls._get_model_params_static(enabled) == model.model_cls._get_model_params_static(default)
+    preset = Mock()
+    monkeypatch.setattr(tabarena, "inference_preset", lambda name: preset)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    model.model_cls.warmup(problem_type="binary", hyperparameters=default, num_gpus=1)
+    model.model_cls.warmup(problem_type="binary", hyperparameters=enabled, num_gpus=0)
+    preset.benchmark_warmup.assert_not_called()
+    model.model_cls.warmup(problem_type="binary", hyperparameters=enabled, num_gpus=1)
+    preset.benchmark_warmup.assert_called_once_with("binary", enabled)
 
 
 def test_lattice_official_scheduler_receives_the_member_override(arena_model):
@@ -579,8 +598,6 @@ def test_named_table_profile_matches_refit_and_trace(
 @pytest.mark.parametrize("reuse_openml", [False, True])
 @pytest.mark.parametrize("use_env_hub_cache", [False, True])
 def test_cache_config(tmp_path, reuse_openml, use_env_hub_cache):
-    pytest.importorskip("tabarena")
-    pytest.importorskip("autogluon.tabular")
     from benchmarks.tabarena.suites import make_cache_config
 
     root = tmp_path / "arena"

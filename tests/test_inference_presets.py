@@ -60,6 +60,9 @@ def test_query_windows_use_current_cuda_device_unless_indexed(monkeypatch):
     assert batching.cuda_available_bytes("cuda") == 384  # Free plus reusable allocator blocks.
     assert batching.cuda_available_bytes("cuda", ceiling=200) == 40
     assert batching.cuda_available_bytes("cuda", ceiling=100) == 0
+    assert batching.workspace_budget("cuda", None) == 192
+    assert batching.workspace_budget("cuda", None, retained_bytes=256) == 128
+    assert batching.workspace_budget("cuda", 96, retained_bytes=256) == 96
 
 
 def test_serving_budget_respects_joint_members_and_prefetch(monkeypatch):

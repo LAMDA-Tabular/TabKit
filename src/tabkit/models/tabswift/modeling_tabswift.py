@@ -296,8 +296,8 @@ class TabSwiftNetwork(nn.Module):
             scaled = x / (features / self.max_dim)
             return self.x_linear(F.pad(scaled, (0, self.max_dim - features)))
 
-    def forward(self, x, y, **options):
-        return self.icl_predictor(self.encode_rows(x), y, **options)
+    def forward(self, x, y_context, **options):
+        return self.icl_predictor(self.encode_rows(x), y_context, **options)
 
 
 class TabSwiftBackbone(TabModel):
@@ -337,8 +337,8 @@ class TabSwiftBackbone(TabModel):
         )
         return cls._from_network_state(cfg, payload["state_dict"])
 
-    def forward(self, x, y):
-        return self.network.encode_rows(x)[:, y.shape[1] :]
+    def forward(self, x, y_context):
+        return self.network.encode_rows(x)[:, y_context.shape[1] :]
 
 
 class _TabSwiftHead(OptionalCacheMixin, TabSwiftBackbone):
@@ -374,10 +374,10 @@ class _TabSwiftHead(OptionalCacheMixin, TabSwiftBackbone):
         scores = self._cached_rows(query, layers=layers, mode=mode)
         return scores if count is None else scores[..., :count]
 
-    def forward(self, x, y, *, return_logits=True, temperature=0.9):
+    def forward(self, x, y_context, *, return_logits=True, temperature=0.9):
         return self.network(
             x,
-            y,
+            y_context,
             regression=self.task == "regression",
             return_logits=return_logits,
             temperature=temperature,

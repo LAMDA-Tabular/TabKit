@@ -30,7 +30,7 @@ print(trace.metrics())
 print(trace.table_conversions)
 ```
 
-Before fitting, `tk.model_info(name)["native"]["inference_profile"]` describes the defaults, including the ensemble size or the rule that selects it. Use `tk.resolve_inference_profile(name, benchmark=True)` to inspect benchmark settings. After fitting, `inference_info()` and `trace.batches` report the choices made for this table.
+Before fitting, `tk.model_info(name)["native"]["inference_profile"]` describes the defaults, including the ensemble size or the rule that selects it. Use `tk.resolve_inference_profile(name, benchmark=True)` to inspect benchmark settings. The [synthetic warmup](../benchmarks/tabarena/README.md#warmup-and-timing) uses one member regardless of the ensemble size. After fitting, `inference_info()` and `trace.batches` report the choices made for this table.
 
 For example, TabPFN-3 uses `num_estimators="auto"` to choose the ensemble size from the task and feature count. TabPFN-3.5 uses `"checkpoint"` to read it from the weights. An explicit integer fixes the ensemble size. Check `model.inference_info()["effective_members"]` after fitting.
 
@@ -208,6 +208,8 @@ For supported `repr` layers, TabKit can project support rows to K/V once and reu
 EXAONE-Tabular-1.5 and Causilo-1.5 share [`stage_layers`](../src/tabkit/member_cache.py) for large CPU-resident prediction layers. Two CUDA buffers overlap transfers with computation. EXAONE projects each layer's support once per window. Causilo can stream layer inputs or K/V with their scales, and uses one layer at a time for memory-bounded replay. Layers already on the device need no copy. Layer transfers add bytes to the counters without adding member groups.
 
 TabPFN-3.5 and TabPFN-3.5-Fast batch adjacent members with matching preprocessed shapes in one forward per group during cache construction and one per group per query batch during prediction. Automatic grouping respects the device budget and the checkpoint limits for a multi-member forward (32,768 rows and 768,000,000 cells by default). Large tables can fall back to one member per group. Set `member_batch_size=1` to run cached members individually.
+
+Lattice-1.1 Small and Tiny refine the shared memory estimate after encoding the training columns. By default, a group can process up to 49,152 rows and 8,388,608 cells across its members. A single support table stays intact if it exceeds these limits. Query batches use the fitted group width, so a smaller group can process more rows at once.
 
 The shared window planner estimates the bytes needed for each row of temporary inputs and scores. It limits the window to a quarter of available host RAM, including container limits. Windows holding CUDA tensors also respect a quarter of available device memory and the per-operation ceiling (`SDM_CHUNK_MEMORY_FRACTION`, default 5% of the process allowance). The smallest limit wins.
 

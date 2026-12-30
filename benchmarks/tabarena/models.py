@@ -137,7 +137,10 @@ def benchmark_model(args, *, recipe=None):
     hub_weights = getattr(args, "hub_weights", None)
     embed = getattr(args, "embed_weights", False)
     upstream_batch = getattr(args, "official_batch_size", None)
+    extra_warmup = getattr(args, "extra_warmup", False)
     if args.backend == "official":
+        if extra_warmup:
+            raise ValueError("--extra-warmup requires --backend native")
         if (options or args.memory_budget_gib is not None
                 or args.model_class or args.no_share_weights or embed or hub_weights is not None):
             raise ValueError("the official baseline uses its own cache policy and checkpoint loader")
@@ -158,6 +161,10 @@ def benchmark_model(args, *, recipe=None):
     profile = benchmark_profile(name, recipe, options)
     refit = {**profile_context(profile, "refit"), "ag.max_batch_size": profile["query_batch_size"]}
     config = profile_parameters(profile)
+    if extra_warmup:
+        if inference_preset(name).benchmark_warmup is None:
+            raise ValueError(f"{name} does not support --extra-warmup")
+        config["extra_warmup"] = True
     config.update(weight_options(args, recipe))
     if getattr(args, "plugin", None):
         config["tabkit_plugins"] = args.plugin
