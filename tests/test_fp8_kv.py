@@ -109,14 +109,14 @@ def context_configs():
         tk.TabICLConfig(architecture=small_icl_architecture()),
         tk.TabLDMConfig(architecture=small_icl_architecture()),
         tk.LightPFNConfig(**small_config("LightPFN")),
-        tk.TabSil15Config(**small_config("TabSil-1.5"), num_estimators=1),
+        tk.TabSilV15Config(**small_config("TabSil-1.5"), num_estimators=1),
         tk.TabSwiftConfig(**small_config("TabSwift"), num_estimators=1),
-        tk.LightPFN2Config(**small_config("LightPFN-2"), num_estimators=1),
+        tk.LightPFNV2Config(**small_config("LightPFN-2"), num_estimators=1),
         tk.TabH2OConfig(**small_config("TabH2O")),
         tk.FTFMConfig(**small_config("FTFM"), num_estimators=2),
         tk.TabDPTConfig(),
         tk.TabDPTTurboConfig(),
-        tk.TabDPTv13Config(),
+        tk.TabDPTV13Config(),
     ]
 
 
@@ -530,7 +530,7 @@ def test_tabpfn_mixed_codec_survives_gqa_and_member_storage(version, mixed_codec
     from tabkit.nn.kv_cache import kv_pair_bytes
 
     fmt = mixed_codec
-    cfg = tk.AutoConfig.for_model(version, kv_cache_format=fmt)
+    cfg = tk.AutoConfig.for_model(version, interface="native", kv_cache_format=fmt)
     norm = dict(norm_factory=torch.nn.RMSNorm) if version == "tabpfn_v3_5" else {}
     layer = (
         import_module(f"tabkit.models.{version}.layers")

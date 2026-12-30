@@ -7,7 +7,7 @@ import pandas as pd
 from sklearn.preprocessing import OrdinalEncoder
 
 from ....tab_tensor import TabTensor
-from ..._causilo.validation import describe_column_mismatch
+from ..._causilo_shared.validation import describe_column_mismatch
 
 
 @dataclass

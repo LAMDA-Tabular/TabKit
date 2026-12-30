@@ -5,7 +5,7 @@
 To run the [fine-tuning examples](../examples/training/finetune.py), [clone TabKit](installation.md#install-from-source) and install the [model extras](models.md) from the repository root.
 
 ```bash
-python -m pip install -e '.[kumo,tabiclv2]'
+python -m pip install -e '.[kumo,tabicl]'
 python -m examples.training.finetune --model Kumo-Small --task classification
 python -m examples.training.finetune --model TabICLv2 --task regression --output results/tuned-regressor
 ```

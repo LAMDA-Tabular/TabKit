@@ -10,7 +10,7 @@ from benchmarks.tabarena.records import package_git_commit, tabarena_package_ver
 from benchmarks.tabarena.suites import experiment_bundle
 from tabkit import inference_preset
 from tabkit.catalog import canonical_name
-from tabkit.inference.profiles import DEFAULT_PROFILE, profile_context, profile_parameters
+from tabkit.inference.profiles import profile_context, profile_parameters
 from tabkit.integrations.tabarena import NativeTabArenaModel
 
 TABDPT_ADAPTERS = {
@@ -138,7 +138,7 @@ def benchmark_model(args, *, recipe=None):
     embed = getattr(args, "embed_weights", False)
     upstream_batch = getattr(args, "official_batch_size", None)
     if args.backend == "official":
-        if (options or args.profile is not None or args.memory_budget_gib is not None
+        if (options or args.memory_budget_gib is not None
                 or args.model_class or args.no_share_weights or embed or hub_weights is not None):
             raise ValueError("the official baseline uses its own cache policy and checkpoint loader")
         return official_benchmark_model(name, args.weights_dir, tabdpt_batch_size=upstream_batch)
@@ -154,9 +154,8 @@ def benchmark_model(args, *, recipe=None):
     model_cls = resolve_name(args.model_class) if args.model_class else NativeTabArenaModel
     if not isinstance(model_cls, type) or not issubclass(model_cls, NativeTabArenaModel):
         raise ValueError("--model-class must name a NativeTabArenaModel subclass")
-    preset_name = model_cls.model_name if args.model_class else name
-    profile_name = args.profile or DEFAULT_PROFILE
-    profile = benchmark_profile(preset_name, recipe, options, profile=profile_name)
+    name = canonical_name(model_cls.model_name if args.model_class else name)
+    profile = benchmark_profile(name, recipe, options)
     refit = {**profile_context(profile, "refit"), "ag.max_batch_size": profile["query_batch_size"]}
     config = profile_parameters(profile)
     config.update(weight_options(args, recipe))
@@ -180,7 +179,7 @@ def benchmark_model(args, *, recipe=None):
     generator = ConfigGenerator if args.model_class else NativeConfigGenerator
     return generator(
         model_cls=model_cls,
-        name=None if args.model_class else f"{model_cls.ag_name}-{name}-{profile_name}",
+        name=None if args.model_class else f"{model_cls.ag_name}-{name}",
         search_space={},
         manual_configs=[config],
     )

@@ -14,7 +14,7 @@ from torch.nn import functional as F
 from ...modeling_outputs import FeatureSite
 from ...nn.rmsnorm import AutocastRMSNorm
 from ..kumo.layers import AttentionBlock, ICLBlock
-from ..kumo.modeling_kumo import KumoHeadMixin, KumoModel, KumoNetwork
+from ..kumo.modeling_kumo import KumoHeadMixin, KumoBackbone, KumoNetwork
 from .configuration_refineicl_v2 import RefineICLV2Config
 
 
@@ -58,7 +58,7 @@ class RefineICLV2Network(KumoNetwork):
     icl_predictor_class = RegisterICLBlock
 
 
-class RefineICLV2Backbone(KumoModel):
+class RefineICLV2Backbone(KumoBackbone):
     config_class = RefineICLV2Config
     network_class = RefineICLV2Network
 

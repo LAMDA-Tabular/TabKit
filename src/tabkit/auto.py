@@ -28,6 +28,8 @@ from .processing_config import PostprocessingConfig, PreprocessingConfig, Proces
 from .processing_io import INFERENCE_FILE, load_policies
 from .weights import Checkpoint, HubWeights
 
+_Task = Literal["classification", "regression"]
+
 
 @dataclass(frozen=True)
 class Family:
@@ -155,6 +157,14 @@ def _architecture(model_type):
     return _families.get(model_type)
 
 
+def _saved_architecture(model_type):
+    """Serialized network IDs must match a registered architecture exactly."""
+    family = _architecture(model_type) if isinstance(model_type, str) else None
+    if family is None:
+        raise ValueError(f"Unknown architecture {model_type!r}")
+    return family
+
+
 def _publish_external(family):
     """Link a new architecture or variant to its catalog entry and aliases."""
     name = family.catalog_name
@@ -247,8 +257,10 @@ def register_family(
     )
     if model_type is None:
         model_type = getattr(config, "model_type", None)
-    if not model_type or getattr(config, "model_type", None) != model_type:
+    if not isinstance(model_type, str) or not model_type or getattr(config, "model_type", None) != model_type:
         raise ValueError("Family name must match config.model_type")
+    if model_type == TabEstimatorConfig.model_type:
+        raise ValueError(f"{model_type!r} is reserved for table estimator configurations")
     default_preset = getattr(primary, "inference_preset", None)
     if base is not None:
         parent = _parent_family(base, config, classification, regression)
@@ -375,25 +387,39 @@ def native_variants(family):
 
 class AutoConfig:
     @classmethod
-    def for_model(cls, model_type, *, interface=None, **fields):
-        if interface not in (None, "native", "estimator"):
-            raise ValueError(f"Unknown interface {interface!r}")
-        family = native_family(model_type) if interface == "native" else _architecture(model_type)
-        if interface == "native" and family is None:
-            raise ValueError(f"No native architecture registered for {model_type!r}")
-        if interface == "estimator" and family is not None:
-            if family.catalog_name is None:
-                raise ValueError(f"No estimator registered for {model_type!r}")
-            model_type = family.catalog_name
-        if model_type == "table_estimator":
-            return TabEstimatorConfig(**fields)
-        if family is None or interface == "estimator":
-            implementation = model_class(model_type)
-            task = fields.pop("task", implementation.tasks[0])
+    def for_model(
+        cls,
+        model_type: str,
+        *,
+        task: _Task | None = None,
+        interface: Literal["estimator", "native"] = "estimator",
+        **fields,
+    ) -> TabEstimatorConfig | TabConfig:
+        """Configure a table estimator by default, or a PyTorch network with interface="native"."""
+        if interface == "estimator":
+            if task is None:
+                task = model_class(model_type).tasks[0]
             return TabEstimatorConfig(name=model_type, task=task, options=fields)
-        if family.tasks == ("regression",):
-            fields.setdefault("task", "regression")
+        if interface != "native":
+            raise ValueError(f"Unknown interface {interface!r}")
+        family = native_family(model_type)
+        if family is None:
+            raise ValueError(f"No native architecture registered for {model_type!r}")
+        if task is not None:
+            fields["task"] = task
+        elif family.tasks == ("regression",):
+            fields["task"] = "regression"
         return family.config(**family.bind_config(model_type, fields))
+
+    @staticmethod
+    def _from_payload(payload):
+        fields = json.loads(payload)
+        if not isinstance(fields, dict):
+            raise ValueError("Expected a configuration object with a model_type")
+        model_type = fields.pop("model_type", None)
+        if model_type == TabEstimatorConfig.model_type:
+            return TabEstimatorConfig(**fields)
+        return _saved_architecture(model_type).config(**fields)
 
     @classmethod
     def from_pretrained(
@@ -410,7 +436,7 @@ class AutoConfig:
         if (path / "model.safetensors").exists():
             with safe_open(path / "model.safetensors", framework="pt") as snapshot:
                 return cls._from_snapshot(snapshot)
-        config = cls.for_model(**json.loads((path / "config.json").read_text()))
+        config = cls._from_payload((path / "config.json").read_text(encoding="utf8"))
         if isinstance(config, TabEstimatorConfig) and (path / "head/model.safetensors").is_file():
             config = replace(config, options={**config.options, "pretrained_dir": str((path / "head").absolute())})
         return config
@@ -422,7 +448,7 @@ class AutoConfig:
             raise ValueError(
                 "Expected a TabKit checkpoint; import native weights first"
             )
-        return cls.for_model(**json.loads(payload))
+        return cls._from_payload(payload)
 
 
 class _ModelDefault:
@@ -432,7 +458,6 @@ class _ModelDefault:
 
 # None is an explicit choice for options such as random_state and query_batch_size.
 _DEFAULT: Any = _ModelDefault()
-_Task = Literal["classification", "regression"]
 
 
 class AutoModel:
@@ -549,12 +574,7 @@ class AutoModel:
             return model if device is None else model.to(resolve_device(device))
         if interface != "estimator":
             raise ValueError(f"Unknown interface {interface!r}")
-        family = _architecture(name)
-        name = (
-            family.catalog_name
-            if family and family.catalog_name
-            else canonical_name(name)
-        )
+        name = canonical_name(name)
         if name in BY_NAME or name in registry.EXTRA_NATIVE:
             # A registered estimator class may serve more than one catalog name.
             options["model_name"] = name

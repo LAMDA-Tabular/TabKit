@@ -26,7 +26,7 @@ Shared table abstractions use `Tab`. A `TabEstimator` exposes `fit` and `predict
 | Estimator | `TabEstimatorConfig`, `TabEstimator`, `NativeTabEstimator` |
 | Task factories | `AutoModelForTabClassification`, `AutoModelForTabRegression` |
 
-Model names such as `TabPFNv2` and `Kumo-Tabular-Small` identify published architectures and sizes. Use `tk.list_models()` to find names accepted by `tk.AutoModel.from_name`.
+Use `tk.list_models()` to find the published model names. The factories resolve aliases such as `Kumo-Small` to the catalog name `Kumo-Tabular-Small`. Both `tk.AutoConfig.for_model` and `tk.AutoModel.from_name` select the table estimator by default. Pass `interface="native"` for the PyTorch configuration or network.
 
 ## Follow one prediction
 
@@ -61,7 +61,8 @@ Use [model metadata](models.md#find-a-model) to check declared capabilities. Aft
 | Responsibility | Source |
 |---|---|
 | Discovery and capability reporting | [Catalog](../src/tabkit/catalog.py), [model registry](../src/tabkit/models/registry.py), [plugins](../src/tabkit/plugins.py) |
-| Checkpoint sources, memory estimates and defaults | Family `inference.py`, [InferencePreset](../src/tabkit/inference/presets.py), [profiles](../src/tabkit/inference/profiles.json) and [resolution](../src/tabkit/inference/profiles.py) |
+| Checkpoint sources, cache capabilities and memory estimates | Family `inference.py` and [InferencePreset](../src/tabkit/inference/presets.py) |
+| Ensemble sizes, task and row schedules, validation and refit | [Model profiles](../src/tabkit/inference/profiles.json) and [resolution](../src/tabkit/inference/profiles.py) |
 | Inspectable experiment settings | [InferenceRecipe](../src/tabkit/inference/recipe.py) and family `processing_defaults` |
 | Inputs and structured outputs | [TabTensor](../src/tabkit/tab_tensor.py), [PreparedQuery](../src/tabkit/prepared_query.py), [TabModelOutput and OutputMetadata](../src/tabkit/modeling_outputs.py) |
 | Context selection and pooling | [Selector lifecycle](../src/tabkit/selection.py), [stream sampling](../src/tabkit/streaming.py), [exact search](../src/tabkit/_neighbors.py), [context ensembles](../src/tabkit/inference/contexts.py) |
@@ -89,15 +90,15 @@ Keep dimensions in `configuration_<family>.py`, checkpoint sources and presets i
 
 | Family | Where to change the architecture |
 |---|---|
-| [Causilo](../src/tabkit/models/causilo/model.py) and [1.5](../src/tabkit/models/causilo_1_5/modeling_causilo_1_5.py) | Follow `Causilo15Network.encode_rows` for interleaved column and row updates. The [runner](../src/tabkit/models/causilo_1_5/execution/runner.py) selects direct execution or recomputation. |
-| [EXAONE-Tabular-1.5](../src/tabkit/models/exaone_tabular_1_5/modeling_exaone_tabular_1_5.py) | Interleaved column and row attention produces four tokens per row. The context transformer attends over their concatenation. |
+| [Causilo](../src/tabkit/models/causilo/model.py) and [1.5](../src/tabkit/models/causilo_v1_5/modeling_causilo_v1_5.py) | Follow `CausiloV15Network.encode_rows` for interleaved column and row updates. The [runner](../src/tabkit/models/causilo_v1_5/execution/runner.py) selects direct execution or recomputation. |
+| [EXAONE-Tabular-1.5](../src/tabkit/models/exaone_tabular_v1_5/modeling_exaone_tabular_v1_5.py) | Interleaved column and row attention produces four tokens per row. The context transformer attends over their concatenation. |
 | [EXAONE-Tabular](../src/tabkit/models/exaone_tabular/modeling_exaone_tabular.py) | Set `label_encoder_class` to choose how targets enter the cross-axis transformer. |
 | [FTFM](../src/tabkit/models/ftfm/modeling_ftfm.py) | Follow `FactorizedLayer` from summary attention to the row update and `ClassificationReadout`. |
 | [Inpriora](../src/tabkit/models/inpriora/layers/stages.py) | Inspect the column, row, refinement and ICL stages. The [network](../src/tabkit/models/inpriora/modeling_inpriora.py) gates the refinement update. |
 | [Kumo](../src/tabkit/models/kumo/layers.py) | `Block` scales queries by context length and reuses projected support keys and values. |
 | [Lattice](../src/tabkit/models/lattice/layers/attention.py) | Change per-head normalization or the output gate while preserving the normalized keys used for replay. |
-| [LightPFN](../src/tabkit/models/lightpfn/layers/blocks.py) and [LightPFN-2](../src/tabkit/models/lightpfn_2/layers/network.py) | Both generations share [attention projections](../src/tabkit/models/_lightpfn_shared/layers.py). LightPFN-2 assembles its stages in the network and schedules [support encoding](../src/tabkit/models/lightpfn_2/layers/support.py) and [query batches](../src/tabkit/models/lightpfn_2/layers/query.py) separately. |
-| [LimiX-2](../src/tabkit/models/limix_2/layers.py) | Start with `FeatureEmbedding` and `LimiX2Layer`. The [backbone](../src/tabkit/models/limix_2/modeling_limix_2.py) assembles the target tokens. |
+| [LightPFN](../src/tabkit/models/lightpfn/layers/blocks.py) and [LightPFN-2](../src/tabkit/models/lightpfn_v2/layers/network.py) | Both generations share [attention projections](../src/tabkit/models/_lightpfn_shared/layers.py). LightPFN-2 assembles its stages in the network and schedules [support encoding](../src/tabkit/models/lightpfn_v2/layers/support.py) and [query batches](../src/tabkit/models/lightpfn_v2/layers/query.py) separately. |
+| [LimiX-2](../src/tabkit/models/limix_v2/layers.py) | Start with `FeatureEmbedding` and `LimiXV2Layer`. The [backbone](../src/tabkit/models/limix_v2/modeling_limix_v2.py) assembles the target tokens. |
 | [Nori](../src/tabkit/models/nori/layers/transformer.py) | The [two-phase encoder](../src/tabkit/models/nori/layers/two_phase.py) switches from cell tokens to row tokens. The [predictor](../src/tabkit/models/nori/execution/predictor.py) shares [member transforms](../src/tabkit/models/nori/execution/features.py) between single-member and grouped execution. |
 | [Orion-MSP](../src/tabkit/models/orionmsp/layers/attention.py) | Split support and query attention over the same labeled prefix. |
 | [SAP-RPT-OSS](../src/tabkit/models/sap_rpt_oss/layers/torch_model.py) | `RPT` combines cell embeddings with two-dimensional attention. |
@@ -109,7 +110,7 @@ Keep dimensions in `configuration_<family>.py`, checkpoint sources and presets i
 | [TabICL](../src/tabkit/models/tabicl/modeling_tabicl.py) and [TabICLv2](../src/tabkit/models/tabicl_v2/modeling_tabicl_v2.py) | Override `build_column_encoder`, `build_row_encoder` or `build_icl_predictor` on the [network](../src/tabkit/models/_tabicl_shared/network.py). |
 | [TabPFNv2](../src/tabkit/models/tabpfn_v2/network.py), [2.5](../src/tabkit/models/tabpfn_v2_5/network.py) and [2.6](../src/tabkit/models/tabpfn_v2_6/network.py) | Versions 2.5 and 2.6 specialize the [thinking-row backbone](../src/tabkit/models/_tabpfn_shared/v2_backbone.py) through `norm_layer` and [`block_class`](native-model-adaptation.md#customize-a-model-variant). |
 | [TabPFN-3](../src/tabkit/models/tabpfn_v3/modeling_tabpfn_v3.py) and [3.5](../src/tabkit/models/tabpfn_v3_5/modeling_tabpfn_v3_5.py) | Each generation defines its row encoder, ICL stack and task decoding around a [shared forward pass](../src/tabkit/models/_tabpfn_shared/v3_backbone.py). |
-| [TabSil-1.5](../src/tabkit/models/tabsil_1_5/network.py) | `TabSilNetwork` assembles Fourier cells, target encoders and a retrieval decoder. |
+| [TabSil-1.5](../src/tabkit/models/tabsil_v1_5/network.py) | `TabSilNetwork` assembles Fourier cells, target encoders and a retrieval decoder. |
 | [TabSwift](../src/tabkit/models/tabswift/modeling_tabswift.py) | `GatedAttention` applies a headwise or elementwise gate to ICL attention. |
 | [Xiaomi-TabLDM](../src/tabkit/models/tabldm/modeling_tabldm.py) | The network supplies dual-stream columns, attention residuals and a mixture of experts. Its [processor](../src/tabkit/models/tabldm/processing_tabldm.py) masks columns missing across the query table. |
 

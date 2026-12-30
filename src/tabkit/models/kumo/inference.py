@@ -113,7 +113,6 @@ def preset(size):
         reuse_validation_network=True,
         checkpoint=partial(checkpoint, size=size),
         categorical_columns=categorical_columns,
-        num_estimators=16 if size == "large" else 8,
         member_batch_size=2,
         query_batch_size=512,
         independent_queries=True,

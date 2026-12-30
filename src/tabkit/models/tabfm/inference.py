@@ -44,7 +44,6 @@ def preset():
         tensor_input=True,
         checkpoint=checkpoint,
         weight_resolver_options=("accept_license",),
-        num_estimators=1,
         member_batch_size=1,
         independent_queries=True,
         serving_batch_sizing=serving_batch_sizing,

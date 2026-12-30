@@ -499,7 +499,7 @@ def test_mixed_profile_columns_keep_declared_categories_distinct_from_booleans(m
     monkeypatch.setattr(tk.TabTensor, "to_pandas", lambda _: pytest.fail("unexpected frame"))
     schema, _ = TabSchema.fit(table, preserve_tensor=True)
     for name in ("TabPFNv2", "Lattice-tiny", "TabSil-1.5"):
-        backend = TabInference("classification", model_name=name, profile="default")
+        backend = TabInference("classification", model_name=name)
         y = np.arange(len(frame)) % 2
         results = [
             prepare_profile_inputs(
@@ -556,10 +556,10 @@ def test_numeric_table_uses_host_array_once(monkeypatch):
         "TabSil-1.5", "TabFM", "TabAbax", "Nori", "Nori-30M", "EXAONE-Tabular-1.5",
     ):
         task = "regression" if name.startswith("Nori") else "classification"
-        backend = TabInference(task, model_name=name, profile="default")
+        backend = TabInference(task, model_name=name)
         assert backend.prepare_table_features(table, schema) is table
     backend = TabInference(
-        "classification", model_name="LimiX-2-1016", profile="default", preprocessing={"backend": "torch"},
+        "classification", model_name="LimiX-2-1016", preprocessing={"backend": "torch"},
     )
     assert backend.prepare_table_features(table, schema) is table
     schema, values = TabSchema.fit_array(table)

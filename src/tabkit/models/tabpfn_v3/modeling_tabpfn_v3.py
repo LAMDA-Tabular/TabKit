@@ -17,11 +17,11 @@ from .._tabpfn_shared.layers import (
     SoftmaxScalingMLP,
     TrainableOrthogonalEmbedding,
 )
-from .._tabpfn_shared.modeling import TabPFNTaskMixin, TabPFNV3Backbone
+from .._tabpfn_shared.modeling import TabPFNTaskMixin, TabPFNV3Base
 from .._tabpfn_shared.row_encoder import ColumnAggregator, FeatureDistributionEmbedder
 from .._tabpfn_shared.runtime import MemberBatchBudget, TorchStandardScaler
 from .._tabpfn_shared.v3_backbone import TabPFNV3Forward
-from .configuration_tabpfn_v3 import TabPFN3Config, TabPFNV3Config
+from .configuration_tabpfn_v3 import TabPFNV3Architecture, TabPFNV3Config
 from .inference import release_recipe
 from .layers import (
     CrossAttentionBlock,
@@ -29,10 +29,10 @@ from .layers import (
     TransformerBlock,
     _DtypeMatchingRMSNorm,
 )
-from .row_encoder import TabPFN3RowEncoder
+from .row_encoder import TabPFNV3RowEncoder
 
 
-class TabPFN3Network(TabPFNV3Forward, TabPFN3RowEncoder):
+class TabPFNV3Network(TabPFNV3Forward, TabPFNV3RowEncoder):
     """TabPFN-3 encodes cells, aggregates features into rows and attends to the labeled context.
 
     Pipeline:
@@ -48,7 +48,7 @@ class TabPFN3Network(TabPFNV3Forward, TabPFN3RowEncoder):
     def __init__(
         self,
         *,
-        config: TabPFNV3Config,
+        config: TabPFNV3Architecture,
         task_type: str,
         n_out: int = 1,
         device: torch.device | str | None = None,
@@ -187,7 +187,7 @@ class TabPFN3Network(TabPFNV3Forward, TabPFN3RowEncoder):
         return scores, keys
 
 
-class TabPFN3Backbone(TabPFNV3Backbone):
+class TabPFNV3Backbone(TabPFNV3Base):
     component_paths = {
         "column_encoder": "network.feature_distribution_embedder",
         "row_encoder": "network.column_aggregator",
@@ -197,16 +197,16 @@ class TabPFN3Backbone(TabPFNV3Backbone):
         },
     }
     feature_embedding_site = FeatureSite("network.feature_distribution_embedder")
-    config_class = TabPFN3Config
+    config_class = TabPFNV3Config
 
     @property
     def release_member_class(self):
-        from .processing_tabpfn_v3 import TabPFN3Member
+        from .processing_tabpfn_v3 import TabPFNV3Member
 
-        return TabPFN3Member
+        return TabPFNV3Member
 
     def build_network(self, arch):
-        return TabPFN3Network(
+        return TabPFNV3Network(
             config=arch,
             task_type=self.task_type,
             n_out=arch.max_num_classes if arch.is_classification else arch.num_buckets,
@@ -236,15 +236,15 @@ class TabPFN3Backbone(TabPFNV3Backbone):
         return cls._from_network_state(config, weights, assign=True)
 
 
-class TabPFN3ForTabClassification(TabPFNTaskMixin, TabPFN3Backbone):
+class TabPFNV3ForTabClassification(TabPFNTaskMixin, TabPFNV3Backbone):
     task = "classification"
-    class_capacity = TabPFNV3Config.max_num_classes
+    class_capacity = TabPFNV3Architecture.max_num_classes
     attention_readouts = {
-        **TabPFNV3Backbone.attention_readouts,
+        **TabPFNV3Base.attention_readouts,
         "decoder": "network.many_class_decoder",
     }
 
 
-class TabPFN3ForTabRegression(TabPFNTaskMixin, TabPFN3Backbone):
+class TabPFNV3ForTabRegression(TabPFNTaskMixin, TabPFNV3Backbone):
     task = "regression"
     supports_distribution = True

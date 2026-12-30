@@ -185,7 +185,7 @@ def small_config(name, task="classification"):
             )
         }
     if name == "TabSil-1.5":
-        from tabkit.models.tabsil_1_5.configuration_tabsil_1_5 import NetworkConfig
+        from tabkit.models.tabsil_v1_5.configuration_tabsil_v1_5 import NetworkConfig
 
         return {"network": vars(NetworkConfig.tiny())}
     if name == "SAP-RPT-OSS":

@@ -19,7 +19,7 @@ from .squashing import TorchSquashingScaler
 from .svd import TorchSafeStandardScaler, TorchTruncatedSVD
 
 
-class TabPFN3Member(Member):
+class TabPFNV3Member(Member):
     @staticmethod
     def _rank_features(shape, min_width, config):
         rows, columns = shape

@@ -28,7 +28,6 @@ def preset():
         tensor_input=True,
         checkpoint=_classification_checkpoint,
         weight_resolver_options=("allow_auto_download",),
-        num_estimators=64,
         member_batch_size=4,
         cache_devices=("device", "cpu", "cpu_members"),
     )

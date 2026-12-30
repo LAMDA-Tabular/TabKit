@@ -38,7 +38,6 @@ def preset():
         tensor_input=True,
         checkpoint=checkpoint,
         checkpoint_sidecars=("config.json",),
-        num_estimators=8,
         query_batch_size=256,
         independent_queries=True,
         serving_batch_sizing=serving_batch_sizing,

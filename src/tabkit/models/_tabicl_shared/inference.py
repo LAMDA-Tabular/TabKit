@@ -1,4 +1,3 @@
-from functools import partial
 from pathlib import Path
 
 from ...batching import ServingBatchSizing
@@ -65,17 +64,11 @@ def benchmark_checkpoint(filename, root):
     return path if path.is_file() else path / filename
 
 
-def member_count(rows, *, default):
-    return 1 if rows >= 700_000 else default
-
-
-def release_preset(checkpoint, count, *, reuse_validation_network=False):
+def release_preset(checkpoint, *, reuse_validation_network=False):
     return InferencePreset(
         fit_offload=True,
         tensor_input=True,
         checkpoint=checkpoint,
-        num_estimators=count,
-        num_estimators_for_rows=partial(member_count, default=count),
         member_batch_size="auto",
         member_batch_for_shape=member_batch,
         independent_queries=True,

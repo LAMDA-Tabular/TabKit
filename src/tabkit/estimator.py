@@ -323,7 +323,6 @@ class TabEstimator(BaseEstimator):
         seed = options.get("random_state", getattr(config, "seed", None))
         context = getattr(backend, "context", None)
         return {
-            "profile": None,
             "context_kind": context.kind
             if isinstance(context, PreparedContext)
             else None,
@@ -429,7 +428,7 @@ class NativeTabEstimator(TabEstimator, HubMixin):
     config_keys = ()
     _normalize_options = staticmethod(normalize_inference_options)
 
-    def __init__(self, *, task=None, profile="default", **options):
+    def __init__(self, *, task=None, **options):
         options = self._normalize_options(options)
         options.setdefault("random_state", 0)
         options = expand_processing(
@@ -437,7 +436,7 @@ class NativeTabEstimator(TabEstimator, HubMixin):
         )
         if options.get("context_selector") is not None:
             options["context_selector"] = selector_config(options["context_selector"])
-        super().__init__(task=task, profile=profile, **options)
+        super().__init__(task=task, **options)
 
     def _fit_seed(self):
         """Draw once per fit, before selecting rows or constructing ensemble members."""

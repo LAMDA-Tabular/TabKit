@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 import torch
 from inference_checks import check_tensor_query
-from tiny_models import mixed_table
+from tiny_models import mixed_table, small_config
 
 import tabkit as tk
 from tabkit.testing import check_inference
@@ -19,7 +19,7 @@ def test_derived_model_train_export_and_cache_replay(task, tmp_path, isolated_ca
     register()
     model = tk.AutoModel.from_name("GatedKumo", task=task, interface="native")
     assert isinstance(model.components["row_encoder"], GatedRows)
-    assert tk.KumoModel.network_class.row_encoder_class is not GatedRows
+    assert tk.KumoBackbone.network_class.row_encoder_class is not GatedRows
     with pytest.raises(ValueError, match="Pass weights"):
         tk.inference_preset("GatedKumo").resolve_checkpoint(task)
 
@@ -44,17 +44,34 @@ def test_derived_model_train_export_and_cache_replay(task, tmp_path, isolated_ca
 
 
 def test_derived_family_keeps_checkpoint_member_schedule(isolated_catalog):
-    class Config(tk.TabPFN35Config):
+    class Config(tk.TabPFNV35Config):
         model_type = "derived_pfn"
 
-    class Classifier(tk.TabPFN35ForTabClassification):
+    class Classifier(tk.TabPFNV35ForTabClassification):
         config_class = Config
 
     tk.register_family(base="TabPFN-3.5-Fast", catalog_name="DerivedPFN", classification=Classifier)
     assert tk.model_info("DerivedPFN")["tasks"] == ("classification",)
     recipe = tk.AutoModel.from_name("DerivedPFN", task="classification").recipe
-    assert recipe.benchmark_profile()["num_estimators"] is None
+    assert recipe.benchmark_profile()["num_estimators"] == "checkpoint"
     assert tk.AutoConfig.for_model("DerivedPFN", interface="native").size == "fast"
+
+
+@pytest.mark.parametrize("base, policy, expected", [
+    ("TabPFNv2", "auto", 8),
+    ("TabPFN-3.5-Fast", "checkpoint", 5),
+])
+def test_dynamic_members_override_a_fixed_variant_default(isolated_catalog, base, policy, expected):
+    tk.register_variant("TwoMembers", base=base, num_estimators=2)
+    source = tk.AutoModelForTabClassification.from_name(
+        "TwoMembers", interface="native", num_estimators=5, **small_config(base)
+    )
+    model = tk.AutoModel.from_name("TwoMembers", num_estimators=policy)
+    head, _ = tk.load_inference_head(
+        "TwoMembers", task="classification", shape=(100, 3), num_classes=3,
+        source_head=source, num_estimators=model.recipe.benchmark_profile()["num_estimators"],
+    )
+    assert head.config.num_estimators == expected
 
 
 def test_derived_family_requires_compatible_heads(isolated_catalog):
@@ -76,8 +93,13 @@ def test_tensor_only_family_roundtrip(tmp_path, isolated_catalog):
             super().__init__(config)
             self.layer = torch.nn.Linear(2, 3)
 
+    class ReservedConfig(tk.TabConfig):
+        model_type = "table_estimator"
+
+    with pytest.raises(ValueError, match="reserved"):
+        tk.register_family(config=ReservedConfig, backbone=Backbone)
     tk.register_family(config=Config, backbone=Backbone)
-    cfg = tk.AutoConfig.for_model("unit_linear")
+    cfg = tk.AutoConfig.for_model("unit_linear", interface="native")
     model = tk.AutoModel.from_config(cfg).double()
     model.save_pretrained(tmp_path)
     assert tk.AutoConfig.from_pretrained(tmp_path) == cfg

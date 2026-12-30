@@ -27,7 +27,5 @@ def preset():
         serving_batch_sizing=partial(serving_batch_sizing, joint_targets=True),
         readonly_support_modules=readonly_network,
         readonly_context_modules=readonly_network,
-        num_estimators=4,
-        regression_num_estimators=2,
         cache_devices=("device", "cpu", "cpu_members"),
     )

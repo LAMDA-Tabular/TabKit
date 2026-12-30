@@ -148,10 +148,10 @@ def test_legacy_checkpoint_rejects_ambiguous_and_misshaped_weights(family):
 def test_subsampled_member_features(method, expected):
     from tabkit.models.tabpfn_v2.processing_tabpfn_v2 import TabPFNV2Member
     from tabkit.models._tabpfn_shared.v2_preprocessing.datamodel import FeatureSchema
-    from tabkit.models.tabpfn_v2_5.modeling_tabpfn_v2_5 import TabPFNV25Model
+    from tabkit.models.tabpfn_v2_5.modeling_tabpfn_v2_5 import TabPFNV25Backbone
 
     # Index fixtures come from the pinned SDK's feature budget and pool samplers.
-    cfg = TabPFNV25Model.release_recipe("classification")
+    cfg = TabPFNV25Backbone.release_recipe("classification")
     cfg["FEATURE_SUBSAMPLING_METHOD"] = method
     rng = np.random.default_rng(17)
     x = rng.normal(size=(64, 16))

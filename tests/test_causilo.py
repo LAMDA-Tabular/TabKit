@@ -15,7 +15,7 @@ def test_packed_key_normalization_keeps_values_and_replay_layout():
     if torch.version.cuda is None or torch.cuda.get_device_capability() < (8, 0):
         pytest.skip("requires NVIDIA compute capability 8.0+")
     from tabkit import record_inference
-    from tabkit.models.causilo_1_5.nn.layers.attention import Attention
+    from tabkit.models.causilo_v1_5.nn.layers.attention import Attention
     from tabkit.nn._backends import fused_kernels
 
     with torch.autocast("cuda"), record_inference() as trace:
@@ -39,12 +39,12 @@ def test_packed_key_normalization_keeps_values_and_replay_layout():
 @pytest.mark.parametrize("representation", [True, False])
 def test_ordered_layer_replay_shares_slots_and_counts_bytes(monkeypatch, representation):
     from tabkit.member_cache import record_member_transfers
-    from tabkit.models._causilo.cache import KVPair, LayerInput
-    from tabkit.models.causilo_1_5.execution.chunks import CacheRunner
-    from tabkit.models.causilo_1_5.execution.memory import Stage, Workload
-    from tabkit.models.causilo_1_5.nn.cache import BlockCache
+    from tabkit.models._causilo_shared.cache import KVPair, LayerInput
+    from tabkit.models.causilo_v1_5.execution.chunks import CacheRunner
+    from tabkit.models.causilo_v1_5.execution.memory import Stage, Workload
+    from tabkit.models.causilo_v1_5.nn.cache import BlockCache
 
-    monkeypatch.setattr("tabkit.models.causilo_1_5.execution.transfers._MIN_LAYER_BYTES", 1)
+    monkeypatch.setattr("tabkit.models.causilo_v1_5.execution.transfers._MIN_LAYER_BYTES", 1)
     rows = torch.zeros(1, 3, 16, device="cuda")
     workload = Workload(Stage.PREDICTION, 3, 16, 7)
     cache = BlockCache()
@@ -81,7 +81,7 @@ def test_ordered_layer_replay_shares_slots_and_counts_bytes(monkeypatch, represe
 
 
 def test_recompute_retries_only_the_failed_tile(monkeypatch):
-    from tabkit.models.causilo_1_5.execution.recompute import RecomputeRunner
+    from tabkit.models.causilo_v1_5.execution.recompute import RecomputeRunner
 
     runner = RecomputeRunner(torch.nn.Linear(1, 1))
     monkeypatch.setattr(runner, "_limit", lambda total, per_item, pending: 4)
@@ -100,7 +100,7 @@ def test_recompute_retries_only_the_failed_tile(monkeypatch):
 
 
 def test_bf16_output_projections_rebuild_when_unpickled():
-    from tabkit.models.causilo_1_5.nn.layers.feedforward import FeedForward
+    from tabkit.models.causilo_v1_5.nn.layers.feedforward import FeedForward
 
     layer = FeedForward(32, 2).eval()
     assert pickle.loads(pickle.dumps(layer))._output_weight_bf16 is None
@@ -257,7 +257,7 @@ def _check_tiled_support_calibration(network, version, monkeypatch):
         monkeypatch.setattr(runner, "_limit", lambda *a, **kw: 5)
         actual = [runner._context(block, support)]
     else:
-        from tabkit.models.causilo_1_5.execution.recompute import RecomputeRunner
+        from tabkit.models.causilo_v1_5.execution.recompute import RecomputeRunner
 
         runner = RecomputeRunner(network)
         runner.context_rows = support.size(1)

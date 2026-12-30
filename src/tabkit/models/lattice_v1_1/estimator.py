@@ -1,12 +1,12 @@
 from ...estimator import NativeTabEstimator
 
 
-class Lattice11Model(NativeTabEstimator):
+class LatticeV11Model(NativeTabEstimator):
     model_name = "Lattice-1.1-Small"
     extra = "lattice"
     size = "small"
 
 
-class Lattice11TinyModel(Lattice11Model):
+class LatticeV11TinyModel(LatticeV11Model):
     model_name = "Lattice-1.1-Tiny"
     size = "tiny"

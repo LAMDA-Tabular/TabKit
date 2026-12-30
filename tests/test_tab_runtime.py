@@ -432,7 +432,7 @@ def test_attention_groups_dispatch_and_reload(name, tmp_path):
 
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_tabicl_backbone_features_reconstruct_head(task):
-    cfg = tk.AutoConfig.for_model("tabicl_v2", task=task, **small_config("TabICLv2"))
+    cfg = tk.AutoConfig.for_model("tabicl_v2", interface="native", task=task, **small_config("TabICLv2"))
     backbone = tk.AutoModel.from_config(cfg)
     head = task_factory(task).from_config(cfg)
     head.load_state_dict(backbone.state_dict())

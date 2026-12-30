@@ -5,7 +5,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from .....modeling_outputs import record_attention_heads
-from ...._causilo.cache import prediction_scale
+from ...._causilo_shared.cache import prediction_scale
 from ..cache import FrequencyWeights, KVPair
 from .feedforward import FeedForward
 from .scaling import QueryScale

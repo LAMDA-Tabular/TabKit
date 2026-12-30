@@ -26,6 +26,6 @@ NETWORK_DEFAULTS = {
 
 
 @dataclass(frozen=True, kw_only=True)
-class TabDPTv13Config(TabDPTFamilyConfig):
+class TabDPTV13Config(TabDPTFamilyConfig):
     model_type = "tabdpt_v1_3"
     context_reduction: str = "subsample"

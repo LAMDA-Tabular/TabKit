@@ -10,7 +10,7 @@ from .._tabpfn_shared.configuration import TabPFNProcessingConfig
 
 
 @dataclass
-class TabPFNV3p5Config:
+class TabPFNV35Architecture:
     """Configuration for the released TabPFN v3.5 network.
 
     The defaults are the v3.5 pre-release checkpoint's config, so the only keys a
@@ -180,7 +180,7 @@ class TabPFNV3p5Config:
 
 
 @dataclass(frozen=True, kw_only=True)
-class TabPFN35Config(FP8ICLConfigMixin, TabPFNProcessingConfig):
+class TabPFNV35Config(FP8ICLConfigMixin, TabPFNProcessingConfig):
     kv_cache_formats = TABPFN_KV_CACHE_FORMATS
     model_type = "tabpfn_v3_5"
     size: str = "standard"
@@ -208,10 +208,10 @@ class TabPFN35Config(FP8ICLConfigMixin, TabPFNProcessingConfig):
     def network_config(self):
         # Release files contain training-only and retired keys; upstream ignores them.
         options = {"nlayers": 8 if self.size == "fast" else 24, **self.architecture}
-        return TabPFNV3p5Config(
+        return TabPFNV35Architecture(
             **{
                 f.name: options[f.name]
-                for f in fields(TabPFNV3p5Config)
+                for f in fields(TabPFNV35Architecture)
                 if f.name in options
             }
         )

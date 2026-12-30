@@ -29,7 +29,7 @@ from .._tabpfn_shared.runtime import (
     PerformanceOptions,
     TorchStandardScaler,
 )
-from .configuration_tabpfn_v3_5 import TabPFNV3p5Config
+from .configuration_tabpfn_v3_5 import TabPFNV35Architecture
 from .layers import (
     CrossAttentionBlock,
     FourierPlusMetadataFeatureGroupEmbedder,
@@ -38,7 +38,7 @@ from .layers import (
 )
 
 
-class TabPFN35RowEncoder(TabPFNRowEncoder):
+class TabPFNV35RowEncoder(TabPFNRowEncoder):
     """Encode support and query cells to one sequence of row tokens per table."""
 
     column_encoder_class = FeatureDistributionEmbedder
@@ -47,7 +47,7 @@ class TabPFN35RowEncoder(TabPFNRowEncoder):
     def __init__(
         self,
         *,
-        config: TabPFNV3p5Config,
+        config: TabPFNV35Architecture,
         device: torch.device | str | None = None,
         dtype: torch.dtype | str | None = None,
     ):

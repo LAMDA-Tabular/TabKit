@@ -38,13 +38,16 @@ class Variant:
 class Architecture:
     module: str
     prefix: str
-    backbone: str
     tasks: tuple[str, ...] = ("classification", "regression")
     inference_module: str | None = None
     context_kind: str
     managed_cache: bool = True
     attention_site: AttentionSite | None = None
     variants: tuple[Variant, ...]
+
+    @property
+    def backbone(self):
+        return f"{self.prefix}Backbone"
 
     @property
     def config(self):
@@ -65,7 +68,6 @@ class Architecture:
         return cls(
             module=module,
             prefix=prefix,
-            backbone=f"{prefix}Backbone",
             variants=(variant,),
             **options,
         )
@@ -88,21 +90,21 @@ class Architecture:
 # The first variant supplies the architecture name's defaults and aliases.
 ARCHITECTURES = (
     Architecture.standard(
-        "tabsil_1_5", "TabSil15", "TabSil-1.5",
+        "tabsil_v1_5", "TabSilV15", "TabSil-1.5",
         context_kind="kv",
-        attention_site=AttentionSite.context_rows("tabsil_1_5.icl.rows"),
+        attention_site=AttentionSite.context_rows("tabsil_v1_5.icl.rows"),
         aliases=("TabSil 1.5",),
     ),
     Architecture.standard(
-        "causilo_1_5", "Causilo15", "Causilo-1.5",
-        inference_module="_causilo",
+        "causilo_v1_5", "CausiloV15", "Causilo-1.5",
+        inference_module="_causilo_shared",
         context_kind="kv",
-        attention_site=AttentionSite.context_rows("causilo_1_5.icl.rows"),
+        attention_site=AttentionSite.context_rows("causilo_v1_5.icl.rows"),
         preset_kwargs={"version": "1.5"},
     ),
     Architecture.standard(
         "causilo", "Causilo", "Causilo",
-        inference_module="_causilo",
+        inference_module="_causilo_shared",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("causilo.icl.rows"),
         preset_kwargs={"version": "1.0"},
@@ -117,9 +119,9 @@ ARCHITECTURES = (
         attention_site=AttentionSite.context_rows("tabh2o.icl.rows"),
     ),
     Architecture.standard(
-        "lightpfn_2", "LightPFN2", "LightPFN-2",
+        "lightpfn_v2", "LightPFNV2", "LightPFN-2",
         context_kind="kv",
-        attention_site=AttentionSite.context_rows("lightpfn_2.icl.rows"),
+        attention_site=AttentionSite.context_rows("lightpfn_v2.icl.rows"),
         aliases=("LightPFN-2.0.1",),
     ),
     Architecture.standard(
@@ -134,7 +136,6 @@ ARCHITECTURES = (
     Architecture(
         module="nori",
         prefix="Nori",
-        backbone="NoriBackbone",
         tasks=("regression",),
         context_kind="kv",
         variants=(
@@ -168,9 +169,9 @@ ARCHITECTURES = (
         ),
     ),
     Architecture.standard(
-        "exaone_tabular_1_5", "EXAONETabular15", "EXAONE-Tabular-1.5",
+        "exaone_tabular_v1_5", "EXAONETabularV15", "EXAONE-Tabular-1.5",
         context_kind="repr",
-        attention_site=AttentionSite.context_rows("exaone_tabular_1_5.icl.rows"),
+        attention_site=AttentionSite.context_rows("exaone_tabular_v1_5.icl.rows"),
     ),
     Architecture.standard(
         "orionmsp", "OrionMSP", "OrionMSP",
@@ -220,7 +221,6 @@ ARCHITECTURES = (
     Architecture(
         module="kumo",
         prefix="Kumo",
-        backbone="KumoModel",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("kumo.icl.rows"),
         variants=(
@@ -247,7 +247,6 @@ ARCHITECTURES = (
     Architecture(
         module="seldon",
         prefix="Seldon",
-        backbone="SeldonBackbone",
         context_kind="context_states",
         attention_site=AttentionSite.context_rows("seldon.icl.rows"),
         variants=(
@@ -263,39 +262,25 @@ ARCHITECTURES = (
             ),
         ),
     ),
-    Architecture(
-        module="tabpfn_v2_5",
-        prefix="TabPFNV25",
-        backbone="TabPFNV25Model",
+    Architecture.standard(
+        "tabpfn_v2_5", "TabPFNV25", "RealTabPFN-2.5",
         inference_module="tabpfn_v2",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabpfn_v2_5.column.rows"),
-        variants=(
-            Variant(
-                "RealTabPFN-2.5", "RealTabPFN25Model", preset_kwargs={"version": "v2.5"}
-            ),
-        ),
+        preset_kwargs={"version": "v2.5"},
     ),
-    Architecture(
-        module="tabpfn_v2_6",
-        prefix="TabPFNV26",
-        backbone="TabPFNV26Model",
+    Architecture.standard(
+        "tabpfn_v2_6", "TabPFNV26", "TabPFN-2.6",
         inference_module="tabpfn_v2",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabpfn_v2_6.column.rows"),
-        variants=(
-            Variant("TabPFN-2.6", "TabPFN26Model", preset_kwargs={"version": "v2.6"}),
-        ),
+        preset_kwargs={"version": "v2.6"},
     ),
-    Architecture(
-        module="tabpfn_v2",
-        prefix="TabPFNV2",
-        backbone="TabPFNV2Model",
+    Architecture.standard(
+        "tabpfn_v2", "TabPFNV2", "TabPFNv2",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabpfn_v2.column.rows"),
-        variants=(
-            Variant("TabPFNv2", "TabPFNV2Estimator", preset_kwargs={"version": "v2"}),
-        ),
+        preset_kwargs={"version": "v2"},
     ),
     Architecture.standard(
         "tabicl", "TabICL", "TabICL",
@@ -303,34 +288,30 @@ ARCHITECTURES = (
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabicl.icl.rows"),
     ),
-    Architecture(
-        module="tabicl_v2",
-        prefix="TabICLV2",
-        backbone="TabICLV2Backbone",
+    Architecture.standard(
+        "tabicl_v2", "TabICLV2", "TabICLv2",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabicl_v2.icl.rows"),
-        variants=(Variant("TabICLv2", "TabICLv2Model"),),
     ),
     Architecture.standard(
-        "tabpfn_v3", "TabPFN3", "TabPFN-3",
+        "tabpfn_v3", "TabPFNV3", "TabPFN-3",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabpfn_v3.icl.rows"),
     ),
     Architecture(
         module="tabpfn_v3_5",
-        prefix="TabPFN35",
-        backbone="TabPFN35Backbone",
+        prefix="TabPFNV35",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabpfn_v3_5.icl.rows"),
         variants=(
             Variant(
                 "TabPFN-3.5",
-                "TabPFN35Model",
+                "TabPFNV35Model",
                 defaults={"size": "standard"},
             ),
             Variant(
                 "TabPFN-3.5-Fast",
-                "TabPFN35FastModel",
+                "TabPFNV35FastModel",
                 defaults={"size": "fast"},
             ),
         ),
@@ -338,7 +319,6 @@ ARCHITECTURES = (
     Architecture(
         module="lattice",
         prefix="Lattice",
-        backbone="LatticeBackbone",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("lattice.icl.rows"),
         variants=(
@@ -356,22 +336,22 @@ ARCHITECTURES = (
     ),
     Architecture(
         module="lattice_v1_1",
-        prefix="Lattice11",
-        backbone="Lattice11Backbone",
+        prefix="LatticeV11",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("lattice_v1_1.icl.rows"),
         variants=(
             Variant(
                 "Lattice-1.1-Small",
-                "Lattice11Model",
+                "LatticeV11Model",
                 aliases=("Lattice-1.1",),
                 defaults={"size": "small"},
             ),
-            Variant("Lattice-1.1-Tiny", "Lattice11TinyModel", defaults={"size": "tiny"}),
+            Variant("Lattice-1.1-Tiny", "LatticeV11TinyModel", defaults={"size": "tiny"}),
         ),
     ),
     Architecture.standard(
-        "limix_2", "LimiX2", "LimiX-2-1016",
+        "limix_v2", "LimiXV2", "LimiX-2-1016",
+        aliases=("LimiX-2",),
         context_kind="kv",
     ),
     Architecture.standard(
@@ -389,7 +369,7 @@ ARCHITECTURES = (
         preset_kwargs={"version": "1.2"},
     ),
     Architecture.standard(
-        "tabdpt_v1_3", "TabDPTv13", "TabDPT-1.3",
+        "tabdpt_v1_3", "TabDPTV13", "TabDPT-1.3",
         inference_module="_tabdpt_shared",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabdpt_v1_3.icl.rows"),
@@ -424,16 +404,3 @@ def family_exports(namespace):
 
 # User-registered families are also discoverable without importing the Auto factories.
 EXTRA_NATIVE = {}
-
-
-def native_names(task):
-    builtins = [
-        name
-        for name, (spec, _) in BY_NAME.items()
-        if task is None or getattr(spec, task) is not None
-    ]
-    return builtins + [
-        name
-        for name, family in EXTRA_NATIVE.items()
-        if task is None or task in family.tasks
-    ]

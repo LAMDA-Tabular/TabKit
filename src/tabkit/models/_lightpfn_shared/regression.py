@@ -1,5 +1,5 @@
 # Adapted from LightPFN and LightPFN 2.0.1 (Apache-2.0).
-# See lightpfn/NOTICE and lightpfn_2/NOTICE.
+# See lightpfn/NOTICE and lightpfn_v2/NOTICE.
 """Context-only target normalization and quantile heads shared by both generations."""
 
 import torch

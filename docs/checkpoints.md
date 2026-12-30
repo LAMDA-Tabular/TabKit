@@ -11,7 +11,7 @@ Choose what you want to reuse. The examples use the [Wine training and query row
 
 Use an integer or `None` for `random_state` in JSON recipes. A recipe saved with `None` draws a fresh seed on the next fit. A fitted estimator's `save_pretrained` bundle records the actual integer used for that fit.
 
-When upgrading TabKit, reload the recipe or model bundle and run `fit` again to rebuild the table context.
+Saved network configurations use the exact registered `model_type`, such as `lightpfn_v2`. When switching versions, check that the target version recognizes the architecture ID. Reload the recipe or model bundle and run `fit` again to rebuild the table context.
 
 **Keep fitted snapshots private.** They can contain raw training data and use pickle, which can execute code during loading. Set `trusted=True` only for files you created or trust. Register any custom family or processing steps in the loading process first.
 

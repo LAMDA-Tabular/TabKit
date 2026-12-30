@@ -18,7 +18,7 @@ class TabPFNBackbone(TabModel):
         return output.transpose(0, 1)
 
 
-class TabPFNV3Backbone(TabPFNBackbone):
+class TabPFNV3Base(TabPFNBackbone):
     """TabPFN-3 and 3.5 expose decoder-free embeddings in the same layout."""
 
     # This family folds quantized cache scales into the SDPA inputs.

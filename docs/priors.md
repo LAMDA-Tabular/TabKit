@@ -6,7 +6,7 @@ A prior generates a stream of synthetic tables for pretraining. Use a single gen
 |---|---|---|
 | `gaussian` | Two clusters or a linear regression task with fresh coefficients per table | Base package |
 | [`kumo`](develop-a-model.md#use-the-kumo-data-engine) | A structural causal model (SCM) with numerical and categorical features, missingness and task filters | `tfmkit[kumo-prior]` |
-| [`tabiclv2`](develop-a-model.md#use-the-tabiclv2-data-engine) | TabICLv2 graph SCM tasks with the upstream numerical encoding | `tfmkit[tabiclv2-prior]` |
+| [`tabiclv2`](develop-a-model.md#use-the-tabiclv2-data-engine) | TabICLv2 graph SCM tasks with the upstream numerical encoding | `tfmkit[tabicl-v2-prior]` |
 | `mixture` | Groups drawn from registered sources with relative weights | Extras for the selected sources |
 
 ## Compose a task stream
@@ -43,7 +43,7 @@ These steps operate on the CPU tensors returned by the three built-in generators
 
 ## Mix generators
 
-Install both SCM engines with `python -m pip install 'tfmkit[kumo-prior,tabiclv2-prior]'`. This example draws a group of four tables from Kumo with probability 0.7 and from TabICLv2 with probability 0.3. Only Kumo tasks get extra missing values. All tasks share the final column shuffle.
+Install both SCM engines with `python -m pip install 'tfmkit[kumo-prior,tabicl-v2-prior]'`. This example draws a group of four tables from Kumo with probability 0.7 and from TabICLv2 with probability 0.3. Only Kumo tasks get extra missing values. All tasks share the final column shuffle.
 
 ```python
 import tabkit as tk

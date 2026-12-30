@@ -1,4 +1,4 @@
-# Adapted from LightPFN (Apache-2.0). See ../lightpfn/NOTICE and ../lightpfn_2/NOTICE.
+# Adapted from LightPFN (Apache-2.0). See ../lightpfn/NOTICE and ../lightpfn_v2/NOTICE.
 """LightPFN attention scaling, rotary tables, normalization and label initialization."""
 
 import math

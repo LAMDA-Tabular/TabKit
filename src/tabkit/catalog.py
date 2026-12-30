@@ -5,20 +5,16 @@ from dataclasses import asdict
 from difflib import get_close_matches
 from importlib import import_module
 
-from .models.registry import BY_NAME, ESTIMATORS, native_names
+from .models import registry
+from .models.registry import BY_NAME, ESTIMATORS
 
 
-# Group catalog names by series, then depth and size name.
-_MODELS = dict(
-    sorted(
-        ESTIMATORS.items(),
-        key=lambda item: (
-            item[0].partition("-")[0].casefold(),
-            item[0].count("-"),
-            item[0].casefold(),
-        ),
-    )
+# Use the same family and size order for the table and network interfaces.
+_BUILTIN_NAMES = sorted(
+    ESTIMATORS,
+    key=lambda name: (name.partition("-")[0].casefold(), name.count("-"), name.casefold()),
 )
+_MODELS = {name: ESTIMATORS[name] for name in _BUILTIN_NAMES}
 
 
 def _key(name):
@@ -158,19 +154,22 @@ def _model_names(task, interface):
     if task not in (None, "classification", "regression"):
         raise ValueError(f"Unknown task {task!r}")
     if interface == "native":
-        return native_names(task)
-    if interface != "estimator":
+        names = (*_BUILTIN_NAMES, *registry.EXTRA_NATIVE)
+    elif interface == "estimator":
+        names = _MODELS
+    else:
         raise ValueError(f"Unknown interface {interface!r}")
     if task is None:
-        return list(_MODELS)
+        return list(names)
 
     def supports_task(name):
         if name in BY_NAME:
-            family, _ = BY_NAME[name]
-            return getattr(family, task) is not None
+            return task in BY_NAME[name][0].tasks
+        if interface == "native":
+            return task in registry.EXTRA_NATIVE[name].tasks
         return task in model_class(name).tasks
 
-    return [name for name in _MODELS if supports_task(name)]
+    return [name for name in names if supports_task(name)]
 
 
 def _attention_info(family):

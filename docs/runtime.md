@@ -30,7 +30,9 @@ print(trace.metrics())
 print(trace.table_conversions)
 ```
 
-Before fitting, `tk.model_info(name)["native"]["inference_profile"]` describes the defaults. After fitting, `inference_info()` and `trace.batches` report the choices made for this table.
+Before fitting, `tk.model_info(name)["native"]["inference_profile"]` describes the defaults, including the ensemble size or the rule that selects it. Use `tk.resolve_inference_profile(name, benchmark=True)` to inspect benchmark settings. After fitting, `inference_info()` and `trace.batches` report the choices made for this table.
+
+For example, TabPFN-3 uses `num_estimators="auto"` to choose the ensemble size from the task and feature count. TabPFN-3.5 uses `"checkpoint"` to read it from the weights. An explicit integer fixes the ensemble size. Check `model.inference_info()["effective_members"]` after fitting.
 
 | Field | What to check |
 |---|---|

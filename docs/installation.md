@@ -79,8 +79,9 @@ python -m pip install -e '.[kumo,lattice]'
 ## Verify the installation
 
 ```bash
+python -m tabkit --version
 python -m tabkit list-models
 python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 ```
 
-The first command lists models without downloading weights. The second prints the PyTorch version and whether CUDA is available. On CPU, expect `False`.
+These commands show the installed TabKit version, list models without downloading weights and check the PyTorch version and CUDA availability. On CPU, expect `False` for CUDA.

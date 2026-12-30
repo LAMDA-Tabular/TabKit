@@ -10,7 +10,7 @@ from .._tabpfn_shared.configuration import TabPFNProcessingConfig
 
 
 @dataclass
-class TabPFNV3Config:
+class TabPFNV3Architecture:
     """Configuration for the TabPFN-3 architecture."""
 
     max_num_classes: int = 160
@@ -150,7 +150,7 @@ class TabPFNV3Config:
 
 
 @dataclass(frozen=True, kw_only=True)
-class TabPFN3Config(FP8ICLConfigMixin, TabPFNProcessingConfig):
+class TabPFNV3Config(FP8ICLConfigMixin, TabPFNProcessingConfig):
     transform_names = TabPFNProcessingConfig.transform_names + (
         "quantile_uni", "squashing_scaler_default",
     )
@@ -171,10 +171,10 @@ class TabPFN3Config(FP8ICLConfigMixin, TabPFNProcessingConfig):
             raise ValueError("TabPFN-3 requires a positive member batch size")
 
     def network_config(self):
-        keys = {f.name for f in fields(TabPFNV3Config)}
+        keys = {f.name for f in fields(TabPFNV3Architecture)}
         options = {k: v for k, v in self.architecture.items() if k in keys}
         options.setdefault("max_num_classes", 0 if self.task == "regression" else 160)
-        config = TabPFNV3Config(**options)
+        config = TabPFNV3Architecture(**options)
         if config.is_classification != (self.task != "regression"):
             raise ValueError(
                 "The TabPFN-3 checkpoint task does not match the requested task"

@@ -1,4 +1,4 @@
-"""Use the refit settings of a named profile on an ordinary input table."""
+"""Use the refit settings of a model recipe on an ordinary input table."""
 
 from contextlib import ExitStack
 from copy import copy
@@ -17,7 +17,7 @@ from ..preprocessing.features import tensor_feature_steps
 from ..preprocessing.targets import preserve_target_metadata
 from ..tab_tensor import TabTensor, record_table_fallback
 from .loading import load_profile_head, network_reuse, resolve_device
-from .presets import inference_preset
+from .presets import inference_preset, resolve_preset
 from .profiles import profile_context, profile_defaults, profile_parameters, resolve_from_defaults
 from .runtime import TabInferenceState, profile_threads
 
@@ -40,7 +40,6 @@ class TabInference:
         task,
         *,
         model_name,
-        profile,
         declared_categories=None,
         weights=None,
         pretrained_dir=None,
@@ -52,10 +51,11 @@ class TabInference:
         frozen_profile=None,
         **options,
     ):
-        self.name, self.task, self.profile = model_name, task, profile
+        self.name, preset = resolve_preset(model_name)
+        self.task = task
         source_options = {
             key: options.pop(key)
-            for key in inference_preset(model_name).weight_resolver_options
+            for key in preset.weight_resolver_options
             if key in options
         }
         if not isinstance(cache_context, bool):
@@ -65,9 +65,9 @@ class TabInference:
                 raise ValueError("A CPU cache policy requires a cached context")
             options["cache_device"] = "device"
         self.defaults = (
-            frozen_profile if frozen_profile is not None else profile_defaults(model_name)
+            frozen_profile if frozen_profile is not None else profile_defaults(self.name)
         )
-        recipe = resolve_from_defaults(model_name, profile, self.defaults, options)
+        recipe = resolve_from_defaults(self.name, self.defaults, options)
         if recipe.get("offload") and (not cache_context or recipe["refit_context"] != "cache"):
             raise ValueError("Fit activation offload requires a cached context")
         for key, value in recipe.get("member_config", {}).items():
@@ -240,7 +240,6 @@ class TabInference:
     def info(self):
         return {
             **self.fitted.info(),
-            "profile": self.profile,
             "output_transform": self.params.get("output_transform"),
             "context_options": dict(self.params.get("context_options", {})),
         }

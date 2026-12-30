@@ -122,9 +122,11 @@ Discover installed entries with `tk.list_plugins()`. Call `tk.load_plugin("my-ku
 
 ## Add a built-in family
 
-Use `src/tabkit/models/<family>/`, where `<family>` equals `model_type`. Group sizes of one generation together, as in [Kumo](../src/tabkit/models/kumo). Use separate directories for distinct generations.
+Use `src/tabkit/models/<family>/`. The directory name, registry module, `model_type` and file suffixes must match. Group sizes of one generation together, as in [Kumo](../src/tabkit/models/kumo). Give distinct generations separate directories.
 
-Pick one Python class prefix per family. For example, the registry uses `Kumo` to resolve `KumoConfig`, `KumoForTabClassification` and `KumoForTabRegression`. Both tasks are enabled by default. For a single task, set `tasks=("classification",)` or `tasks=("regression",)` in the registry.
+Use `_v<major>` or `_v<major>_<minor>` for version numbers. For example, `LightPFN-2` uses `lightpfn_v2` and `Causilo-1.5` uses `causilo_v1_5`. Keep the public catalog names. Unversioned models such as `lightpfn` keep their base directory. Place code shared across generations in `_<family>_shared/`, as in [Causilo](../src/tabkit/models/_causilo_shared).
+
+Use one class prefix per generation. For `Causilo-1.5`, the registry derives `CausiloV15Config`, `CausiloV15Backbone`, `CausiloV15ForTabClassification` and `CausiloV15ForTabRegression` from `CausiloV15`. The table estimator is `CausiloV15Model`. Both tasks are enabled by default. For a single task, set `tasks=("classification",)` or `tasks=("regression",)` in the registry.
 
 | File | Responsibility |
 |---|---|
@@ -135,9 +137,10 @@ Pick one Python class prefix per family. For example, the registry uses `Kumo` t
 | `estimator.py` | A `NativeTabEstimator` subclass declares names, tasks and special arguments. Inherit loading, `fit` and `predict`. |
 | `__init__.py` | Lazy exports through `family_exports`. See [Kumo](../src/tabkit/models/kumo/__init__.py). |
 
-1. Add the prefix, tasks and aliases to the [registry](../src/tabkit/models/registry.py). For a single size with both tasks, see `Architecture.standard` and [LightPFN-2](../src/tabkit/models/lightpfn_2).
-2. Declare defaults in [profiles.json](../src/tabkit/inference/profiles.json). Add dependencies and data files to [pyproject.toml](../pyproject.toml). Verify resources in an installed package.
-3. Keep the forward pass independent of upstream SDKs. Closely related generations can reuse [a family module](../src/tabkit/models/_lightpfn_shared/modeling.py) when their computation matches. Follow the [attribution checklist](../CONTRIBUTING.md#licensing-and-attribution).
+1. Add the prefix, tasks and aliases to the [registry](../src/tabkit/models/registry.py). For a single size with both tasks, see `Architecture.standard` and [LightPFN-2](../src/tabkit/models/lightpfn_v2).
+2. Set `num_estimators` once in [profiles.json](../src/tabkit/inference/profiles.json). Use an integer, a task or row schedule, or a dynamic policy. For `"auto"`, provide `num_estimators_for_features` in the preset. For `"checkpoint"`, provide `checkpoint_num_estimators`.
+3. Share an [installation extra](../pyproject.toml) across sizes and generations with the same requirements. Use a version suffix such as `tabpfn-v3-5` for a separate dependency set. Verify the resources in an installed package.
+4. Keep the forward pass independent of upstream SDKs. Closely related generations can reuse [a family module](../src/tabkit/models/_lightpfn_shared/modeling.py) when their computation matches. Follow the [attribution checklist](../CONTRIBUTING.md#licensing-and-attribution).
 
 ## Forward contract
 

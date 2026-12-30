@@ -78,6 +78,8 @@ class TabFMConfig(FP8ICLConfigMixin, MemberwiseConfig):
             raise ValueError("Expected random, latin or none for feature shuffling")
         if not isfinite(self.clip_sigma) or self.clip_sigma <= 0:
             raise ValueError("clip_sigma must be positive and finite")
+        if isinstance(self.view_methods, list):
+            object.__setattr__(self, "view_methods", tuple(self.view_methods))
         if self.view_methods and self.preprocessing is not None:
             raise ValueError("Set the TabFM transform schedule only once")
         if self.view_methods:

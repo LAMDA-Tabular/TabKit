@@ -41,7 +41,6 @@ def preset(version):
     return InferencePreset(
         tensor_input=True,
         checkpoint=partial(checkpoint, version=version),
-        num_estimators=8,
         member_batch_size=1,
         num_estimators_for_features=partial(release_member_count, version=version),
         readonly_support_modules=readonly_support_modules,

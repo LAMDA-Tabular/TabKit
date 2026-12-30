@@ -120,12 +120,9 @@ def _preview_config(name, task, profile, overrides):
 
     family = native_family(name)
     values = dict(family.config_defaults, task=task)
-    for key in (
-        "num_estimators",
-        "preprocessing",
-        "postprocessing",
-        "forward_numerics",
-    ):
+    if isinstance(profile["num_estimators"], int):
+        values["num_estimators"] = profile["num_estimators"]
+    for key in ("preprocessing", "postprocessing", "forward_numerics"):
         if profile.get(key) is not None:
             values[key] = profile[key]
     values.update(overrides or {})
@@ -192,10 +189,10 @@ class InferenceRecipe:
             if hasattr(config, key)
         }
         processing = _processing(model, config, context)
-        if profile.get("num_estimators") is None:
-            profile["num_estimators"] = processing.get("checkpoint", {}).get(
-                "N_ESTIMATORS", "auto"
-            )
+        if model.backend_ is not None:
+            profile["num_estimators"] = config.num_estimators
+        elif profile["num_estimators"] == "checkpoint":
+            profile["num_estimators"] = processing.get("checkpoint", {}).get("N_ESTIMATORS", "checkpoint")
         return cls(name, model.task, deepcopy(profile), deepcopy(processing), options)
 
     def check_capabilities(self, *requires, strict=False):
@@ -258,10 +255,10 @@ class InferenceRecipe:
 
     def benchmark_profile(self, **overrides):
         """Keep the prediction recipe while taking execution policy from the benchmark."""
-        from .profiles import DEFAULT_PROFILE, resolve_from_defaults
+        from .profiles import resolve_from_defaults
 
         defaults, selected, explicit = self._benchmark_settings()
-        profile = resolve_from_defaults(self.name, DEFAULT_PROFILE, defaults, selected | overrides)
+        profile = resolve_from_defaults(self.name, defaults, selected | overrides)
         if explicit:
             profile["config_overrides"] = explicit
         return profile

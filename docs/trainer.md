@@ -137,7 +137,7 @@ A custom collator owns the conversion. The trainer keeps the explicit processor 
 
 ## Use an online prior
 
-A prior generates independent support and query tasks online. `tk.list_priors()` lists the available constructors. `gaussian` only needs the base package. Install `tfmkit[kumo-prior]` for [Kumo](develop-a-model.md#use-the-kumo-data-engine) or `tfmkit[tabiclv2-prior]` for [TabICLv2](develop-a-model.md#use-the-tabiclv2-data-engine). Optional engines load on first iteration.
+A prior generates independent support and query tasks online. `tk.list_priors()` lists the available constructors. `gaussian` only needs the base package. Install `tfmkit[kumo-prior]` for [Kumo](develop-a-model.md#use-the-kumo-data-engine) or `tfmkit[tabicl-v2-prior]` for [TabICLv2](develop-a-model.md#use-the-tabiclv2-data-engine). Optional engines load on first iteration.
 
 ```python
 from itertools import islice

@@ -18,19 +18,19 @@ from ...nn.attention import group_setting
 from ...nn.layernorm import LayerNorm
 from .._tabpfn_shared.encoding import embed_targets
 from .._tabpfn_shared.layers import SoftmaxScalingMLP, TrainableOrthogonalEmbedding
-from .._tabpfn_shared.modeling import TabPFNTaskMixin, TabPFNV3Backbone
+from .._tabpfn_shared.modeling import TabPFNTaskMixin, TabPFNV3Base
 from .._tabpfn_shared.runtime import MemberBatchBudget
 from .._tabpfn_shared.v3_backbone import TabPFNV3Forward
-from .configuration_tabpfn_v3_5 import TabPFN35Config, TabPFNV3p5Config
+from .configuration_tabpfn_v3_5 import TabPFNV35Architecture, TabPFNV35Config
 from .heads import MultiTaskHeads
 from .layers import (
     ICLTransformerBlock,
     _DtypeMatchingRMSNorm,
 )
-from .row_encoder import TabPFN35RowEncoder
+from .row_encoder import TabPFNV35RowEncoder
 
 
-class TabPFN35Network(TabPFNV3Forward, TabPFN35RowEncoder):
+class TabPFNV35Network(TabPFNV3Forward, TabPFNV35RowEncoder):
     """Encode column distributions, aggregate row tokens and run the multitask ICL decoder.
 
     Publisher inputs are [rows, batch, features]. The encoders use batch-first row
@@ -40,7 +40,7 @@ class TabPFN35Network(TabPFNV3Forward, TabPFN35RowEncoder):
     icl_block_class = ICLTransformerBlock
     head_class = MultiTaskHeads
 
-    def __init__(self, *, config: TabPFNV3p5Config, device=None, dtype=None):
+    def __init__(self, *, config: TabPFNV35Architecture, device=None, dtype=None):
         super().__init__(config=config, device=device, dtype=dtype)
         self.ff_factor = config.ff_factor
         self.icl_emsize = config.embed_dim * config.feat_agg_num_cls_tokens
@@ -147,14 +147,14 @@ class TabPFN35Network(TabPFNV3Forward, TabPFN35RowEncoder):
         return scores, keys
 
 
-class TabPFN35Backbone(TabPFNV3Backbone):
+class TabPFNV35Backbone(TabPFNV3Base):
     component_paths = {
         "column_encoder": "network.feature_distribution_embedder",
         "row_encoder": "network.column_aggregator",
         "head": "network.heads",
     }
-    config_class = TabPFN35Config
-    network_class = TabPFN35Network
+    config_class = TabPFNV35Config
+    network_class = TabPFNV35Network
 
     def __init__(self, config):
         super().__init__(config)
@@ -162,9 +162,9 @@ class TabPFN35Backbone(TabPFNV3Backbone):
 
     @property
     def release_member_class(self):
-        from .processing_tabpfn_v3_5 import TabPFN35Member
+        from .processing_tabpfn_v3_5 import TabPFNV35Member
 
-        return TabPFN35Member
+        return TabPFNV35Member
 
     @classmethod
     def build_network(cls, arch):
@@ -200,7 +200,7 @@ class TabPFN35Backbone(TabPFNV3Backbone):
         return cls._from_network_state(config, weights, assign=True)
 
 
-class _TabPFN35Task(TabPFNTaskMixin):
+class _TabPFNV35Task(TabPFNTaskMixin):
     feature_embedding_site = FeatureSite(
         "network.feature_distribution_embedder", grouped=True
     )
@@ -232,15 +232,15 @@ class _TabPFN35Task(TabPFNTaskMixin):
         )
 
 
-class TabPFN35ForTabClassification(_TabPFN35Task, TabPFN35Backbone):
+class TabPFNV35ForTabClassification(_TabPFNV35Task, TabPFNV35Backbone):
     task = "classification"
-    class_capacity = TabPFNV3p5Config.max_num_classes
+    class_capacity = TabPFNV35Architecture.max_num_classes
     attention_readouts = {
-        **TabPFNV3Backbone.attention_readouts,
+        **TabPFNV3Base.attention_readouts,
         "decoder": "network.heads.many_class_decoder",
     }
 
 
-class TabPFN35ForTabRegression(_TabPFN35Task, TabPFN35Backbone):
+class TabPFNV35ForTabRegression(_TabPFNV35Task, TabPFNV35Backbone):
     task = "regression"
     supports_distribution = True

@@ -38,7 +38,7 @@ The first run downloads each pretrained model's weights. The DeepNW tutorial tra
 To run locally, use these commands from the [TabKit checkout](../README.md#quickstart). The first run downloads the Kumo-Small and Lattice-tiny weights. The `tabiclv2` extra covers the regression and fine-tuning examples below.
 
 ```bash
-python -m pip install -e '.[kumo,lattice,tabiclv2]'
+python -m pip install -e '.[kumo,lattice,tabicl]'
 python -m examples.inference.quickstart
 ```
 
@@ -112,7 +112,7 @@ python -m examples.training.pretrain --recipe examples/training/recipes/gaussian
 python -m examples.templates.deepnw --recipe examples/training/recipes/gaussian.json --steps 5 --no-trackio
 ```
 
-To [mix Kumo and TabICLv2 tasks](../docs/priors.md#mix-generators), install `.[kumo-prior,tabiclv2-prior]` and run the [mixture recipe](training/recipes/mixture.json).
+To [mix Kumo and TabICLv2 tasks](../docs/priors.md#mix-generators), install `.[kumo-prior,tabicl-v2-prior]` and run the [mixture recipe](training/recipes/mixture.json).
 
 ```bash
 PYTHONHASHSEED=0 python -m examples.training.pretrain --recipe examples/training/recipes/mixture.json --steps 5 --no-trackio

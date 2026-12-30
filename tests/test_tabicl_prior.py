@@ -15,7 +15,7 @@ import tabkit as tk
 def test_tabicl_prior_dependency_is_optional(monkeypatch):
     monkeypatch.setitem(sys.modules, "tabicl.prior", None)
     prior = tk.TabICLV2Prior()
-    with pytest.raises(ImportError, match=r"tfmkit\[tabiclv2-prior\]"):
+    with pytest.raises(ImportError, match=r"tfmkit\[tabicl-v2-prior\]"):
         iter(prior)
 
 
@@ -36,7 +36,7 @@ def test_tabicl_prior_rejects_invalid_layout(options, name):
 
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_tabicl_prior_matches_upstream_and_trains_a_kumo_head(task):
-    upstream = pytest.importorskip("tabicl.prior", reason="Requires the tabiclv2-prior extra")
+    upstream = pytest.importorskip("tabicl.prior", reason="Requires the tabicl-v2-prior extra")
     from tabicl.prior.graph_lib._config import PriorConfig
 
     prior = tk.TabICLV2Prior(

@@ -44,11 +44,9 @@ class TabArchitectureConfig:
 
     def to_config(self, **options):
         """Attach optional processing or execution settings at construction time."""
-        from .auto import AutoConfig, native_family
+        from .auto import _saved_architecture
 
-        family = native_family(self.model_type)
-        if family is None:
-            raise ValueError(f"Unknown architecture {self.model_type!r}")
+        family = _saved_architecture(self.model_type)
         names = set(_network_fields(family.config))
         if extra := self.parameters.keys() - names:
             raise ValueError(f"Non-architecture parameters: {sorted(extra)}")
@@ -56,9 +54,7 @@ class TabArchitectureConfig:
             raise ValueError(
                 f"Set architecture parameters on the architecture: {sorted(conflicts)}"
             )
-        return AutoConfig.for_model(
-            self.model_type, interface="native", task=self.task, **self.parameters, **options
-        )
+        return family.config(task=self.task, **self.parameters, **options)
 
     def save_pretrained(self, directory):
         self.to_config()

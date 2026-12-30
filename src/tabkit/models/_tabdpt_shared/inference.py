@@ -37,8 +37,6 @@ def preset(version):
         tensor_input=True,
         checkpoint=partial(_checkpoint, version=version),
         weight_resolver_options=("allow_auto_download",),
-        num_estimators=8,
-        regression_num_estimators=8,
         independent_queries=True,
         serving_batch_sizing=serving_batch_sizing,
         cache_devices=("device", "cpu", "cpu_members"),

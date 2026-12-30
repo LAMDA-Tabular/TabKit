@@ -12,10 +12,10 @@ from .._tabpfn_shared.v2_preprocessing.pipeline_interface import SharedColumnsTa
 from .._tabpfn_shared.official_recipe.numerics import TorchSoftClipOutliers
 
 
-__all__ = ["TabPFN35Member"]
+__all__ = ["TabPFNV35Member"]
 
 
-class TabPFN35Member(Member):
+class TabPFNV35Member(Member):
     def column_layout(self, x, kept, categorical, numeric):
         return categorical + numeric, categorical
 

@@ -20,6 +20,13 @@ print(model.classes_, model.predict_proba(X_val.head()))
 
 Use `help(tk.AutoModel.from_name)` to see common options for classification and regression. Omitted options keep the model's defaults. Inspect `model.recipe.execution` for the resolved settings, including the [random state](#reproduce-an-experiment).
 
+To inspect a configuration without loading weights, use the same model name with `AutoConfig`. Names are case-insensitive. Both factories use the model's default task when you omit `task` or pass `task=None`. Choose the interface explicitly when working with a [PyTorch network](pytorch.md).
+
+```python
+table = tk.AutoConfig.for_model("Lattice")                       # TabEstimatorConfig
+network = tk.AutoConfig.for_model("Lattice", interface="native")  # LatticeConfig
+```
+
 ## Predict one task
 
 Use `predict_task` when the support and query rows travel together. It creates a temporary context and leaves any previous fit available. Only the support labels enter prediction. You can keep evaluation labels in `task.y_query`.

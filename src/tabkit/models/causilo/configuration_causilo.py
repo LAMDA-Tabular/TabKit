@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
-from .._causilo.configuration import CausiloEnsembleConfig
+from .._causilo_shared.configuration import CausiloEnsembleConfig
 from .data.ensemble import METHOD_ORDER
 
 

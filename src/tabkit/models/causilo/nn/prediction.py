@@ -5,7 +5,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from ....modeling_outputs import record_query_layer
-from ..._causilo.cache import prediction_inputs
+from ..._causilo_shared.cache import prediction_inputs
 from .cache import BlockCache, FrequencyWeights
 from .layers.attention import AttentionLayer
 

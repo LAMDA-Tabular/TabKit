@@ -93,7 +93,6 @@ def preset():
         checkpoint=checkpoint,
         weight_resolver_options=("repo_id", "revision", "offline"),
         checkpoint_sidecars=("config.json",),
-        num_estimators=8,
         member_batch_size=8,
         serving_batch_sizing=serving_batch_sizing,
         independent_queries=True,

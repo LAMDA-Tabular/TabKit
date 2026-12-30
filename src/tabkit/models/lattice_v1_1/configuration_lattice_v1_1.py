@@ -9,7 +9,7 @@ NATIVE_CLASSES = 10
 
 
 @dataclass(frozen=True, kw_only=True)
-class Lattice11Config(ICLRowConfigMixin, TabProcessingConfig):
+class LatticeV11Config(ICLRowConfigMixin, TabProcessingConfig):
     model_type = "lattice_v1_1"
     architecture_fields = ("size", "cell_channels", "num_icl_layers", "num_inducing_points")
     attention_groups = ROW_ICL_ATTENTION_GROUPS

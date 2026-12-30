@@ -22,7 +22,6 @@ def preset():
     return InferencePreset(
         tensor_input=True,
         checkpoint=checkpoint,
-        num_estimators=8,
         member_batch_size="auto",
         member_batch_for_shape=member_batch,
         independent_queries=True,

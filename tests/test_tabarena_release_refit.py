@@ -88,7 +88,6 @@ def test_refit_matches_table_estimator(arena_model, tmp_path, name, task, weight
     )
     public_labels = labels.map({0: "alpha", 1: "delta", 2: "omega"}) if classification else labels
     model.fit(train, public_labels)
-    assert model.inference_info()["profile"] == "default"
     if classification:
         np.testing.assert_array_equal(model.classes_, ["alpha", "delta", "omega"])
         actual = model.predict_proba(query.iloc[:, ::-1])

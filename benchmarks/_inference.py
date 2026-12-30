@@ -6,7 +6,6 @@ from pathlib import Path
 
 from tabkit import HubWeights, InferenceRecipe, attention_backends, load_plugin, resolve_inference_profile
 from tabkit.catalog import canonical_name
-from tabkit.inference.profiles import DEFAULT_PROFILE
 from tabkit.nn._backends import FUSION_OPTIONS, operator_backends
 from tabkit.nn.attention import FP8_QUERY_SCALING
 
@@ -94,10 +93,10 @@ def prepare_model(args):
     return recipe
 
 
-def benchmark_profile(name, recipe, overrides, *, profile=None):
+def benchmark_profile(name, recipe, overrides):
     if recipe is not None:
         return recipe.benchmark_profile(**overrides)
-    return resolve_inference_profile(name, profile or DEFAULT_PROFILE, benchmark=True, **overrides)
+    return resolve_inference_profile(name, benchmark=True, **overrides)
 
 
 def weight_options(args, recipe):

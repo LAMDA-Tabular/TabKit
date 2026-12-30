@@ -22,6 +22,5 @@ def preset():
         tensor_input=True,
         checkpoint=checkpoint,
         checkpoint_sidecars=("config.json",),
-        num_estimators=8,
         cache_devices=("device", "cpu", "cpu_members"),
     )

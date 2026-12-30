@@ -136,6 +136,12 @@ def load_inference_head(
 
     path = None
     total = num_estimators
+    if total is None:
+        from .profiles import default_member_count
+
+        total = default_member_count(family, task, rows)
+    if isinstance(total, str):
+        preset.check_member_policy(name, total)
     trained = pretrained_dir is not None or source_head is not None
     if trained:
         if weights is not None:
@@ -148,18 +154,13 @@ def load_inference_head(
             source_head.config if source_head is not None else AutoConfig.from_pretrained(pretrained_dir)
         )
         check_head_config(name, task, saved)
-        if total is None and preset.checkpoint_num_estimators is not None:
+        if total == "checkpoint":
             total = saved.num_estimators
-    elif total is None and preset.checkpoint_num_estimators is not None:
+    elif total == "checkpoint":
         path = checkpoint()
         total = preset.checkpoint_num_estimators(path)
-    if total is None:
-        total = preset.regression_num_estimators if task == "regression" else None
-        total = preset.num_estimators if total is None else total
-        if preset.num_estimators_for_features is not None:
-            total = preset.num_estimators_for_features(task, columns)
-        if preset.num_estimators_for_rows is not None:
-            total = preset.num_estimators_for_rows(rows)
+    if total == "auto":
+        total = preset.num_estimators_for_features(task, columns)
     if members == "auto" and preset.member_batch_for_shape is not None:
         members = preset.member_batch_for_shape(rows, columns, total)
     auto = "auto" in (members, query_batch_size) or memory_budget_bytes is not None

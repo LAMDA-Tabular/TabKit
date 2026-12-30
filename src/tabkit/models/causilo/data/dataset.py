@@ -9,8 +9,8 @@ from sklearn.utils.multiclass import type_of_target
 
 from .encoding import FeatureEncoder
 from .ensemble import EnsembleMember, make_ensemble_members
-from ..._causilo.frequency import validate_frequencies
-from ..._causilo.normalization import Normalizer
+from ..._causilo_shared.frequency import validate_frequencies
+from ..._causilo_shared.normalization import Normalizer
 
 
 @dataclass

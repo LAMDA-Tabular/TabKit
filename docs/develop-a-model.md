@@ -37,7 +37,7 @@ Read the output in three stages.
 The lightweight [Gaussian](../examples/training/recipes/gaussian.json), [Kumo SCM](../examples/training/recipes/kumo.json) and [TabICLv2 graph](../examples/training/recipes/tabiclv2.json) recipes specify the data and optimization budget independently of the model. Run the same file for each architecture. This example uses the Kumo generator and the three small networks.
 
 ```bash
-python -m pip install -e '.[kumo-prior,tabpfn-v2-native,tabiclv2]'
+python -m pip install -e '.[kumo-prior,tabpfn-v2,tabicl]'
 for model in kumo tabpfn tabicl; do
     python -m examples.training.pretrain --model "$model" --recipe examples/training/recipes/kumo.json \
         --output "results/comparison/$model" --no-trackio
@@ -206,7 +206,7 @@ Implement `forward(x, y)` on the numerical head with batched features `[B, 64, F
 The following commands initialize scaled-down versions of TabKit's native networks from their configs. Each uses the same Gaussian task stream for a given seed and batch size. No publisher weights are loaded.
 
 ```bash
-python -m pip install -e '.[tabpfn-v2-native,tabiclv2,kumo,trackio]'
+python -m pip install -e '.[tabpfn-v2,tabicl,kumo,trackio]'
 python -m examples.training.pretrain --model tabpfn --recipe examples/training/recipes/gaussian.json
 python -m examples.training.pretrain --model tabicl --recipe examples/training/recipes/gaussian.json
 python -m examples.training.pretrain --model kumo --recipe examples/training/recipes/gaussian.json
@@ -232,7 +232,7 @@ The names in `model_config` select the corresponding table estimators when reloa
 Install the optional extra once. It supplies the underlying SCM primitives from `structured-data-models`. TabKit includes the [sampling recipe](../src/tabkit/prior/_kumo_recipe.py) and [loader](../src/tabkit/prior/_kumo_loader.py), so a separate SDM checkout is unnecessary.
 
 ```bash
-python -m pip install -e '.[kumo-prior,trackio,tabiclv2]'
+python -m pip install -e '.[kumo-prior,trackio,tabicl]'
 python -m examples.training.pretrain --model kumo --prior kumo --steps 100 --batch-size 8
 python -m examples.training.pretrain --model tabicl --prior kumo --task regression --steps 20
 ```
@@ -254,10 +254,10 @@ For regression, set `task="regression"` and omit `num_classes`. The sampler drop
 
 ## Use the TabICLv2 data engine
 
-Install `.[tabiclv2-prior]` for the generator alone or `.[pretrain]` for both SCM engines, Trackio and OpenML. The following commands train Kumo and TabICLv2 on fresh tables drawn from the same graph prior.
+Install `.[tabicl-v2-prior]` for the generator alone or `.[pretrain]` for both SCM engines, Trackio and OpenML. The following commands train Kumo and TabICLv2 on fresh tables drawn from the same graph prior.
 
 ```bash
-python -m pip install -e '.[tabiclv2-prior,trackio,tabiclv2]'
+python -m pip install -e '.[tabicl-v2-prior,trackio,tabicl]'
 python -m examples.training.pretrain --model kumo --prior tabiclv2 --steps 20 --batch-size 4
 python -m examples.training.pretrain --model tabicl --prior tabiclv2 --steps 20 --batch-size 4
 python -m examples.training.pretrain --model tabicl --prior tabiclv2 --task regression --steps 20

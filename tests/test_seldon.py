@@ -14,6 +14,7 @@ from tabkit import (
     SeldonConfig,
     TabTask,
     inference_preset,
+    resolve_inference_profile,
 )
 
 
@@ -51,8 +52,8 @@ def test_single_head_checkpoint_without_a_release_manifest(tmp_path):
 
 def test_seldon_preset():
     full, mini = (inference_preset(name) for name in ("Seldon", "Seldon-Mini"))
-    assert (full.num_estimators, full.regression_num_estimators) == (8, 4)
-    assert (mini.num_estimators, mini.regression_num_estimators) == (4, 4)
+    assert resolve_inference_profile("Seldon")["num_estimators"] == {"classification": 8, "regression": 4}
+    assert resolve_inference_profile("Seldon-Mini")["num_estimators"] == 4
     assert mini.cache_validation
     assert [full.member_batch_for_shape(n, 10, 8) for n in (1000, 20000, 100000)] == [
         8,

@@ -1,0 +1,42 @@
+"""Published checkpoints and execution settings for LightPFN-2."""
+
+from ...inference import InferencePreset
+from ...nn._backends import fused_kernels
+from .._lightpfn_shared.batching import release_members, serving_batch_sizing
+from .._lightpfn_shared.weights import readonly_network
+from .checkpoint import weights
+
+
+def checkpoint(task, source=None):
+    return weights.resolve(task, source)
+
+
+@fused_kernels("auto")
+def _warmup(problem_type, params):
+    if params.get("fused_backend", "auto") == "torch":
+        return
+    from .ensemble.warmup import warmup
+
+    source = params.get("weights")
+    release = preset()
+    tasks = ("classification", "regression") if problem_type is None else (
+        "regression" if problem_type == "regression" else "classification",
+    )
+    checkpoints = {task: release.resolve_weights(task, source) for task in tasks}
+    warmup("cuda", checkpoints=checkpoints, n_estimators=params.get("num_estimators", 8))
+
+
+def preset():
+    return InferencePreset(
+        tensor_input=True,
+        checkpoint=checkpoint,
+        checkpoint_sidecars=("config.json",),
+        member_batch_size="auto",
+        member_batch_for_shape=release_members,
+        independent_queries=True,
+        serving_batch_sizing=serving_batch_sizing,
+        readonly_support_modules=readonly_network,
+        readonly_context_modules=readonly_network,
+        benchmark_warmup=_warmup,
+        cache_devices=("device", "cpu", "cpu_members"),
+    )

@@ -77,7 +77,7 @@ def _member_width(config, device, rows, columns):
     return min(config.num_estimators, 1 << (max(1, limit).bit_length() - 1))
 
 
-class Lattice11Context(MemberBatchContext):
+class LatticeV11Context(MemberBatchContext):
     supports_query_windows = True
 
     def __init__(self, head, x, y, categories, cache, stream_from_cpu):

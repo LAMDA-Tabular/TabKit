@@ -1,4 +1,4 @@
-# Adapted from nums-ai/causilo (df37b36), Apache-2.0. See models/causilo_1_5/NOTICE.
+# Adapted from nums-ai/causilo (df37b36), Apache-2.0. See models/causilo_v1_5/NOTICE.
 """Unit-RMS normalization of packed FP16 attention heads, optionally skipping V."""
 
 from __future__ import annotations

@@ -31,7 +31,7 @@ def frame_matrix(frame, categories):
 
 
 class NativeTabDPTEstimator(NativeTabEstimator):
-    extra = "tabdpt-native"
+    extra = "tabdpt"
     context_keys = (
         "clip_sigma",
         "context_size",

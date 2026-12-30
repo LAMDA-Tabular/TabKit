@@ -51,7 +51,7 @@ class KumoNetwork(ProjectedCacheNetwork):
         return self.head(hidden)
 
 
-class KumoModel(TabModel):
+class KumoBackbone(TabModel):
     component_paths = {
         "row_encoder": "network.row_embedding",
         "row_projection": "network.row_project",
@@ -141,7 +141,7 @@ class KumoHeadMixin(MaskedSupportMixin):
         return state.predict_once(task.x_query, **options_out)
 
 
-class _KumoHead(KumoHeadMixin, KumoModel):
+class _KumoHead(KumoHeadMixin, KumoBackbone):
     @classmethod
     def from_native_checkpoint(cls, path, *, size=None, **options):
         """Infer the released size and let KumoConfig resolve all inference defaults."""

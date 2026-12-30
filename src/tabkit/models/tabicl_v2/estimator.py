@@ -3,7 +3,7 @@
 from ...estimator import NativeTabEstimator
 
 
-class TabICLv2Model(NativeTabEstimator):
+class TabICLV2Model(NativeTabEstimator):
     model_name = "TabICLv2"
     supports_distribution = True
     context_keys = (
@@ -12,4 +12,4 @@ class TabICLv2Model(NativeTabEstimator):
         "class_shuffle_method",
         "outlier_threshold",
     )
-    extra = "tabiclv2"
+    extra = "tabicl"

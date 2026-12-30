@@ -18,7 +18,7 @@ from .._tabpfn_shared.row_encoder import TabPFNRowEncoder
 from .._tabpfn_shared.runtime import PerformanceOptions
 
 
-class TabPFN3RowEncoder(TabPFNRowEncoder):
+class TabPFNV3RowEncoder(TabPFNRowEncoder):
     def _preprocess_raw(
         self,
         x_RiBC: torch.Tensor,

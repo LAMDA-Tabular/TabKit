@@ -18,7 +18,6 @@ def run_metadata(benchmark, model, datasets, *, subset, protocol, backend="nativ
 
     from tabkit import __version__
     from tabkit.catalog import canonical_name
-    from tabkit.inference.profiles import DEFAULT_PROFILE
 
     try:
         model = canonical_name(model)
@@ -28,7 +27,6 @@ def run_metadata(benchmark, model, datasets, *, subset, protocol, backend="nativ
         "benchmark": benchmark,
         "model": model,
         "backend": backend,
-        "profile": DEFAULT_PROFILE if backend == "native" else "official",
         "subset": subset,
         "evaluation_protocol": protocol,
         "datasets": list(datasets),

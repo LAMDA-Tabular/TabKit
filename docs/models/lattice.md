@@ -1,6 +1,8 @@
 # Lattice and Lattice-tiny in TabKit
 
-Both Lattice variants handle classification and regression. They embed cell values using Fourier features, then mix information within columns and rows. `Lattice-tiny` uses four ensemble members by default and `Lattice` uses eight.
+This guide covers Lattice 1.0. For `Lattice-1.1-Small` and `Lattice-1.1-Tiny`, see the [Lattice 1.1 model card](../model-cards/lattice-1.1.md).
+
+Both 1.0 variants handle classification and regression. They embed cell values using Fourier features, then mix information within columns and rows. `Lattice-tiny` uses four ensemble members by default and `Lattice` uses eight.
 
 ## Compare probabilities on the same rows
 

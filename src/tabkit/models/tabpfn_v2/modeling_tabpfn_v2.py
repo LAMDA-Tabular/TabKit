@@ -13,7 +13,7 @@ from . import network
 from .configuration_tabpfn_v2 import TabPFNV2Config
 
 
-class TabPFNV2Model(TabPFNBackbone):
+class TabPFNV2Backbone(TabPFNBackbone):
     component_paths = {
         "feature_encoder": "network.feature_group_embedder",
         "head": "network.output_projection",
@@ -137,7 +137,7 @@ class TabPFNV2Model(TabPFNBackbone):
         return model
 
 
-class _TabPFNV2Head(TabPFNTaskMixin, TabPFNV2Model):
+class _TabPFNV2Head(TabPFNTaskMixin, TabPFNV2Backbone):
     row_embedding_site = ("network.output_projection", 0)
     row_embeddings_batch_first = False
     icl_layer_path = "network.blocks"

@@ -5,10 +5,10 @@ from torch import nn
 from .._tabdpt_shared.checkpoint import read_checkpoint
 from .._tabdpt_shared.modeling import StackedTabDPTBackbone
 from .._tabdpt_shared.v2_layers import StackedTabDPTNetwork, scalar_encoders
-from .configuration_tabdpt_v1_3 import NETWORK_DEFAULTS, TabDPTv13Config
+from .configuration_tabdpt_v1_3 import NETWORK_DEFAULTS, TabDPTV13Config
 
 
-class TabDPTv13Network(StackedTabDPTNetwork):
+class TabDPTV13Network(StackedTabDPTNetwork):
     def _init_target_encoders(self, width):
         self.cls_y_encoders = nn.ModuleList(
             nn.Embedding(self.n_out, width) for _ in range(self.nlayers)
@@ -21,8 +21,8 @@ class TabDPTv13Network(StackedTabDPTNetwork):
         return y.unsqueeze(-1), self.reg_y_encoders
 
 
-class TabDPTv13Backbone(StackedTabDPTBackbone):
-    config_class = TabDPTv13Config
+class TabDPTV13Backbone(StackedTabDPTBackbone):
+    config_class = TabDPTV13Config
     supports_distribution = True
 
     @staticmethod
@@ -31,7 +31,7 @@ class TabDPTv13Backbone(StackedTabDPTBackbone):
 
     @staticmethod
     def build_network(config):
-        return TabDPTv13Network(config, NETWORK_DEFAULTS)
+        return TabDPTV13Network(config, NETWORK_DEFAULTS)
 
     def table_backend(self, **options):
         from .recipe import make_recipe
@@ -39,9 +39,9 @@ class TabDPTv13Backbone(StackedTabDPTBackbone):
         return make_recipe(self.config, self.network, **options)
 
 
-class TabDPTv13ForTabClassification(TabDPTv13Backbone):
+class TabDPTV13ForTabClassification(TabDPTV13Backbone):
     task = "classification"
 
 
-class TabDPTv13ForTabRegression(TabDPTv13Backbone):
+class TabDPTV13ForTabRegression(TabDPTV13Backbone):
     task = "regression"

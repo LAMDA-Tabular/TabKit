@@ -420,10 +420,7 @@ def test_experiment_yaml_and_overrides(arena_model, selection):
     assert hp["attention_backend"] == selection
     assert hp["weights"] == {"local_files_only": True}
     assert hp["forward_numerics"] == "tabicl"
-    assert (
-        "default" in method["name"]
-        and "default" in hp["ag_args"]["name_suffix"]
-    )
+    assert "TabICLv2" in method["name"] and "TabICLv2" in hp["ag_args"]["name_suffix"]
     assert hp["preprocessing"]["transforms"] == ["identity"]
     assert hp["postprocessing"]["temperature"] == 1.25
     assert hp["member_batch_size"] == 2 and hp["ag_args_fit"]["max_batch_size"] == 10
@@ -432,8 +429,6 @@ def test_experiment_yaml_and_overrides(arena_model, selection):
 
 def test_operator_overrides_are_native_only(arena_model):
     assert arena_model("Kumo-Small", backend="official") == "Kumo-Tabular-Small"
-    with pytest.raises(ValueError, match="official"):
-        arena_model("Kumo-Small", profile="default", backend="official")
     for name, key in [("Kumo-Small", "rmsnorm_backend"), ("Inpriora", "swiglu_backend")]:
         override = {key: "torch"}
         with pytest.raises(ValueError, match="official"):

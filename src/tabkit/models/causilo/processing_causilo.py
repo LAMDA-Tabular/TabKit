@@ -6,13 +6,13 @@ import numpy as np
 import torch
 from torch.utils._pytree import register_dataclass
 
-from .._causilo.modeling import CausiloTable
-from .._causilo.tensor_query import classify, encode_columns, normalize, regression_means, restore
+from .._causilo_shared.modeling import CausiloTable
+from .._causilo_shared.tensor_query import classify, encode_columns, normalize, regression_means, restore
 from ...modeling_outputs import fitted_tensor_output
 from ...member_cache import MemberBatchCache, iter_member_batches
 from ...preprocessing.ensemble import member_ranges
 from .data.dataset import PreparedDataset
-from .._causilo.ecoc import ECOCCodec
+from .._causilo_shared.ecoc import ECOCCodec
 from .execution.batched import BatchItem, batched_predictions, pack_cache
 from .execution.runner import ModelCache, ModelRunner
 from .nn.cache import BlockCache

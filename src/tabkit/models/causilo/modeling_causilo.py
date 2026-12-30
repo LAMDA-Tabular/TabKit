@@ -1,7 +1,7 @@
 """Causilo 1.0 column, row and prediction transformer."""
 
 from ...modeling_outputs import FeatureSite
-from .._causilo.modeling import CausiloTaskHead
+from .._causilo_shared.modeling import CausiloTaskHead
 from .configuration_causilo import CausiloConfig
 from .execution.runner import ModelRunner
 from .model import Model, ModelConfig

@@ -1,4 +1,4 @@
-from .._causilo.estimator import CausiloEstimator
+from .._causilo_shared.estimator import CausiloEstimator
 
 
 class CausiloModel(CausiloEstimator):

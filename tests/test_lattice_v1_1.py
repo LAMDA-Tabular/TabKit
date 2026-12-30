@@ -141,7 +141,7 @@ def test_versioned_checkpoint(tmp_path, monkeypatch, name, repo, task, filename)
 
 
 def test_local_checkpoint_validation(tmp_path):
-    loader = tk.Lattice11ForTabClassification.from_native_checkpoint
+    loader = tk.LatticeV11ForTabClassification.from_native_checkpoint
     path = tmp_path / "cls.ckpt"
     torch.save({"model_impl": "other"}, path)
     with pytest.raises(ValueError, match="Lattice 1.1"):
@@ -151,7 +151,7 @@ def test_local_checkpoint_validation(tmp_path):
     with pytest.raises(ValueError, match="task"):
         loader(path)
     with pytest.raises(ValueError, match="size"):
-        tk.Lattice11ForTabRegression.from_native_checkpoint(path, size="small")
+        tk.LatticeV11ForTabRegression.from_native_checkpoint(path, size="small")
 
 
 @pytest.mark.parametrize("task", ["classification", "regression"])

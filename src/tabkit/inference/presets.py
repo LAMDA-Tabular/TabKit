@@ -16,7 +16,10 @@ from ..weights import Checkpoint, HubWeights
 
 @dataclass(frozen=True, kw_only=True)
 class InferencePreset:
-    """Attach one preset to a registered native variant, independently of TabArena."""
+    """Checkpoint access, runtime capabilities and shape-dependent sizing for a variant.
+
+    The inference profile owns its ensemble size and task or row schedules.
+    """
 
     checkpoint: Callable[[str, str | Path | HubWeights | None], str | Path] = Checkpoint()
     # "numeric" allows dense numerical tables. "common" enables mixed tensors
@@ -31,11 +34,8 @@ class InferencePreset:
     readonly_context_modules: Callable[[dict], tuple[str, ...]] | None = None
     # The fold stores all fitted data outside its network and can reuse a private tree.
     reuse_validation_network: bool = False
-    num_estimators: int = 1
-    regression_num_estimators: int | None = None
     checkpoint_num_estimators: Callable[[str | Path], int] | None = None
     num_estimators_for_features: Callable[[str, int], int] | None = None
-    num_estimators_for_rows: Callable[[int], int] | None = None
     member_batch_for_shape: Callable[[int, int, int], int] | None = None
     cache_validation: bool = False
     fit_offload: bool = False
@@ -115,6 +115,14 @@ class InferencePreset:
             raise ValueError(
                 f"{name} supports cache policies {self.cache_devices}, got {device!r}"
             )
+
+    def check_member_policy(self, name, policy):
+        """Check a dynamic count before opening the checkpoint or fitting a table."""
+        if policy == "auto" and self.num_estimators_for_features is not None:
+            return
+        if policy == "checkpoint" and self.checkpoint_num_estimators is not None:
+            return
+        raise ValueError(f"{name} cannot resolve num_estimators={policy!r}")
 
 
 def task_setting(value, task, *, rows=None):

@@ -4,7 +4,7 @@ TabKit supports TabPFN v2, 2.5, 2.6, 3, 3.5 and 3.5 Fast. The two 3.5 variants e
 
 ## Run TabPFN-3.5-Fast with local weights
 
-Install `python -m pip install 'tfmkit[tabpfn-3-5]'`. Obtain the checkpoint from [Prior Labs](https://huggingface.co/Prior-Labs/tabpfn_3_5) and set `TABPFN_MODEL_CACHE_DIR` to the directory containing the file. For authenticated downloads through the optional downloader, install `tfmkit[tabpfn-3-5,tabpfn]`.
+Install `python -m pip install 'tfmkit[tabpfn-v3-5]'`. Obtain the checkpoint from [Prior Labs](https://huggingface.co/Prior-Labs/tabpfn_3_5) and set `TABPFN_MODEL_CACHE_DIR` to the directory containing the file. For authenticated downloads through the optional downloader, install `tfmkit[tabpfn-v3-5,tabpfn]`.
 
 ```python
 import os

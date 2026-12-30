@@ -57,7 +57,6 @@ def serving_batch_sizing(head, shape, classes, device):
 def preset(size):
     return InferencePreset(
         checkpoint=partial(checkpoint, size=size),
-        num_estimators=4 if size == "tiny" else 8,
         member_batch_size=8,
         reuse_validation_network=True,
         independent_queries=True,

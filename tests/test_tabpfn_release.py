@@ -54,7 +54,7 @@ def test_shared_member_rows_keep_fp64_selection_and_hash_across_blocks(monkeypat
     from tabkit.models._tabpfn_shared.official_recipe.members import (
         TabEncoder,
     )
-    from tabkit.models.tabpfn_v3_5.processing_tabpfn_v3_5 import TabPFN35Member
+    from tabkit.models.tabpfn_v3_5.processing_tabpfn_v3_5 import TabPFNV35Member
 
     frame = pd.DataFrame(
         {
@@ -76,14 +76,14 @@ def test_shared_member_rows_keep_fp64_selection_and_hash_across_blocks(monkeypat
         OUTLIER_REMOVAL_STD=None,
     )
     encoder = TabEncoder(config, [1])
-    train = encoder.fit_transform(frame, use_float32=TabPFN35Member.use_float32)
+    train = encoder.fit_transform(frame, use_float32=TabPFNV35Member.use_float32)
     assert train.dtype == np.float32
     assert np.ptp(train[:, 0]) == 0
     np.testing.assert_array_equal(encoder.nonconstant, [True, True, False])
     typed = TabEncoder(config, [1])
     with tk.record_inference() as trace:
         tensor_train = typed.fit_transform(
-            tk.TabTensor.from_pandas(frame), use_float32=TabPFN35Member.use_float32
+            tk.TabTensor.from_pandas(frame), use_float32=TabPFNV35Member.use_float32
         )
     assert trace.table_conversions["cpu->series"] == 1  # Only the declared category.
     np.testing.assert_array_equal(tensor_train, train)
@@ -96,7 +96,7 @@ def test_shared_member_rows_keep_fp64_selection_and_hash_across_blocks(monkeypat
     np.testing.assert_array_equal(codes[:, 0], [0, 1, 2])
     np.testing.assert_array_equal(labels.transform(ids + 1)[:, 0], [1, 2, -1])
 
-    member = TabPFN35Member(7, np.arange(3), np.arange(2), None, {})
+    member = TabPFNV35Member(7, np.arange(3), np.arange(2), None, {})
     member.fit(
         train,
         np.arange(4) % 2,
@@ -498,7 +498,7 @@ def test_icl_backend_receives_context_only_and_replays_quantized_cache(
         quantized = _unpack(_pack(cache), type(cache)).kv[0]
         expected, _ = layer(x[:, 7:], 0, cached_kv=quantized)
         cfg = tk.AutoConfig.for_model(
-            version, attention_backend={"icl": "test_pfn"}, attention_chunk_size=2
+            version, interface="native", attention_backend={"icl": "test_pfn"}, attention_chunk_size=2
         )
         layer.configure_dispatch(cfg)
         # A custom kernel must still see the stored head count when native SDPA
@@ -547,7 +547,7 @@ def test_tabpfn35_calibrates_post_ssmax_support_and_replays_its_scale(monkeypatc
     expected = attention.support_query_scale(
         layer.softmax_scaling_layer(q, n), n, row_dim=1
     )
-    layer.configure_dispatch(tk.TabPFN35Config(attention_backend="inspect_calibration"))
+    layer.configure_dispatch(tk.TabPFNV35Config(attention_backend="inspect_calibration"))
     joint, _ = layer(x, n)
     _, support = layer(x[:, :n], n, return_kv=True)
     torch.testing.assert_close(joint, reference)
@@ -573,7 +573,7 @@ def test_tabpfn35_calibrates_post_ssmax_support_and_replays_its_scale(monkeypatc
             torch.testing.assert_close(replay, reference[:, n : n + 2])
     # CPU inference and older caches without calibration follow the family SDPA path.
     layer.configure_dispatch(
-        tk.TabPFN35Config(attention_backend="fp8", fp8_min_context=1)
+        tk.TabPFNV35Config(attention_backend="fp8", fp8_min_context=1)
     )
     with attention.record_attention_backends() as calls:
         fallback, _ = layer(x[:, n:], 0, cached_kv=dense)
@@ -604,7 +604,7 @@ def test_tabpfn_build_and_replay_use_the_same_rounded_kv(test_heads, fmt, versio
     layer = cls(32, 4, 8, num_kv_heads_test=test_heads, **norm).eval()
     layer.out_projection.weight.copy_(torch.eye(32))
     layer.configure_dispatch(
-        tk.AutoConfig.for_model(version, attention_backend="fp8" if is_35 else "native")
+        tk.AutoConfig.for_model(version, interface="native", attention_backend="fp8" if is_35 else "native")
     )
     x = torch.randn(2, 13, 32)
     n = 9
@@ -709,7 +709,7 @@ def test_tabpfn_fp8_joint_and_packed_replay_on_cuda(version):
     )
     layer.out_projection.weight.copy_(torch.eye(128))
     layer.configure_dispatch(
-        tk.AutoConfig.for_model(version, attention_backend="fp8", fp8_min_context=1)
+        tk.AutoConfig.for_model(version, interface="native", attention_backend="fp8", fp8_min_context=1)
     )
     with attention.record_attention_backends() as calls:
         joint, entry = layer(x, n, return_kv=True)

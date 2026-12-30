@@ -25,4 +25,4 @@ print(model.predict_proba(X[200:220]).shape)  # (20, 10)
 
 TabKit reuses encoded support when queries share it. A query-dependent selection of training rows can limit reuse. First-generation regression decodes queries jointly, so splitting them into independent calls can change the result. See [batching](../runtime.md#batching) and the [timing tutorial](../../examples/notebooks/benchmark_tfms.ipynb).
 
-[TabKit network](../../src/tabkit/models/lightpfn_2/modeling_lightpfn_2.py) · [Upstream code](https://github.com/GioOtto/LightPFN) · [Weights](https://huggingface.co/ueuegio/LightPFN) · [LightPFN-2 paper](https://github.com/GioOtto/LightPFN/blob/main/paper/LightPFN2_paper.pdf)
+[TabKit network](../../src/tabkit/models/lightpfn_v2/modeling_lightpfn_v2.py) · [Upstream code](https://github.com/GioOtto/LightPFN) · [Weights](https://huggingface.co/ueuegio/LightPFN) · [LightPFN-2 paper](https://github.com/GioOtto/LightPFN/blob/main/paper/LightPFN2_paper.pdf)

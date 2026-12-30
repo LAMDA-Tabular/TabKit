@@ -33,8 +33,8 @@ def test_builtin_discovery_imports_only_the_requested_network():
             tk.AutoModel.from_name(name)
         assert not networks()
         assert len(tk.__all__) == len(set(tk.__all__))
-        from tabkit.models.kumo import KumoModel
-        assert tk.KumoModel is KumoModel
+        from tabkit.models.kumo import KumoBackbone
+        assert tk.KumoBackbone is KumoBackbone
         assert networks() == {"tabkit.models.kumo.modeling_kumo"}
     """)
     subprocess.run([sys.executable, "-c", code], check=True)
@@ -43,6 +43,10 @@ def test_builtin_discovery_imports_only_the_requested_network():
 def test_catalog_cli(capsys):
     from tabkit.__main__ import main
 
+    with pytest.raises(SystemExit) as done:
+        main(["--version"])
+    assert done.value.code == 0
+    assert capsys.readouterr().out.strip() == f"tabkit {tk.__version__}"
     main(["list-models"])
     assert capsys.readouterr().out.splitlines() == tk.list_models()
     main(["list-models", "--task", "regression", "--interface", "native"])
@@ -104,7 +108,7 @@ def test_tensor_query_recipe_keeps_member_and_processing_choices():
     selected.build().check_capabilities("tensor_query", strict=True)
 
 
-def test_catalog_imports_and_task_dispatch():
+def test_catalog_imports_and_task_dispatch(tmp_path):
     from sklearn.base import clone, is_classifier
     from torch.nn import Module
 
@@ -116,9 +120,9 @@ def test_catalog_imports_and_task_dispatch():
         "classification": tk.AutoModelForTabClassification,
         "regression": tk.AutoModelForTabRegression,
     }
-    listed = {task: set(tk.list_models(task)) for task in factories}
+    listed = {task: tk.list_models(task) for task in factories}
     for task in factories:
-        assert listed[task] == set(tk.list_models(task, interface="native"))
+        assert listed[task] == tk.list_models(task, interface="native")
     for name in names:
         info = tk.model_info(name)
         json.dumps(info, allow_nan=False)
@@ -127,8 +131,12 @@ def test_catalog_imports_and_task_dispatch():
         module = family.config.model_type
         config = tk.AutoConfig.for_model(name, interface="native")
         assert isinstance(config, tk.TabConfig)
-        assert config == tk.AutoConfig.for_model(module, **native["config_defaults"])
-        assert isinstance(tk.AutoConfig.for_model(name), tk.TabEstimatorConfig)
+        assert config == tk.AutoConfig.for_model(module, task=None, interface="native", **native["config_defaults"])
+        estimator_config = tk.AutoConfig.for_model(name)
+        assert isinstance(estimator_config, tk.TabEstimatorConfig)
+        assert estimator_config == tk.AutoConfig.for_model(name.lower(), task=None)
+        assert estimator_config.name == name
+        assert family.backbone.__name__ == family.config.__name__.removesuffix("Config") + "Backbone"
         package = import_module(f"tabkit.models.{module}")
         assert family.config.__module__ == f"{package.__name__}.configuration_{module}"
         for cls in (family.config, family.backbone, family.classification, family.regression):
@@ -152,22 +160,43 @@ def test_catalog_imports_and_task_dispatch():
             assert getattr(tk, f"{prefix}ForTab{task.title()}") is getattr(family, task)
             model = factory.from_name(name)
             assert type(model) is model_type and isinstance(model, tk.NativeTabEstimator)
-            assert model.options["profile"] == "default" and model.options["model_name"] == name
+            assert model.options["model_name"] == model.model_name == name
+            for interface in ("estimator", "native"):
+                cfg = tk.AutoConfig.for_model(name, interface=interface, task=task)
+                cfg.save_pretrained(tmp_path)
+                assert tk.AutoConfig.from_pretrained(tmp_path) == cfg
             other = clone(model)
             assert other.get_params() == model.get_params()
             assert is_classifier(other) == (task == "classification")
     assert tk.model_info("tab_icl_v2") == tk.model_info("TabICLv2")
     assert tk.model_info("Kumo-Small") == tk.model_info("kumo")
     assert tk.model_info("Kumo-Large") == tk.model_info("Kumo-Tabular")
+    assert tk.model_info("LimiX-2") == tk.model_info("LimiX-2-1016")
+
+
+def test_saved_architecture_ids_are_exact_even_when_they_match_a_catalog_alias(tmp_path):
+    from safetensors.torch import save_file
+
+    payload = json.dumps({"model_type": "lightpfn_2"})
+    (tmp_path / "config.json").write_text(payload)
+    (tmp_path / "architecture.json").write_text(payload)
+    with pytest.raises(ValueError, match="Unknown architecture"):
+        tk.AutoConfig.from_pretrained(tmp_path)
+    with pytest.raises(ValueError, match="Unknown architecture"):
+        tk.TabArchitectureConfig.from_pretrained(tmp_path)
+    save_file({}, tmp_path / "model.safetensors", metadata={"config": payload})
+    with pytest.raises(ValueError, match="Unknown architecture"):
+        tk.AutoConfig.from_pretrained(tmp_path)
 
 
 def test_kumo_variants_bind_their_own_size():
     for size, members in (("small", 8), ("medium", 8), ("large", 16)):
         name = f"Kumo-{size}"
         preset = tk.inference_preset(name)
+        assert tk.AutoConfig.for_model(name).name == tk.model_info(name)["name"]
         assert tk.model_info(name)["native"]["config_defaults"] == {"size": size}
         assert preset is tk.inference_preset(f"Kumo-Tabular-{size}")
-        assert preset.num_estimators == members
+        assert tk.resolve_inference_profile(name)["num_estimators"] == members
         assert preset.checkpoint("regression", "local").as_posix() == f"local/{size}/regressor.pt"
     with pytest.raises(ValueError, match="requires size"):
         tk.AutoConfig.for_model("Kumo-Medium", interface="native", size="large")
@@ -243,7 +272,7 @@ def test_each_documented_model_has_its_own_package():
     for row in contents.splitlines():
         if not row.startswith("|") or "/estimator.py)" not in row:
             continue
-        names_cell, modeling_cell, _, _, install_cell = row.split("|")[1:6]
+        names_cell, modeling_cell, estimator_cell, _, install_cell = row.split("|")[1:6]
         names = [name.strip() for name in names_cell.split(",")]
         install_extras = {extra.strip() for extra in install_cell.split(",")}
         module = tk.model_info(names[0])["module"]
@@ -253,6 +282,7 @@ def test_each_documented_model_has_its_own_package():
         for name in names:
             info = tk.model_info(name)
             assert info["module"] == module
+            assert f"[{info['class']}]" in estimator_cell
             if info["extra"]:
                 assert info["extra"] in extras, name
                 assert info["extra"] in install_extras, name

@@ -644,7 +644,7 @@ def test_member_grid_uses_actual_quantiles_and_rejects_incompatible_batches():
     from types import SimpleNamespace
 
     from tabkit.callbacks import collect_members, forward_phase, observe_members
-    from tabkit.models.causilo_1_5.execution.outputs import MEAN_LEVELS, _average_members
+    from tabkit.models.causilo_v1_5.execution.outputs import MEAN_LEVELS, _average_members
 
     def collect(change_levels):
         with forward_phase("test", head=SimpleNamespace(task="regression")):

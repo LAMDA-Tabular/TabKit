@@ -23,7 +23,6 @@ def preset(size):
     return InferencePreset(
         tensor_input=True,
         checkpoint=partial(checkpoint, size=size),
-        num_estimators=8,
         cache_devices=("device", "cpu", "cpu_members"),
         max_context_rows=100_000,
     )

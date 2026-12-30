@@ -1,4 +1,4 @@
-# Adapted from LightPFN 2.0.1 (Apache-2.0); see lightpfn_2/NOTICE.
+# Adapted from LightPFN 2.0.1 (Apache-2.0); see lightpfn_v2/NOTICE.
 """Shared inference-only fp16 views of the projections that inference autocast runs in float16.
 
 Source parameters remain fp32 for retries. In-place mutation of fitted weights is unsupported;

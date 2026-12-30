@@ -50,8 +50,9 @@ Trace a prediction from `tk.AutoModel.from_name` through the estimator's `fit` a
 ## Adding a model
 
 1. Follow the [integration guide](docs/native-model-adaptation.md). Reuse a family for a new size or checkpoint. Give distinct generations separate directories. See [Kumo](src/tabkit/models/kumo/) for multiple sizes and [the registration example](examples/templates/add_model.py) for an external model.
+   Match the directory, `model_type` and file suffixes. Write versions as `_v1_5` in modules and `V15` in Python class names. Use `Backbone` for the network and `Model` for the table estimator. Put code shared across generations in `_<family>_shared/`.
 2. Define the `TabModel` backbone and task heads in `modeling_<family>.py`. Implement the forward in PyTorch independently of upstream SDKs. Put dimensions in `configuration_<family>.py`, family processing in `processing_<family>.py` and checkpoint metadata in `inference.py`. Inherit the shared `NativeTabEstimator` lifecycle in `estimator.py`.
-3. Register names, tasks and defaults. Keep model dependencies in [optional extras](pyproject.toml). Check packaged resources and lazy imports. Preserve [upstream notices](CONTRIBUTING.md#licensing-and-attribution) and document checkpoint terms separately. Update the [catalog](docs/models.md) and [README model list](README.md#supported-models).
+3. Register the canonical name, aliases and tasks. Declare ensemble size and task or row schedules in [profiles.json](src/tabkit/inference/profiles.json). Share an [installation extra](pyproject.toml) across sizes. Check packaged resources and lazy imports. Preserve [upstream notices](CONTRIBUTING.md#licensing-and-attribution) and document checkpoint terms separately. Update the [catalog](docs/models.md) and [README model list](README.md#supported-models).
 4. Verify each supported task and size with released weights. Advertise only tested capabilities. Include a [model card](docs/model-cards/TEMPLATE.md) and [TabArena-Lite results](docs/native-model-adaptation.md#evaluate-a-model) in the model PR. BeyondArena Lite results are optional.
 
 ## Tests and benchmarks

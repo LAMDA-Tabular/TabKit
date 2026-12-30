@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from . import list_models, load_plugin, model_info
+from . import __version__, list_models, load_plugin, model_info
 
 _TEMPLATES = {"deepnw": "tabkit_deepnw", "gated-kumo": "gated_kumo"}
 _SUITES = ("tabarena-lite", "tabarena-full", "beyondarena-quickstart", "beyondarena-lite", "talent")
@@ -58,6 +58,7 @@ def _benchmark(parser, suite, remaining):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="tabkit", allow_abbrev=False)
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     catalog = commands.add_parser("list-models", help="List available models")
     catalog.add_argument("--task", choices=("classification", "regression"))

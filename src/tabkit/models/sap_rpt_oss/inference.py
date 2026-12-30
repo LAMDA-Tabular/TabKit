@@ -38,4 +38,4 @@ def network_state(path):
 
 
 def preset():
-    return InferencePreset(checkpoint=checkpoint, num_estimators=8, cache_devices=("device", "cpu", "cpu_members"))
+    return InferencePreset(checkpoint=checkpoint, cache_devices=("device", "cpu", "cpu_members"))

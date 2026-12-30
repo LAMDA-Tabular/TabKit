@@ -120,8 +120,6 @@ def preset(size):
         checkpoint=partial(checkpoint, size=size),
         checkpoint_sidecars=("config.json",),
         reuse_validation_network=True,
-        num_estimators=8 if size == "seldon" else 4,
-        regression_num_estimators=4,
         member_batch_size="auto",
         member_batch_for_shape=release_member_batch,
         independent_queries=True,

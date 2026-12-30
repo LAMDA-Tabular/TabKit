@@ -1,10 +1,10 @@
 # EXAONE-Tabular-1.5
 
-LG AI Research's EXAONE Tabular 1.5 predicts classes and continuous targets from labeled rows. TabKit implements the [network](../../src/tabkit/models/exaone_tabular_1_5/modeling_exaone_tabular_1_5.py) in PyTorch and loads the Base checkpoints directly. The earlier generation remains available as `EXAONE-Tabular`.
+LG AI Research's EXAONE Tabular 1.5 predicts classes and continuous targets from labeled rows. TabKit implements the [network](../../src/tabkit/models/exaone_tabular_v1_5/modeling_exaone_tabular_v1_5.py) in PyTorch and loads the Base checkpoints directly. The earlier generation remains available as `EXAONE-Tabular`.
 
 ## Model and weights
 
-The [upstream source](https://github.com/LGAI-Research/EXAONE-Tabular/tree/4e9b5fba73cf1bd3832cb93a9552b46a3448921a) and [model weights](https://huggingface.co/LG-AI-Research/EXAONE-Tabular/tree/cc9242c2aaec27ebe0aea5cf6016260bd4e976a3/v1.5) have separate terms. See the [code notice](../../src/tabkit/models/exaone_tabular_1_5/NOTICE) and the publisher's **EXAONE AI Model License Agreement 1.2 - NC** for the non-commercial checkpoints.
+The [upstream source](https://github.com/LGAI-Research/EXAONE-Tabular/tree/4e9b5fba73cf1bd3832cb93a9552b46a3448921a) and [model weights](https://huggingface.co/LG-AI-Research/EXAONE-Tabular/tree/cc9242c2aaec27ebe0aea5cf6016260bd4e976a3/v1.5) have separate terms. See the [code notice](../../src/tabkit/models/exaone_tabular_v1_5/NOTICE) and the publisher's **EXAONE AI Model License Agreement 1.2 - NC** for the non-commercial checkpoints.
 
 | Task | Parameters | File under `v1.5/` at revision `cc9242c2aaec27ebe0aea5cf6016260bd4e976a3` |
 |---|---:|---|

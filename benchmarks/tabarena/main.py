@@ -35,7 +35,6 @@ from benchmarks.tabarena.suites import (
     task_subset,
 )
 from tabkit import list_models, record_inference
-from tabkit.inference.profiles import PROFILE_NAMES
 
 
 def dataset_time_limit(value):
@@ -70,7 +69,6 @@ def argument_parser(*, suite=None):
     parser.add_argument("--backend", choices=("native", "official"), default="native")
     add_model_options(parser)
     parser.add_argument("--model-class", help="Custom NativeTabArenaModel subclass as module:Class")
-    parser.add_argument("--profile", choices=PROFILE_NAMES)
     parser.add_argument(
         "--no-cv", action="store_true", help="Skip inner validation and fit once per outer split in either arena"
     )

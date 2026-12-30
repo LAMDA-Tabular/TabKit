@@ -1,4 +1,4 @@
-# Adapted from Causilo 1.5 (Apache-2.0). See models/causilo_1_5/NOTICE.
+# Adapted from Causilo 1.5 (Apache-2.0). See models/causilo_v1_5/NOTICE.
 """Deterministic row budgets for individual ensemble members."""
 
 from __future__ import annotations

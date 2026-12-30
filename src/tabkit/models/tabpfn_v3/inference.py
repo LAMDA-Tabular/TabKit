@@ -46,7 +46,6 @@ def preset():
     return InferencePreset(
         tensor_input=True,
         checkpoint=checkpoint,
-        num_estimators=8,
         num_estimators_for_features=release_member_count,
         readonly_support_modules=readonly_support_modules,
         member_batch_size=1,

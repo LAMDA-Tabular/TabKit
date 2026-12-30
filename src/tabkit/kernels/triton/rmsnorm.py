@@ -196,7 +196,7 @@ def head_norm(x, weight, eps, *, rope, vectorized, sequence_dim, interleaved, fp
     return out
 
 
-# Folded RMSNorm adapted from LightPFN 2.0.1 (Apache-2.0). See models/lightpfn_2/NOTICE.
+# Folded RMSNorm adapted from LightPFN 2.0.1 (Apache-2.0). See models/lightpfn_v2/NOTICE.
 @triton.jit(do_not_specialize=["rows"])
 def _folded(x, out, update, rows, eps, batch_stride, row_stride,
             width: tl.constexpr, block: tl.constexpr):

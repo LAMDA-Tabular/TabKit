@@ -1,4 +1,4 @@
-# Adapted from Inpriora, Lattice and Causilo. See models/{inpriora,lattice,causilo_1_5}/NOTICE.
+# Adapted from Inpriora, Lattice and Causilo. See models/{inpriora,lattice,causilo_v1_5}/NOTICE.
 """One elementwise launch for split projections and both packed SwiGLU layouts."""
 
 import torch

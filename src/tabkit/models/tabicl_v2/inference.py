@@ -12,4 +12,4 @@ def checkpoint(task, root=None):
 
 
 def preset():
-    return release_preset(checkpoint, 8, reuse_validation_network=True)
+    return release_preset(checkpoint, reuse_validation_network=True)

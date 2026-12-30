@@ -5,8 +5,8 @@ import torch
 from ...context import PreparedContext
 from ...modeling_utils import OptionalCacheMixin
 from ...nn._backends import with_fused_kernels
-from ..kumo.modeling_kumo import KumoHeadMixin, KumoModel, KumoNetwork
-from .configuration_lattice_v1_1 import NATIVE_CLASSES, Lattice11Config
+from ..kumo.modeling_kumo import KumoHeadMixin, KumoBackbone, KumoNetwork
+from .configuration_lattice_v1_1 import NATIVE_CLASSES, LatticeV11Config
 from .layers import LatticeICL, LatticeRows
 
 
@@ -47,7 +47,7 @@ def dense_class_probabilities(rows, labels, *, num_classes, max_classes, predict
     return torch.cat(children, dim=-1)
 
 
-class Lattice11Network(KumoNetwork):
+class LatticeV11Network(KumoNetwork):
     row_encoder_class = LatticeRows
     icl_predictor_class = LatticeICL
     fused_backend = "torch"
@@ -82,9 +82,9 @@ def _network_key(key):
     return key
 
 
-class Lattice11Backbone(KumoModel):
-    config_class = Lattice11Config
-    network_class = Lattice11Network
+class LatticeV11Backbone(KumoBackbone):
+    config_class = LatticeV11Config
+    network_class = LatticeV11Network
 
     @classmethod
     def from_native_checkpoint(cls, path, *, size=None, **options):
@@ -100,7 +100,7 @@ class Lattice11Backbone(KumoModel):
         return cls._from_network_state(config, weights, assign=True)
 
 
-class _Lattice11Head(OptionalCacheMixin, KumoHeadMixin, Lattice11Backbone):
+class _LatticeV11Head(OptionalCacheMixin, KumoHeadMixin, LatticeV11Backbone):
     # Only expose capabilities provided by the 1.1 context and row encoder.
     supports_member_scores = False
     can_capture_support = False
@@ -118,18 +118,18 @@ class _Lattice11Head(OptionalCacheMixin, KumoHeadMixin, Lattice11Backbone):
         self, x, y, *, categorical_columns=None, cache=True, stream_from_cpu=False,
         cache_content="auto",
     ):
-        from .processing_lattice_v1_1 import Lattice11Context, shared_context
+        from .processing_lattice_v1_1 import LatticeV11Context, shared_context
 
         self._cache_content(cache_content)
-        factory = Lattice11Context if self.config.preprocessing is None else shared_context
+        factory = LatticeV11Context if self.config.preprocessing is None else shared_context
         state = factory(self, x, y, categorical_columns, cache, stream_from_cpu)
         kind = "kv" if state.cache is not None else "support"
         return PreparedContext(state, kind=kind, rows=len(x), owner=self)
 
 
-class Lattice11ForTabClassification(_Lattice11Head):
+class LatticeV11ForTabClassification(_LatticeV11Head):
     task = "classification"
 
 
-class Lattice11ForTabRegression(_Lattice11Head):
+class LatticeV11ForTabRegression(_LatticeV11Head):
     task = "regression"

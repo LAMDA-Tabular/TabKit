@@ -87,7 +87,7 @@ def test_registered_processing_config_and_guardrails(processing_hooks, tmp_path)
     assert tk.LatticeConfig(task="regression", postprocessing=opts).postprocessing.trim_fraction == 0
     for name in ("TabFM", "Nori", "TabH2O", "Causilo-1.5", "LightPFN-2", "TabDPT-1.3"):
         assert not tk.model_info(name)["native"]["member_reducer_requires_preprocessing"]
-    native = tk.LightPFN2Config(task="regression", postprocessing=opts)
+    native = tk.LightPFNV2Config(task="regression", postprocessing=opts)
     assert native.preprocessing is None and native.postprocessing.member_reducer == "first"
     config = tk.AutoConfig.for_model(
         "LightPFN-2", task="regression", interface="estimator",
@@ -327,14 +327,14 @@ def test_partial_output_policy_preserves_release_and_checkpoint_defaults(tmp_pat
     cfg.save_pretrained(tmp_path)
     assert tk.AutoConfig.from_pretrained(tmp_path).options["postprocessing"] == sparse
     assert not tk.LightPFNConfig(postprocessing=sparse).postprocessing.average_logits
-    assert tk.LightPFN2Config(postprocessing=sparse).postprocessing.average_logits
+    assert tk.LightPFNV2Config(postprocessing=sparse).postprocessing.average_logits
     assert tk.TabICLV2Config(postprocessing={"average_logits": False}).postprocessing.temperature == 0.9
-    config = tk.TabPFN3Config(
+    config = tk.TabPFNV3Config(
         inference_config={"SOFTMAX_TEMPERATURE": 0.73, "AVERAGE_BEFORE_SOFTMAX": False},
         postprocessing=sparse,
     )
     assert config.postprocessing == tk.PostprocessingConfig(temperature=1.7, average_logits=False)
-    common = tk.TabPFN3Config(
+    common = tk.TabPFNV3Config(
         inference_config=config.inference_config,
         preprocessing={"transforms": ("identity",)},
         postprocessing={"trim_fraction": 0.1},
@@ -346,7 +346,7 @@ def test_partial_output_policy_preserves_release_and_checkpoint_defaults(tmp_pat
 
 
 def test_lightpfn2_reduces_aligned_members_across_groups(processing_hooks, tmp_path):
-    from tabkit.models.lightpfn_2.layers.network import Config, LightPFN
+    from tabkit.models.lightpfn_v2.layers.network import Config, LightPFN
     from tiny_models import mixed_table, save_lightpfn_checkpoint
 
     tk.register_member_reducer("first", lambda group: group[0])
@@ -380,7 +380,7 @@ def test_lightpfn2_reduces_aligned_members_across_groups(processing_hooks, tmp_p
 
 def test_lightpfn_categorical_detection_preserves_release_policies():
     from tabkit.models.lightpfn.ensemble.classification import auto_categorical as v1
-    from tabkit.models.lightpfn_2.ensemble.classification import auto_categorical as v2
+    from tabkit.models.lightpfn_v2.ensemble.classification import auto_categorical as v2
 
     frame = pd.DataFrame({
         "finite": [0, 1, 0, 1],
@@ -395,7 +395,7 @@ def test_lightpfn_categorical_detection_preserves_release_policies():
 
 
 def test_lightpfn_typed_support_reuses_blocks_and_keeps_full_precision():
-    from tabkit.models.lightpfn_2.ensemble.classification import _encode_frame, _fit_frame
+    from tabkit.models.lightpfn_v2.ensemble.classification import _encode_frame, _fit_frame
 
     frame = pd.DataFrame({
         "id": np.arange(2**54, 2**54 + 4),

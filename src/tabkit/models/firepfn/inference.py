@@ -40,7 +40,7 @@ def serving_batch_sizing(head, shape, classes, device):
 
 def preset():
     return InferencePreset(
-        checkpoint=checkpoint, num_estimators=2, member_batch_size=2, query_batch_size=512,
+        checkpoint=checkpoint, member_batch_size=2, query_batch_size=512,
         fit_offload=True, reuse_validation_network=True, independent_queries=True,
         cache_devices=("device", "cpu", "cpu_members"),
         estimate_memory=estimate_memory, serving_batch_sizing=serving_batch_sizing,

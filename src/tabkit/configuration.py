@@ -400,21 +400,26 @@ class MemberwiseConfig(CacheTraversalMixin, TabProcessingConfig):
 class TabEstimatorConfig:
     """Constructor settings for a fitted-table model; weights live in its backend."""
 
+    model_type: ClassVar[str] = "table_estimator"
     name: str
     task: str
     options: dict = field(default_factory=dict)
 
     def __post_init__(self):
         from .auto import native_family
-        from .catalog import model_class
+        from .catalog import canonical_name, model_class
         from .estimator import NativeTabEstimator
+        from .weights import HubWeights
 
+        object.__setattr__(self, "name", canonical_name(self.name))
         estimator = model_class(self.name)
         if self.task not in estimator.tasks:
             raise ValueError(f"{self.name} does not support {self.task}")
         options = self.options.copy()
         if issubclass(estimator, NativeTabEstimator):
             options = estimator._normalize_options(options)
+            if isinstance(options.get("weights"), dict):
+                options["weights"] = HubWeights(**options["weights"])
         options = expand_processing(options, task=self.task)
         if options.get("context_selector") is not None:
             from .selection import selector_config
@@ -450,4 +455,4 @@ class TabEstimatorConfig:
         object.__setattr__(self, "options", options)
 
     def save_pretrained(self, directory):
-        _save_config(directory, "table_estimator", self)
+        _save_config(directory, self.model_type, self)

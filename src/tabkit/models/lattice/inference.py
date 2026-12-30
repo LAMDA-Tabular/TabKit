@@ -35,14 +35,12 @@ def serving_batch_sizing(head, shape, classes, device):
 
 
 def preset(size):
-    members = 4 if size == "tiny" else 8
     return InferencePreset(
         fit_offload=True,
         tensor_input=True,
         checkpoint=partial(checkpoint, size=size),
         readonly_support_modules=readonly_support_modules,
-        num_estimators=members,
-        member_batch_size=members,
+        member_batch_size=4 if size == "tiny" else 8,
         independent_queries=True,
         serving_batch_sizing=serving_batch_sizing,
         cache_devices=("device", "cpu", "cpu_members"),

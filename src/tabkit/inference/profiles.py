@@ -13,7 +13,7 @@ from ..nn._backends import FUSION_OPTIONS, operator_defaults
 from ..nn.attention import FP8_QUERY_SCALING, group_setting, resolve_kv_policy, uses_support_query_scale
 from ..processing_config import context_output_defaults, expand_processing
 from ..selection import selector_config
-from .presets import inference_preset
+from .presets import task_setting
 
 _PROFILE_OPTIONS = {
     "offload",
@@ -72,10 +72,6 @@ def _context_mode(recipe, phase):
     return mode
 
 
-DEFAULT_PROFILE = "default"
-PROFILE_NAMES = (DEFAULT_PROFILE,)
-
-
 def _validated_profile(name, recipe):
     unknown = recipe.keys() - _RECIPE_FIELDS
     for key in ("custom_processing", "alternate_forward"):
@@ -107,6 +103,22 @@ def _read_profiles():
 _EXECUTION, _RECIPES = _read_profiles()
 
 
+def _member_policy(preset):
+    """Default policy for extensions that do not supply a model recipe."""
+    if preset.checkpoint_num_estimators:
+        return "checkpoint"
+    if preset.num_estimators_for_features:
+        return "auto"
+    return 1
+
+
+def default_member_count(family, task, rows):
+    """Apply the same member schedule when loading a head directly."""
+    recipe = _RECIPES.get(family.catalog_name)
+    policy = recipe["num_estimators"] if recipe else _member_policy(family.inference)
+    return task_setting(policy, task, rows=rows)
+
+
 def register_inference_profile(name, *, base=None, **fields):
     """Register a default recipe for an external family or variant, once per process.
 
@@ -120,16 +132,9 @@ def register_inference_profile(name, *, base=None, **fields):
     if key in _RECIPES:
         raise ValueError(f"Already registered inference profile for {key!r}")
     preset = family.inference
-    count = preset.num_estimators
-    if preset.checkpoint_num_estimators:
-        count = "checkpoint"
-    elif preset.num_estimators_for_features:
-        count = "auto"
-    elif preset.regression_num_estimators is not None:
-        count = {"classification": count, "regression": preset.regression_num_estimators}
     defaults = {
         **_EXECUTION,
-        "num_estimators": count,
+        "num_estimators": _member_policy(preset),
         "member_batch_size": preset.member_batch_size,
         "query_batch_size": preset.query_batch_size,
     }
@@ -254,17 +259,13 @@ def profile_defaults(name, *, benchmark=False):
     return deepcopy(_profile_fields(family, benchmark=benchmark))
 
 
-def resolve_inference_profile(name, profile=DEFAULT_PROFILE, *, benchmark=False, **overrides):
+def resolve_inference_profile(name, *, benchmark=False, **overrides):
     """Resolve everyday or benchmark defaults before explicit user overrides."""
-    return resolve_from_defaults(name, profile, profile_defaults(name, benchmark=benchmark), overrides)
+    return resolve_from_defaults(name, profile_defaults(name, benchmark=benchmark), overrides)
 
 
-def resolve_from_defaults(name, profile, defaults, overrides):
+def resolve_from_defaults(name, defaults, overrides):
     """Resolve a fresh recipe. Shape/checkpoint-dependent sizes are resolved at fit."""
-    if profile != DEFAULT_PROFILE:
-        raise ValueError(
-            f"Unknown inference profile {profile!r}. Use {DEFAULT_PROFILE!r}"
-        )
     return _resolve(
         name,
         native_family(name),
@@ -382,15 +383,9 @@ def _resolve(name, family, recipe, overrides):
     ):
         recipe["context_options"]["batch_size"] = recipe["member_batch_size"]
     count = recipe.get("num_estimators")
-    if count in ("checkpoint", "auto"):
-        preset = inference_preset(name)
-        if not (
-            preset.checkpoint_num_estimators
-            if count == "checkpoint"
-            else preset.num_estimators_for_features
-        ):
-            raise ValueError(f"{name} cannot resolve {count!r} member count")
-        recipe["num_estimators"] = None
+    if isinstance(count, str):
+        # Keep the choice until load time. None would restore the variant's default.
+        family.inference.check_member_policy(name, count)
     elif isinstance(count, dict):
         tasks = {task for task in ("classification", "regression") if getattr(family, task, None)}
         if not tasks.issubset(count) or ("min_rows" in count) != ("at_or_above" in count):
@@ -453,7 +448,7 @@ def _resolve(name, family, recipe, overrides):
                 recipe["refit_context"],
             ):
                 raise ValueError(
-                    f"{name} profile {DEFAULT_PROFILE!r} does not build a KV cache"
+                    f"{name} does not build a KV cache"
                 )
     return recipe
 

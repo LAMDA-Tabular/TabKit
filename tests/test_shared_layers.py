@@ -345,7 +345,7 @@ def test_residual_norms_preserve_rounding_and_storage():
 
 
 def test_fused_kernels_are_scoped_to_the_current_model(monkeypatch):
-    from tabkit.models.lightpfn_2.layers import _triton_ops
+    from tabkit.models.lightpfn_v2.layers import _triton_ops
 
     monkeypatch.setattr(_triton_ops, "HAS_TRITON", True)
     monkeypatch.delenv("LIGHTPFN_FUSE_DISABLE", raising=False)
@@ -365,7 +365,7 @@ def test_shared_cuda_norm_and_gate_numerics():
     pytest.importorskip("triton")
     if torch.version.cuda is None or torch.cuda.get_device_capability() < (8, 0):
         pytest.skip("requires NVIDIA compute capability 8.0+")
-    from tabkit.models.causilo_1_5.nn.layers.feedforward import _bf16_gated_product
+    from tabkit.models.causilo_v1_5.nn.layers.feedforward import _bf16_gated_product
 
     x = torch.randn(37, 3, 128, device="cuda", dtype=torch.float16).transpose(0, 1)
     weight = torch.randn(128, device=x.device)

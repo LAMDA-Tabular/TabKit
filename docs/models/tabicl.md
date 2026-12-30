@@ -4,7 +4,7 @@ Choose `TabICLv2` for classification or regression. The first-generation `TabICL
 
 ## Estimate a regression interval
 
-Install `python -m pip install 'tfmkit[tabiclv2]'`. Predict the 10th and 90th percentiles of a continuous target for each patient in the held-out batch.
+Install `python -m pip install 'tfmkit[tabicl]'`. Predict the 10th and 90th percentiles of a continuous target for each patient in the held-out batch.
 
 ```python
 from sklearn.datasets import load_diabetes

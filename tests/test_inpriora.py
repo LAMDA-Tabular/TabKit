@@ -354,7 +354,6 @@ def test_tabarena_adapter(weights, cached, task):
     )
     args = Namespace(
         model="Inpriora",
-        profile="default",
         backend="native",
         weights_dir=weights,
         no_share_weights=False,

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
-from ..._causilo.cache import KVPair as KVPair, LayerState
+from ..._causilo_shared.cache import KVPair as KVPair, LayerState
 
 
 @dataclass(frozen=True)

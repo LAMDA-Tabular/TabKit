@@ -21,8 +21,6 @@ def preset():
     return InferencePreset(
         tensor_input=True,
         checkpoint=checkpoint,
-        num_estimators=8,
-        regression_num_estimators=32,
         member_batch_size=4,
         cache_devices=("device", "cpu", "cpu_members"),
         reuse_validation_network=True,

@@ -41,6 +41,8 @@ class NoriConfig(QueryRowLimitMixin, TabProcessingConfig):
         }
 
     def __post_init__(self):
+        if isinstance(self.augmentations, list):
+            object.__setattr__(self, "augmentations", tuple(self.augmentations))
         if self.inference_members is not None:
             members, count = resolve_members(self.inference_members, self.num_estimators)
             object.__setattr__(self, "inference_members", members)

@@ -27,4 +27,4 @@ Pass `tk.IndexContext(model.context_indices_)` to a second estimator to compare 
 
 The default 1.5 ensemble uses four classification members or eight regression members. The earlier `Causilo` uses eight for either task. Both cache the inputs to prediction layers and column keys and values. Version 1.5 also retains column statistics. A smaller support set reduces both cache size and the attention work per query.
 
-[TabKit network](../../src/tabkit/models/causilo_1_5/modeling_causilo_1_5.py) · [Upstream code](https://github.com/nums-ai/causilo) · [Weights](https://huggingface.co/nums-ai/causilo-1.5) · [Paper](https://arxiv.org/abs/2612.08668)
+[TabKit network](../../src/tabkit/models/causilo_v1_5/modeling_causilo_v1_5.py) · [Upstream code](https://github.com/nums-ai/causilo) · [Weights](https://huggingface.co/nums-ai/causilo-1.5) · [Paper](https://arxiv.org/abs/2612.08668)
