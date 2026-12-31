@@ -10,6 +10,7 @@ from torch import nn, Tensor
 from torch.utils.checkpoint import checkpoint
 
 from ....nn.layernorm import LayerNorm
+from ....nn.rotary import reuse_rotary_tables
 from ....stage_batching import EncoderStages, StageOptions
 from .encoders import Encoder
 from .inference import InferenceManager
@@ -165,6 +166,7 @@ class RowInteraction(nn.Module):
 
         return representations  # (B, T, C*E)
 
+    @reuse_rotary_tables
     def forward(
         self,
         embeddings: Tensor,

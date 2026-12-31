@@ -45,6 +45,23 @@ def test_rotary_rms_norm_preserves_gradients_on_cpu(norm_first):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @torch.inference_mode()
+def test_strided_grids_match_dense_rmsnorm():
+    pytest.importorskip("triton")
+    if torch.version.cuda is None or torch.cuda.get_device_capability() < (8, 0):
+        pytest.skip("requires NVIDIA compute capability 8.0+")
+    x = torch.randn(3, 11, 9, 256, device="cuda")
+    weight = torch.randn(256, device=x.device)
+    for grid in (x[0, :, 1::2], x[:, :, 1:].transpose(1, 2), x[:1].expand(3, -1, -1, -1)):
+        assert not grid.is_contiguous()
+        for dtype in (torch.float16, torch.bfloat16, torch.float32):
+            actual = rms_norm(grid, weight, 1e-5, backend="triton", output_dtype=dtype)
+            reference = rms_norm(grid.contiguous(), weight, 1e-5, backend="triton", output_dtype=dtype)
+            assert actual.is_contiguous()
+            torch.testing.assert_close(actual, reference, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@torch.inference_mode()
 def test_rotary_rms_norm_reads_packed_projections():
     pytest.importorskip("triton")
     if torch.version.cuda is None or torch.cuda.get_device_capability() < (8, 0):

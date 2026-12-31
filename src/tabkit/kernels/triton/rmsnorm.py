@@ -8,15 +8,18 @@ import triton
 import triton.language as tl
 from torch import Tensor
 
-from ._reductions import add_residual, four_values, inverse_rms, lane_squares, peer, split_channels
+from . import is_feature_grid
+from ._reductions import (
+    add_residual, four_values, grid_layout, inverse_rms, lane_squares, peer, row_offsets, split_channels,
+)
 from .rotary import rotate_half, rotate_pair
 
 
 @triton.jit
-def _load_channel(x, cos, sin, update, offsets, col, mask, position, channels: tl.constexpr):
+def _load_channel(x, cos, sin, update, offsets, dense, col, mask, position, channels: tl.constexpr):
     value = tl.load(x + offsets + col, mask, 0).to(tl.float32)
     if update is not None:
-        value += tl.load(update + offsets + col, mask, 0.).to(tl.float32)
+        value += tl.load(update + dense + col, mask, 0.).to(tl.float32)
     if cos is not None:
         other = tl.load(x + offsets + (col ^ (channels // 2)), mask, 0).to(tl.float32)
         value = rotate_pair(value, other, cos, sin, position, col, channels,
@@ -24,7 +27,9 @@ def _load_channel(x, cos, sin, update, offsets, col, mask, position, channels: t
     return value
 
 
-@triton.jit(do_not_specialize=["rows", "seq_len", "num_heads"])
+# Strided grid and prefix packing adapted from nums-ai/causilo (Apache-2.0).
+# See models/causilo_v1_5/NOTICE.
+@triton.jit(do_not_specialize=["rows", "groups", "tokens", "sb", "sg", "st"])
 def _rmsnorm_cast_kernel(
     x_ptr,
     weight_ptr,
@@ -34,36 +39,46 @@ def _rmsnorm_cast_kernel(
     update_ptr,
     residual_ptr,
     rows,
-    seq_len,
-    num_heads,
+    groups,
+    tokens,
+    sb,
+    sg,
+    st,
+    store_strided: tl.constexpr,
+    prefix: tl.constexpr,
     channels: tl.constexpr,
     eps: tl.constexpr,
     block_rows: tl.constexpr,
 ) -> None:
     row = tl.program_id(0).to(tl.int64) * block_rows + tl.arange(0, block_rows)
-    offsets = row[:, None] * channels
+    offsets = row_offsets(row, channels, groups, tokens, sb, sg, st)[:, None]
+    dense = row[:, None] * channels
+    dest = row + (row // tokens + 1) * prefix
     mask = row[:, None] < rows
     c = tl.arange(0, channels)[None, :]
-    position = row // num_heads % seq_len
+    # In the rotary layout each sequence position is a group of heads.
+    position = row // tokens % groups
     if channels >= 128:
         # Keep one four-channel group per lane, matching the reduction order
         # of the strided reference. Reassemble the loaded channels for output.
         group = tl.arange(0, channels // 4)[None, :] * 4
-        a = _load_channel(x_ptr, cos_ptr, sin_ptr, update_ptr, offsets, group, mask, position, channels)
-        b = _load_channel(x_ptr, cos_ptr, sin_ptr, update_ptr, offsets, group + 1, mask, position, channels)
-        c2 = _load_channel(x_ptr, cos_ptr, sin_ptr, update_ptr, offsets, group + 2, mask, position, channels)
-        d = _load_channel(x_ptr, cos_ptr, sin_ptr, update_ptr, offsets, group + 3, mask, position, channels)
+        a = _load_channel(x_ptr, cos_ptr, sin_ptr, update_ptr, offsets, dense, group, mask, position, channels)
+        b = _load_channel(x_ptr, cos_ptr, sin_ptr, update_ptr, offsets, dense, group + 1, mask, position, channels)
+        c2 = _load_channel(x_ptr, cos_ptr, sin_ptr, update_ptr, offsets, dense, group + 2, mask, position, channels)
+        d = _load_channel(x_ptr, cos_ptr, sin_ptr, update_ptr, offsets, dense, group + 3, mask, position, channels)
         value = tl.reshape(tl.join(tl.join(a, c2), tl.join(b, d)), (block_rows, channels))
     else:
         value = tl.load(x_ptr + offsets + c, mask=mask, other=0).to(tl.float32)
-        if update_ptr is not None:
-            value = add_residual(value, update_ptr, residual_ptr, offsets + c, mask)
         if cos_ptr is not None:
             value = rotate_half(value, cos_ptr, sin_ptr, position, block_rows, channels,
                                 x_ptr.dtype.element_ty, True)
-    if update_ptr is not None and channels >= 128:
-        value = value.to(residual_ptr.dtype.element_ty).to(tl.float32)
-        tl.store(residual_ptr + offsets + c, value, mask)
+    if update_ptr is not None:
+        dst = offsets if store_strided else dense
+        if channels >= 128:
+            value = value.to(residual_ptr.dtype.element_ty).to(tl.float32)
+            tl.store(residual_ptr + dst + c, value, mask)
+        else:
+            value = add_residual(value, update_ptr, residual_ptr, dense + c, mask, dst + c)
     if channels == 1024:
         left, right = split_channels(value, block_rows, channels)
         total = lane_squares(left, block_rows, channels // 2)
@@ -79,7 +94,7 @@ def _rmsnorm_cast_kernel(
     value *= tl.rsqrt(variance[:, None] / channels + eps)
     if weight_ptr is not None:
         value *= tl.load(weight_ptr + c).to(tl.float32)
-    tl.store(out_ptr + offsets + c, value, mask=mask)
+    tl.store(out_ptr + dest[:, None] * channels + c, value, mask=mask)
 
 
 def rmsnorm_cast(
@@ -91,8 +106,14 @@ def rmsnorm_cast(
     rope: tuple[Tensor, Tensor] | None,
     update=None,
     residual=None,
+    prefix: Tensor | None = None,
 ) -> Tensor:
-    x = x.contiguous()
+    # Keep one strided read. Seldon adds the grid to a dense attention output,
+    # whereas Kumo writes the dense attention update back into the grid.
+    if update is not None and not update.is_contiguous():
+        x, update = update, x
+    if not x.is_contiguous() and (rope is not None or not is_feature_grid(x)):
+        x = x.contiguous()
     if weight is not None:
         weight = weight.contiguous()
     cos, sin = (None, None) if rope is None else (table.contiguous() for table in rope)
@@ -100,7 +121,12 @@ def rmsnorm_cast(
     rows = x.numel() // channels
     block_rows = 8
     grid = ((rows + block_rows - 1) // block_rows,)
-    out = torch.empty_like(x, dtype=output_dtype)
+    prefix_size = 0 if prefix is None else prefix.size(-2)
+    if prefix is None:
+        out = torch.empty_like(x, dtype=output_dtype, memory_format=torch.contiguous_format)
+    else:
+        out = x.new_empty((*x.shape[:-2], prefix_size + x.size(-2), channels), dtype=output_dtype)
+        out[..., :prefix_size, :].copy_(prefix)
     with torch.cuda.device(x.device):
         _rmsnorm_cast_kernel[grid](
             x,
@@ -111,8 +137,9 @@ def rmsnorm_cast(
             update,
             residual,
             rows,
-            x.size(-3) if rope is not None else 1,
-            x.size(-2) if rope is not None else 1,
+            *grid_layout(x, positions=prefix is not None or rope is not None),
+            residual is x and not x.is_contiguous(),
+            prefix_size,
             channels,
             eps,
             block_rows,

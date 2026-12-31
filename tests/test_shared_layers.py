@@ -294,6 +294,38 @@ def test_residual_norms_fall_back_for_gradients_and_broadcasts():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @torch.inference_mode()
+def test_grid_norms_preserve_channels_and_private_residuals():
+    pytest.importorskip("triton")
+    if torch.version.cuda is None or torch.cuda.get_device_capability() < (8, 0):
+        pytest.skip("requires NVIDIA compute capability 8.0+")
+    from tabkit.nn.residual import try_add_autocast_rms_norm
+    from tabkit.nn.rmsnorm import AutocastRMSNorm
+
+    for width, dtype in ((64, torch.bfloat16), (128, torch.float16), (256, torch.float32)):
+        ln = LayerNorm(width, device="cuda").eval()
+        rms = AutocastRMSNorm(width, device="cuda").eval()
+        ln.layernorm_backend = rms.rmsnorm_backend = "triton"
+        with torch.autocast("cuda"):
+            base = torch.randn(2, 37, 11, width, device="cuda", dtype=dtype)
+            prefix = base[:, :, :2].clone()
+            grid = base[:, :, 2:].transpose(1, 2)
+            offset_view = torch.randn(2, 37, width + 1, device="cuda", dtype=dtype)[..., 1:]
+            for view in (grid, grid[0], grid[:1].expand_as(grid), offset_view):
+                normalized = ln(view)
+                assert normalized.is_contiguous()
+                assert torch.equal(normalized, ln(view.contiguous()))
+            update = torch.randn(grid.shape, device="cuda", dtype=dtype)
+            assert try_add_autocast_rms_norm(grid[:1].expand_as(grid), update, rms, inplace=True) is None
+            expected = grid + update
+            for left, right in ((update.clone(), grid), (grid, update)):
+                summed, normalized = try_add_autocast_rms_norm(left, right, rms, inplace=True)
+                assert summed is left and torch.equal(summed, expected)
+                assert torch.equal(normalized, rms(expected.contiguous()))
+            assert torch.equal(base[:, :, :2], prefix)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@torch.inference_mode()
 def test_residual_norms_preserve_rounding_and_storage():
     pytest.importorskip("triton")
     if torch.version.cuda is None or torch.cuda.get_device_capability() < (8, 0):

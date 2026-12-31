@@ -7,14 +7,15 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..kernels.triton import can_fuse
-from ._backends import configure_operators, observe, record_operator_backends
+from ..kernels.triton import can_fuse, is_feature_grid
+from ._backends import can_inline_forward, configure_operators, observe, record_operator_backends
 from .rotary import apply_rotary, rotary_tables
 
 # ATen uses a different per-head reduction when the fused operator is present.
 HAS_FUSED_RMS_NORM = torch.version.cuda is not None and hasattr(torch.ops.aten, "_fused_rms_norm")
 
 _DTYPES = (torch.float16, torch.bfloat16, torch.float32)
+_MIN_GRID_ELEMENTS = 16 * 1024 * 1024  # 64 MiB of FP32 features
 
 
 def large_norm_batch(x):
@@ -186,6 +187,36 @@ def register_rmsnorm_backend(name, function):
 
 def rmsnorm_backends():
     return ("torch", "triton", "auto", *sorted(_CUSTOM))
+
+
+def try_grid_rms_norm(x, norm, *, prefix=None):
+    """Normalize a large FP32 grid, optionally packing an already normalized token prefix.
+
+    For plain PyTorch modules in an opted-in inference path. Leave small grids,
+    observed modules and custom forwards to the caller's original implementation.
+    """
+    if (
+        not x.is_cuda or x.dtype != torch.float32 or x.numel() < _MIN_GRID_ELEMENTS
+        or not is_feature_grid(x) or x.size(-1) not in (128, 256, 512, 1024)
+        or (prefix is None and x.is_contiguous())
+        or not can_inline_forward(norm, nn.RMSNorm)
+        or norm.normalized_shape != x.shape[-1:] or norm.eps is None
+        or (norm.weight is not None and (
+            norm.weight.dtype != x.dtype or norm.weight.is_neg() or not norm.weight.is_contiguous()
+        ))
+        or not _can_use_triton(x, norm.weight, None)
+    ):
+        return None
+    if prefix is not None and (
+        prefix.shape[:-2] != x.shape[:-2] or prefix.shape[-1] != x.shape[-1]
+        or prefix.dtype != x.dtype or prefix.device != x.device
+    ):
+        return None
+    result = _triton_kernels().rmsnorm_cast(
+        x, norm.weight, norm.eps, output_dtype=x.dtype, rope=None, prefix=prefix,
+    )
+    observe("rmsnorm", "triton")
+    return result
 
 
 def rms_norm(

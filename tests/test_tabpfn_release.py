@@ -371,6 +371,11 @@ def test_native_model_and_cache_without_sdk(table, tiny_architecture, task, monk
         visits.clear()
         calls = []
         network, = ctx._state.estimator.models_
+
+        def unexpected_count(*args):
+            pytest.fail("Cached prediction re-read the support labels to count classes")
+
+        monkeypatch.setattr(network, "_class_count", unexpected_count)
         with network.register_forward_pre_hook(lambda _, args: calls.append(args[0].shape[:2])):
             actual = ctx.predict(q, query_batch_size=3)
         assert visits == [2, 1]

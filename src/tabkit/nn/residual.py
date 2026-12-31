@@ -9,12 +9,26 @@ from .rmsnorm import (
 )
 
 
+def _disjoint_rows(x):
+    """Prove that writes to a sliced grid cannot race, including across batches."""
+    span = x.size(-1)
+    for stride, size in sorted(zip(x.stride()[:-1], x.shape[:-1])):
+        if size > 1:
+            if stride < span:
+                return False
+            span += (size - 1) * stride
+    return True
+
+
 def _try_rms(x, update, weight, eps, dtype, inplace):
-    if not aligned_residual(x, update) or not _can_use_triton(x, weight, None):
+    if not aligned_residual(x, update, allow_grid=True) or not _can_use_triton(x, weight, None):
         return None
-    if inplace and x.untyped_storage().data_ptr() == update.untyped_storage().data_ptr():
+    if inplace and (
+        x.untyped_storage().data_ptr() == update.untyped_storage().data_ptr()
+        or (not x.is_contiguous() and not _disjoint_rows(x))
+    ):
         return None
-    residual = x if inplace else torch.empty_like(x, dtype=torch.promote_types(x.dtype, update.dtype))
+    residual = x if inplace else x.new_empty(x.shape, dtype=torch.promote_types(x.dtype, update.dtype))
     normalized = _triton_kernels().rmsnorm_cast(
         x, weight, torch.finfo(torch.float32).eps if eps is None else eps,
         output_dtype=dtype, rope=None, update=update, residual=residual,

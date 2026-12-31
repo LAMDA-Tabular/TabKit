@@ -3,7 +3,7 @@ import torch
 import triton
 import triton.language as tl
 
-from ._reductions import add_residual, four_values, peer, split_channels
+from ._reductions import add_residual, four_values, grid_layout, peer, row_offsets, split_channels
 
 
 @triton.jit
@@ -24,14 +24,16 @@ def _merge(mean, variance, offset: tl.constexpr, count: tl.constexpr,
     return mean, variance
 
 
-@triton.jit
-def _layer_norm(x, w, bias, out, update, residual, rows, D: tl.constexpr, eps: tl.constexpr,
+@triton.jit(do_not_specialize=["rows", "groups", "tokens", "sb", "sg", "st"])
+def _layer_norm(x, w, bias, out, update, residual, rows, groups, tokens, sb, sg, st,
+                D: tl.constexpr, eps: tl.constexpr,
                 R: tl.constexpr, HAS_BIAS: tl.constexpr):
-    row = tl.program_id(0) * R + tl.arange(0, R)
+    row = tl.program_id(0).to(tl.int64) * R + tl.arange(0, R)
     col = tl.arange(0, D)
     valid = row[:, None] < rows
-    offset = row.to(tl.int64)[:, None] * D + col[None, :]
-    value = tl.load(x + offset, valid, 0.).to(tl.float32)
+    offset = row[:, None] * D + col[None, :]
+    src = row_offsets(row, D, groups, tokens, sb, sg, st)
+    value = tl.load(x + src[:, None] + col[None, :], valid, 0.).to(tl.float32)
     if update is not None:
         value = add_residual(value, update, residual, offset, valid)
     # ATen's 128 lanes each process two groups of four for width 1024.
@@ -73,10 +75,10 @@ def layer_norm(x, weight, bias, eps, *, update=None, residual=None, output_dtype
     dim = x.size(-1)
     rows = x.numel() // dim
     # Round only on store. The reduction and residual keep their own precision.
-    out = torch.empty_like(x, dtype=output_dtype)
+    out = torch.empty_like(x, dtype=output_dtype, memory_format=torch.contiguous_format)
     with torch.cuda.device(x.device):
         _layer_norm[(triton.cdiv(rows, 4),)](
-            x, weight, bias, out, update, residual, rows, dim, eps, 4, bias is not None,
+            x, weight, bias, out, update, residual, rows, *grid_layout(x), dim, eps, 4, bias is not None,
             enable_fp_fusion=False, num_warps=4,
         )
     return out

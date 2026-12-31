@@ -142,9 +142,6 @@ class Block(nn.Module):
         self.mlp = MLP(dim, dim * ff_factor if ff_hidden is None else ff_hidden)
 
     def keys_values(self, kv_input):
-        return self._keys_values(kv_input)
-
-    def _keys_values(self, kv_input):
         if (self._can_triton_icl(kv_input) and kv_input.is_contiguous()
                 and type(self.norm_kv) is FoldedRMSNorm):
             a = self.attn
@@ -153,9 +150,6 @@ class Block(nn.Module):
             kv = a.kv(nx)
             return split_context_kv(kv, a.n_heads)
         return self.attn.keys_values(self.norm_kv(kv_input))
-
-    def forward(self, x, k, v, mask=None, q_rope=None, kv_heads=None, q_rope_tables=None, n_keys=None):
-        return self._forward(x, k, v, mask, q_rope, kv_heads, q_rope_tables, n_keys)
 
     def _can_triton_fuse(self, x):
         return (not self.training and not torch.is_grad_enabled() and x.is_cuda
@@ -194,17 +188,20 @@ class Block(nn.Module):
         o2 = o4.transpose(1, 2).reshape(B, L, H * D)
         x_buf = x_f32 if inplace else x_f32.clone()
         delta1 = self.attn.out(o2)
+        del o2, o4
         x_buf, nx_ff = add_folded_rms_norm_(x_buf, delta1, self.norm_ff.eps, backend="auto")
-        delta2 = self.mlp(nx_ff)
-        return x_buf.add_(delta2)
+        del delta1
+        return x_buf.add_(self.mlp(nx_ff))
 
-    def _forward(self, x, k, v, mask=None, q_rope=None, kv_heads=None, q_rope_tables=None, n_keys=None):
+    def forward(self, x, k, v, mask=None, q_rope=None, kv_heads=None, q_rope_tables=None, n_keys=None):
         if self._can_triton_fuse(x):
             o = self.attn._attend_o(self.norm_q(x), k, v, mask, q_rope, kv_heads, q_rope_tables, n_keys=n_keys)
             if o.dtype == x.dtype and o.is_contiguous():
                 x, nx_ff = _triton.out_res_rmsnorm(o, x, self.attn.out, self.norm_ff.eps)
+                del o
                 return _triton.mlp_res_rmsnorm(nx_ff, x, self.mlp.fc1, self.mlp.fc2, None, do_norm=False, x_out=x)
             x = x + self.attn.out(o)
+            del o
             return x + self.mlp(self.norm_ff(x))
         if (q_rope is None and q_rope_tables is None and self._can_triton_icl(x)
                 and x.is_contiguous()):
@@ -231,6 +228,7 @@ class Block(nn.Module):
                 if v.dtype != q.dtype:
                     v = v.to(q.dtype)
                 o4 = sdpa(q, k, v, mask)
+            del nx, q, k, v
             return self._icl_finish_f32(x, o4, inplace=False)
         x = x + self.attn.attend(self.norm_q(x), k, v, mask, q_rope, kv_heads, q_rope_tables, n_keys=n_keys)
         return x + self.mlp(self.norm_ff(x))
@@ -257,55 +255,42 @@ class Block(nn.Module):
                     if a.scaling is not None:
                         q = a.scaling(q, nk)
                 o4 = sdpa(q, k, v, mask)
+                del nx, q, qkv
                 return self._icl_finish_f32(x, o4, inplace=False), k, v
             nx = self.norm_q(x)
             k, v = self.attn.keys_values(nx)
             if self._can_triton_fuse(x):
                 o = self.attn._attend_o(nx, k, v, mask=mask, n_keys=n_keys)
+                del nx
                 if o.dtype == x.dtype and o.is_contiguous():
                     x, nx_ff = _triton.out_res_rmsnorm(o, x, self.attn.out, self.norm_ff.eps)
+                    del o
                     return _triton.mlp_res_rmsnorm(nx_ff, x, self.mlp.fc1, self.mlp.fc2, None, do_norm=False, x_out=x), k, v
                 x = x + self.attn.out(o)
+                del o
                 return x + self.mlp(self.norm_ff(x)), k, v
             x = x + self.attn.attend(nx, k, v, mask=mask, n_keys=n_keys)
+            del nx
             return x + self.mlp(self.norm_ff(x)), k, v
         k, v = self.keys_values(x)
         return self(x, k, v, mask=mask, n_keys=n_keys), k, v
 
     def forward_split(self, x, split, k, v, kv_heads, mask=None, n_keys=None):
-        return self._forward_split(x, split, k, v, kv_heads, mask, n_keys)
+        """Share one FFN across support and query rows with different K/V head counts."""
+        fused = self._can_triton_icl(x) and x.is_contiguous()
+        finish = self._icl_finish_f32 if fused else self._finish_heads
+        return finish(x, self._split_attention(x, split, k, v, kv_heads, mask, n_keys, fused))
 
-    def _forward_split(self, x, split, k, v, kv_heads, mask=None, n_keys=None):
-        """forward(x[:, :split], k, v, mask) and forward(x[:, split:], k, v, mask, kv_heads=kv_heads) in one
-        call. Both parts share the norms, projections and MLP; only the two attention calls differ."""
+    def _split_attention(self, x, split, k, v, kv_heads, mask, n_keys, fused):
+        """Keep the split projections and temporary head expansions local to attention."""
         a = self.attn
         s = k.shape[2] if split is None else split
         nk = k.shape[2] if n_keys is None else n_keys
-        if self._can_triton_icl(x) and x.is_contiguous():
+        if fused:
             dt = torch.get_autocast_dtype("cuda")
-            nx = _triton.rmsnorm_f32_to_f16(x, self.norm_q.eps, dt)
-            q = self._icl_q_proj(nx, nk)
-            if k.dtype != q.dtype:
-                k = k.to(q.dtype)
-            if v.dtype != q.dtype:
-                v = v.to(q.dtype)
-            q_ctx = q[:, :, :s].contiguous()
-            q_qry = q[:, :, s:].contiguous()
-            if kv_heads == 1 and fuse_enabled("mqa"):
-                o_q = sdpa(q_qry, k[:, :1].expand(-1, a.n_heads, -1, -1), v[:, :1].expand(-1, a.n_heads, -1, -1), mask)
-            elif a.n_heads % kv_heads == 0 and q.shape[0] <= SDPA_MAX_BATCH:
-                o_q = F.scaled_dot_product_attention(q_qry, k[:, :kv_heads].contiguous(), v[:, :kv_heads].contiguous(),
-                                                     attn_mask=mask, enable_gqa=True)
-            else:
-                r = a.n_heads // kv_heads
-                o_q = sdpa(q_qry, k[:, :kv_heads].repeat_interleave(r, dim=1), v[:, :kv_heads].repeat_interleave(r, dim=1), mask)
-            o4 = torch.cat([sdpa(q_ctx, k, v, mask), o_q], 2)
-            return self._icl_finish_f32(x, o4, inplace=False)
-        q = a.split(a.q(self.norm_q(x)))
-        if hasattr(a, "q_norm"):
-            q = a.q_norm(q)
-        if a.scaling is not None:
-            q = a.scaling(q, nk)
+            q = self._icl_q_proj(_triton.rmsnorm_f32_to_f16(x, self.norm_q.eps, dt), nk)
+        else:
+            q = self._selected_q(x, nk)
         if k.dtype != q.dtype:
             k = k.to(q.dtype)
         if v.dtype != q.dtype:
@@ -325,20 +310,19 @@ class Block(nn.Module):
             kq = k[:, :kv_heads].repeat_interleave(r, dim=1)
             vq = v[:, :kv_heads].repeat_interleave(r, dim=1)
             o_q = sdpa(q_qry, kq, vq, mask)
-        o = torch.cat([sdpa(q_ctx, k, v, mask), o_q], 2)
-        B, H, L, D = o.shape
-        x = x + a.out(o.transpose(1, 2).reshape(B, L, H * D))
-        return x + self.mlp(self.norm_ff(x))
+        return torch.cat([sdpa(q_ctx, k, v, mask), o_q], 2)
 
     def forward_anchor_ctx(self, x, hub_len):
-        """Anchor-hub self-attention for context-only (encode): first hub_len tokens attend to all L tokens,
-        remaining L - hub_len tokens attend only to the hub_len hub tokens. Returns (x_out, k_hub, v_hub)."""
-        return self._forward_anchor_ctx(x, hub_len)
+        """Hub tokens attend to all rows. Other tokens attend only to the cached hub."""
+        fused = (self._can_triton_icl(x) and x.is_contiguous()
+                 and type(self.norm_kv) is FoldedRMSNorm and self.norm_q.eps == self.norm_kv.eps)
+        heads, k_hub, v_hub = self._anchor_attention(x, hub_len, fused)
+        finish = self._icl_finish_f32 if fused else self._finish_heads
+        return finish(x, heads), k_hub, v_hub
 
-    def _forward_anchor_ctx(self, x, hub_len):
+    def _anchor_attention(self, x, hub_len, fused):
         a = self.attn
-        if (self._can_triton_icl(x) and x.is_contiguous()
-                and type(self.norm_kv) is FoldedRMSNorm and self.norm_q.eps == self.norm_kv.eps):
+        if fused:
             dt = torch.get_autocast_dtype("cuda")
             nx = _triton.rmsnorm_f32_to_f16(x, self.norm_q.eps, dt)
             w_qkv = _triton.cached_qkv_weight(a.q.weight, a.kv.weight, dt)
@@ -358,13 +342,12 @@ class Block(nn.Module):
                     q_hub = a.scaling(q_hub, k_all.shape[2])
                     q_spk = a.scaling(q_spk, hub_len)
             o4 = torch.cat([sdpa(q_hub, k_all, v_all), sdpa(q_spk, k_hub, v_hub)], dim=2)
-            return self._icl_finish_f32(x, o4, inplace=False), k_hub, v_hub
+            return o4, k_hub, v_hub
         if (not self.training and not torch.is_grad_enabled()
                 and type(self.norm_q) is FoldedRMSNorm and type(self.norm_kv) is FoldedRMSNorm
                 and self.norm_q.eps == self.norm_kv.eps):
-            nx = self.norm_q(x)
-            k_all, v_all = a.keys_values(nx)
-            q_in = nx
+            q_in = self.norm_q(x)
+            k_all, v_all = a.keys_values(q_in)
         else:
             k_all, v_all = a.keys_values(self.norm_kv(x))
             q_in = self.norm_q(x)
@@ -383,9 +366,7 @@ class Block(nn.Module):
             q_hub = a.scaling(q_hub, k_all.shape[2])
             q_spk = a.scaling(q_spk, hub_len)
         o = torch.cat([sdpa(q_hub, k_all, v_all), sdpa(q_spk, k_hub, v_hub)], dim=2)
-        B, H, L, D = o.shape
-        x = x + a.out(o.transpose(1, 2).reshape(B, L, H * D))
-        return x + self.mlp(self.norm_ff(x)), k_hub, v_hub
+        return o, k_hub, v_hub
 
     def _selected_q(self, rows, count):
         a = self.attn
@@ -394,8 +375,9 @@ class Block(nn.Module):
             q = a.q_norm(q)
         return a.scaling(q, count) if a.scaling is not None else q
 
-    def _selected_finish(self, x, heads):
+    def _finish_heads(self, x, heads):
         x = x + self.attn.out(heads.transpose(1, 2).flatten(-2))
+        del heads
         return x + self.mlp(self.norm_ff(x))
 
     def selected_context(self, rows, policy, kv_heads, *, mask=None, lengths=None):
@@ -407,16 +389,17 @@ class Block(nn.Module):
         heads = policy.dispatch(
             q, *full, mask=mask, calibration_rows=rows.size(1), scale_cache=entry
         )
-        return self._selected_finish(rows, heads), entry.as_tuple()
+        del q, full
+        return self._finish_heads(rows, heads), entry.as_tuple()
 
     def selected_query(self, rows, policy, state, *, mask=None, lengths=None):
         q = self._selected_q(rows, state[0].shape[-2] if lengths is None else lengths)
-        return self._selected_finish(rows, policy.replay(q, state, mask=mask))
+        return self._finish_heads(rows, policy.replay(q, state, mask=mask))
 
     def anchor_ctx_inplace(
         self, x, hub_len, chunk_tokens=None, *, hub_start=0, n_thinking=0, policy=None, kv_heads=None
     ):
-        """Inference _forward_anchor_ctx that overwrites x (B, L, dim) with its output, chunk by chunk of rows:
+        """Inference forward_anchor_ctx that overwrites x (B, L, dim) with its output, chunk by chunk of rows:
         only the keys/values of all L tokens (read by the hub queries) exist whole (or stream via 1-pass
         FlashAttention-LSE), instead of every activation of the block over L.
         When hub_start > 0, selects logical anchor window [n_thinking + hub_start .. + K) (wrapping mod n_data)
@@ -661,9 +644,6 @@ class Block(nn.Module):
         """Anchor-hub one-pass context+query with separate (x_ctx, x_qry) tensors (avoids symbolic
         s_tot - L subtraction in Inductor): [0:hub_len] attends to all ctx, [hub_len:] attends to
         [0:hub_len] (all heads), and x_qry attends to [0:hub_len] (kv_heads)."""
-        return self._forward_anchor_split(x_ctx, x_qry, hub_len, k_all, v_all, kv_heads)
-
-    def _forward_anchor_split(self, x_ctx, x_qry, hub_len, k_all, v_all, kv_heads):
         a = self.attn
         s = k_all.shape[2]
         if self._can_triton_icl(x_ctx) and x_ctx.is_contiguous() and x_qry.is_contiguous():
@@ -738,13 +718,8 @@ class Block(nn.Module):
             vq = v_hub[:, :kv_heads].repeat_interleave(r, dim=1)
             o_qry = sdpa(q_qry, kq, vq)
         o_ctx = torch.cat([o_hub, o_spk], dim=2)
-        B, H, Lc, D = o_ctx.shape
-        x_ctx = x_ctx + a.out(o_ctx.transpose(1, 2).reshape(B, Lc, H * D))
-        x_ctx = x_ctx + self.mlp(self.norm_ff(x_ctx))
-        Lq = o_qry.shape[2]
-        x_qry = x_qry + a.out(o_qry.transpose(1, 2).reshape(B, Lq, H * D))
-        x_qry = x_qry + self.mlp(self.norm_ff(x_qry))
-        return x_ctx, x_qry
+        return self._finish_heads(x_ctx, o_ctx), self._finish_heads(x_qry, o_qry)
+
 
 class ISABBlock(nn.Module):
     """Decoupled Gather + Broadcast ISAB block for O(n * K) permutation-equivariant ICL.
@@ -766,26 +741,18 @@ class ISABBlock(nn.Module):
         self.mlp = MLP(dim, dim * ff_factor if ff_hidden is None else ff_hidden)
 
     def gather(self, z, x_ctx):
-        return self._gather(z, x_ctx)
-
-    def _gather(self, z, x_ctx):
-        kv_in = torch.cat([z, x_ctx], dim=1)
-        k, v = self.gather_attn.keys_values(self.gather_norm_kv(kv_in))
+        k, v = self.gather_attn.keys_values(self.gather_norm_kv(torch.cat([z, x_ctx], dim=1)))
         z = z + self.gather_attn.attend(self.gather_norm_q(z), k, v)
+        del k, v
         return z + self.mlp(self.norm_ff(z))
 
     def bcast_kv(self, z):
-        return self._bcast_kv(z)
-
-    def _bcast_kv(self, z):
         return self.bcast_attn.keys_values(self.bcast_norm_kv(z))
 
     def broadcast(self, x, kz, vz):
-        return self._broadcast(x, kz, vz)
-
-    def _broadcast(self, x, kz, vz):
         x = x + self.bcast_attn.attend(self.bcast_norm_q(x), kz, vz)
         return x + self.mlp(self.norm_ff(x))
+
 
 class HedgehogAttention(nn.Module):
     """Bidirectional O(n) positive-exponential kernel linear attention (Hedgehog, Zhang et al. ICLR 2024).
@@ -961,27 +928,19 @@ class HedgehogBlock(nn.Module):
                 and _triton.can_fuse_hedgehog(self.attn, torch.get_autocast_dtype("cuda")))
 
     def build_state(self, kv_input, valid_mask=None):
-        if valid_mask is not None:
-            return self._build_state(kv_input, valid_mask=valid_mask)
-        return self._build_state(kv_input)
-
-    def _build_state(self, kv_input, valid_mask=None):
         if (not self.training and not torch.is_grad_enabled() and kv_input.is_cuda
                 and torch.is_autocast_enabled("cuda") and type(self.norm_kv) is FoldedRMSNorm):
             return self.attn.build_state(kv_input, norm=self.norm_kv, valid_mask=valid_mask)
         return self.attn.build_state(self.norm_kv(kv_input), valid_mask=valid_mask)
 
     def forward(self, x, kv_state, k_mean):
-        return self._forward(x, kv_state, k_mean)
-
-    def _forward(self, x, kv_state, k_mean):
         if self._can_triton_icl(x) and x.is_contiguous():
             dt = torch.get_autocast_dtype("cuda")
             nx = _triton.rmsnorm_f32_to_f16(x, self.norm_q.eps, dt)
             delta1 = self.attn.attend_state(nx, kv_state, k_mean)
             x_buf, nx_ff = add_folded_rms_norm_(x.clone(), delta1, self.norm_ff.eps, backend="auto")
-            delta2 = self.mlp(nx_ff)
-            return x_buf.add_(delta2)
+            del nx, delta1
+            return x_buf.add_(self.mlp(nx_ff))
         x = x + self.attn.attend_state(self.norm_q(x), kv_state, k_mean)
         return x + self.mlp(self.norm_ff(x))
 
@@ -1004,8 +963,9 @@ class HedgehogBlock(nn.Module):
                 nx = _triton.rmsnorm_f32_to_f16(r_c, self.norm_q.eps, dt)
                 delta1 = self.attn.attend_state(nx, kv_state, k_mean)
                 r_c, nx_ff = add_folded_rms_norm_(r_c, delta1, self.norm_ff.eps, backend="auto")
-                delta2 = self.mlp(nx_ff)
-                r_c.add_(delta2)
+                del nx, delta1
+                r_c.add_(self.mlp(nx_ff))
+                del nx_ff
                 if r_c is not rows:
                     x[:, i : i + step] = r_c
             else:
@@ -1123,9 +1083,6 @@ class HybridHeadBlock(nn.Module):
 
     def forward_ctx(self, x, hub_len=None):
         """Encode-only pass: hub_len=None runs exact dense on Softmax heads, else anchor-hub."""
-        return self._forward_ctx(x, hub_len)
-
-    def _forward_ctx(self, x, hub_len=None):
         a = self.attn
         Hs = a.n_sm
         if (not self.training and not torch.is_grad_enabled()
@@ -1163,9 +1120,6 @@ class HybridHeadBlock(nn.Module):
         return x + self.mlp(self.norm_ff(x)), (k_cache, v_cache, kv_st, k_mean)
 
     def forward_qry(self, x, k_cache, v_cache, kv_st, k_mean, kv_heads=None):
-        return self._forward_qry(x, k_cache, v_cache, kv_st, k_mean, kv_heads)
-
-    def _forward_qry(self, x, k_cache, v_cache, kv_st, k_mean, kv_heads=None):
         a = self.attn
         Hs = a.n_sm
         q_all = a.split(a.q(self.norm_q(x)))
@@ -1177,9 +1131,6 @@ class HybridHeadBlock(nn.Module):
         return x + self.mlp(self.norm_ff(x))
 
     def forward_pair_anchor(self, x_ctx, x_qry, hub_len, kv_heads):
-        return self._forward_pair_anchor(x_ctx, x_qry, hub_len, kv_heads)
-
-    def _forward_pair_anchor(self, x_ctx, x_qry, hub_len, kv_heads):
         a = self.attn
         Hs = a.n_sm
         k_raw, v_raw = a.kv(self.norm_kv(x_ctx)).chunk(2, dim=-1)
@@ -1212,9 +1163,6 @@ class HybridHeadBlock(nn.Module):
         return x_ctx, x_qry
 
     def forward_pair_dense(self, x_ctx, x_qry, kv_heads):
-        return self._forward_pair_dense(x_ctx, x_qry, kv_heads)
-
-    def _forward_pair_dense(self, x_ctx, x_qry, kv_heads):
         a = self.attn
         Hs = a.n_sm
         k_raw, v_raw = a.kv(self.norm_kv(x_ctx)).chunk(2, dim=-1)

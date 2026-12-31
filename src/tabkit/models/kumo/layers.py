@@ -29,6 +29,7 @@ from ...nn.fourier import FourierCellEmbedding
 from ...nn.kv_cache import context_projections, map_projection, prepare_context_kv
 from ...nn.residual import try_add_autocast_rms_norm
 from ...nn.rmsnorm import AutocastRMSNorm
+from ...nn.rotary import reuse_rotary_tables
 from .attention import Attention, QueryScaling, Rotary
 
 
@@ -122,10 +123,13 @@ class AttentionBlock(nn.Module):
     ):
         if mask is not None:
             raise ValueError("Kumo uses unmasked support attention")
+        # Let the residual step own the update so it can release it before the MLP.
+        return self._update(rows, self._attend(rows, kv, projected_query, query_scale), out=out)
+
+    def _attend(self, rows, kv, projected_query, query_scale):
         if projected_query is None:
             projected_query = self.query_projection(rows, kv[0].shape[-3])
-        update = self.attn(projected_query, kv, query_scale=query_scale)
-        return self._update(rows, update, out=out)
+        return self.attn(projected_query, kv, query_scale=query_scale)
 
     def _update(self, rows, update, *, out):
         raise NotImplementedError
@@ -160,8 +164,10 @@ class Block(AttentionBlock):
             fused = try_add_autocast_rms_norm(rows, update, self.mlp[0], inplace=out is rows)
             if fused is not None:
                 rows, normalized = fused
+                del update
                 return torch.add(rows, self.feed_forward(normalized, normalized=True), out=out)
         rows = torch.add(rows, update, out=out)
+        del update
         return torch.add(rows, self.feed_forward(rows), out=out)
 
 
@@ -326,6 +332,7 @@ class RowEmbedding(LabelEmbedding):
                 del mixed, tokens
         return self.norm(result).flatten(-2)
 
+    @reuse_rotary_tables
     def forward(self, x, y, categorical, cache=None):
         n = y.size(-1)
         ntokens, width = self.readout_token.shape

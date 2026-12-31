@@ -122,18 +122,14 @@ class TransformerLayer(nn.Module):
 
     def _residual(self, state: Tensor, attention_output: Tensor) -> Tensor:
         state, normalized = _residual_norm(state, attention_output, self.feedforward_norm)
+        del attention_output
         return state + self.feed_forward(normalized)
 
     def self_forward(self, value: Tensor) -> Tensor:
-        output = self.attention.self_attention(self.attention_norm(value))
-        return self._residual(value, output)
+        return self._residual(value, self.attention.self_attention(self.attention_norm(value)))
 
     def cross_forward(self, query: Tensor, cache: LayerCache) -> Tensor:
-        output = self.attention.query_attention(
-            self.attention_norm(query),
-            cache,
-        )
-        return self._residual(query, output)
+        return self._residual(query, self.attention.query_attention(self.attention_norm(query), cache))
 
     def encode_cross(
         self,
@@ -332,7 +328,9 @@ class RoleLayer(nn.Module):
             calibration_rows=0 if support is None else support.size(-2),
             fp8_min_context=self.fp8_min_context,
         )
+        del query
         state, normalized = _residual_norm(state, output_projection(self._merge(attention)), self.feedforward_norm)
+        del attention
         return state + self.feed_forward(normalized)
 
     kv_cache_format = "native"

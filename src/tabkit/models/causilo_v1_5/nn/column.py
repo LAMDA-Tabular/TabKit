@@ -16,14 +16,13 @@ from .model_config import COLUMN_HEADS, COLUMN_LATENTS, EXPANSION, ModelConfig
 class ColumnAttention(AttentionLayer):
     """Prepare large column residuals directly in the feedforward input precision."""
 
-    def _finish(self, rows: Tensor, update: Tensor) -> Tensor:
-        # Expanded latent templates stay views. Only fuse dense column updates.
+    def _feedforward_input(self, rows: Tensor, update: Tensor) -> tuple[Tensor, Tensor]:
+        # Keep expanded latent templates read-only and write a fresh residual.
         if rows.is_cuda and rows.numel() >= 8 * 1024 * 1024 and triton_enabled():
             fused = try_add_autocast_rms_norm(rows, update, self.feedforward_norm, inplace=False, backend="auto")
             if fused is not None:
-                residual, normalized = fused
-                return residual + self.feedforward(normalized)
-        return super()._finish(rows, update)
+                return fused
+        return super()._feedforward_input(rows, update)
 
 
 class ColumnLayer(nn.Module):

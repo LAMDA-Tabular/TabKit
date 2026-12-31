@@ -46,6 +46,7 @@ class EncodedTable:
         ecdf = stats.pop(ECDF_CONTEXT_KEY, None)
         return TabPFNCache(
             kv=self.layer_cache,
+            num_classes=self.num_classes,
             decoder_keys=None
             if decoder_keys is None
             else decoder_keys.detach().to(self.kv_dtype),
@@ -124,7 +125,13 @@ class TabPFNV3Forward(TabPFNCacheMixin):
             torch._dynamo.config.cache_size_limit = max(
                 32, torch._dynamo.config.cache_size_limit
             )
-        num_classes = self._class_count(y) if task_type == "multiclass" else None
+        num_classes = None
+        if task_type == "multiclass":
+            # Prefill validates the fixed support labels. Reading their maximum
+            # again would synchronize the GPU on every query chunk.
+            num_classes = cache.num_classes if x_is_test_only else None
+            if num_classes is None:
+                num_classes = self._class_count(y)
         return self._encode_icl(
             self.encode_rows(
                 x,

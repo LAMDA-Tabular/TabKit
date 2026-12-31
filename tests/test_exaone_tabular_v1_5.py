@@ -181,7 +181,8 @@ def test_shared_projections_end_at_group_and_request_boundaries(monkeypatch, com
                 assert context.cache_bytes == before
 
 
-def test_tiled_forward_and_offloaded_replay_match_differentiable_forward(monkeypatch):
+@pytest.mark.parametrize("batch", [1, 2])
+def test_tiled_forward_and_offloaded_replay_match_differentiable_forward(monkeypatch, batch):
     import tabkit.fit_offload as staging
     from tabkit.models.exaone_tabular_v1_5 import layers, modeling_exaone_tabular_v1_5 as modeling
 
@@ -190,10 +191,10 @@ def test_tiled_forward_and_offloaded_replay_match_differentiable_forward(monkeyp
     head = tk.AutoModelForTabClassification.from_name(
         name, interface="native", fused_backend="auto", rmsnorm_backend="auto", **small_config(name),
     ).eval()
-    x = torch.randn(2, 17, 7, requires_grad=True)
+    x = torch.randn(batch, 17, 7, requires_grad=True)
     original = x.detach().clone()
-    flags = torch.rand(2, 7) > 0.5
-    y = torch.randint(3, (2, 11))
+    flags = torch.rand(batch, 7) > 0.5
+    y = torch.randint(3, (batch, 11))
     expected = head(x, y, flags)
     # Exercise partial tiles, including one crossing the support/query boundary.
     monkeypatch.setattr(layers, "CELL_TILE_SIZE", 64)

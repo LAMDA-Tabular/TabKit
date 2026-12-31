@@ -138,17 +138,22 @@ class MultiheadAttentionBlock(nn.TransformerEncoderLayer):
             rope=rope,
             need_kv=need_kv and not replay,
         )
-        attn = result[0] if isinstance(result, tuple) else result
-        update = self.dropout1(attn)
+        # Keep only the requested support state across the feed-forward expansion.
+        kv = result[1:] if isinstance(result, tuple) else None
+        update = self.dropout1(result[0] if kv is not None else result)
+        # Round only the stored K/V input. The residual retains its original precision.
+        support = projection_input(key) if need_projection_input else None
+        del result, query, key, value
         if self.norm_first:
             x, normalized = add_layer_norm(q, update, self.norm2)
+            del update
             x = x + encoder_feed_forward(self, normalized)
         else:
             x = self.norm1(q + update)
+            del update
             x = self.norm2(x + encoder_feed_forward(self, x))
-        if isinstance(result, tuple):
-            return x, result[1], result[2]
-        if need_projection_input:
-            # Preserve the residual stream and round only the stored K/V input.
-            return x, projection_input(key)
+        if kv is not None:
+            return x, kv[0], kv[1]
+        if support is not None:
+            return x, support
         return x

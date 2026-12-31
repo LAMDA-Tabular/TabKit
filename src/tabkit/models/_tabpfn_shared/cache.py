@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TypeVar, cast
 
 import torch
@@ -483,6 +483,7 @@ class TabPFNCache(KVCache):
             (`H_dec * D_dec` is below the ICL width) and keeps the projection off
             the predict path.
         train_shape: `(batch_size, num_train)` for validation.
+        num_classes: Number of output logits inferred from the support labels.
         scaler_cache: Fitted standard-scaler statistics (`mean`, `std`). Allows
             standardising test-only data without train rows present.
         ecdf_context: ECDF bucket edges and their rank bounds per column, `(3,
@@ -500,16 +501,17 @@ class TabPFNCache(KVCache):
     scaler_cache: dict[str, torch.Tensor] | None = None
     ecdf_context: torch.Tensor | None = None
     inducing_hidden: list[torch.Tensor] | None = None
+    num_classes: int | None = None
 
     @override
     def to(self, device: torch.device | str) -> TabPFNCache:
         """Move all cached tensors to the given device."""
-        return TabPFNCache(
+        return replace(
+            self,
             kv=self._kv_to(device),
             decoder_keys=(
                 self.decoder_keys.to(device) if self.decoder_keys is not None else None
             ),
-            train_shape=self.train_shape,
             scaler_cache=self._dict_of_tensors_to(self.scaler_cache, device),
             ecdf_context=(
                 self.ecdf_context.to(device) if self.ecdf_context is not None else None
@@ -525,8 +527,11 @@ class TabPFNCache(KVCache):
         member_caches = cast("Sequence[TabPFNCache]", caches)
         num_train = {cache.train_shape[1] for cache in member_caches}
         assert len(num_train) == 1, "Caches to concatenate differ in train rows."
+        # The joint classifier uses the maximum label across the batch.
+        counts = [cache.num_classes for cache in member_caches]
         return TabPFNCache(
             kv=cls._consume_and_concatenate_layers(caches),
+            num_classes=None if None in counts else max(counts),
             decoder_keys=cls._cat([c.decoder_keys for c in member_caches]),
             train_shape=(sum(c.train_shape[0] for c in member_caches), num_train.pop()),
             scaler_cache=cls._cat([c.scaler_cache for c in member_caches]),
@@ -544,11 +549,4 @@ class TabPFNCache(KVCache):
             idx: (entry.quantize(dtype) if isinstance(entry, KVCacheEntry) else entry)
             for idx, entry in self.kv.items()
         }
-        return TabPFNCache(
-            kv=quantized_kv,
-            decoder_keys=self.decoder_keys,
-            train_shape=self.train_shape,
-            scaler_cache=self.scaler_cache,
-            ecdf_context=self.ecdf_context,
-            inducing_hidden=self.inducing_hidden,
-        )
+        return replace(self, kv=quantized_kv)

@@ -118,17 +118,16 @@ class AttentionLayer(nn.Module):
         self.attention = Attention(width, heads, normalize_heads, scale_query)
         self.feedforward = FeedForward(width, expansion)
 
-    def _finish(self, rows: Tensor, update: Tensor) -> Tensor:
-        combined = rows + update
+    def _finish(self, combined: Tensor) -> Tensor:
         return combined + self.feedforward(self.feedforward_norm(combined))
 
     def forward(
         self, rows: Tensor, context: Tensor, weights: FrequencyWeights | None = None,
         *, key_lengths: Tensor | None = None,
     ) -> Tensor:
-        normalized = self.attention_norm(rows)
-        keys = self.attention_norm(context)
-        return self._finish(rows, self.attention(normalized, keys, weights=weights, key_lengths=key_lengths))
+        return self._finish(rows + self.attention(
+            self.attention_norm(rows), self.attention_norm(context), weights=weights, key_lengths=key_lengths,
+        ))
 
     def prepare(self, context: Tensor, *, context_rows=None) -> KVPair:
         """Normalize and project the context exactly as in direct forward execution."""
@@ -142,7 +141,6 @@ class AttentionLayer(nn.Module):
         *, key_lengths: Tensor | None = None,
     ) -> Tensor:
         """Apply the full residual layer using already prepared context K/V."""
-        projected = self.attention.prepare_query(self.attention_norm(rows))
-        return self._finish(
-            rows, self.attention.attend(projected, context, weights=weights, key_lengths=key_lengths)
-        )
+        return self._finish(rows + self.attention.attend(
+            self.attention.prepare_query(self.attention_norm(rows)), context, weights=weights, key_lengths=key_lengths,
+        ))

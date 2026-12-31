@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Rotary tables for table transformers. Families own the checkpoint frequencies."""
 
-from functools import cache
+from contextvars import ContextVar
+from functools import cache, wraps
 
 import torch
 from torch import nn
@@ -11,16 +12,53 @@ from ..kernels.triton import can_fuse
 from ._backends import FUSION_BACKENDS, observe
 
 
+_active_tables = ContextVar("tabkit_rotary_tables", default=None)
+
+
+def reuse_rotary_tables(method):
+    """Share Q/K rotations across layers and row tiles of one eager encoder pass."""
+
+    @wraps(method)
+    def run(self, *args, **kwargs):
+        if torch.compiler.is_compiling() or self.training or torch.is_grad_enabled():
+            return method(self, *args, **kwargs)
+        token = _active_tables.set({})
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            _active_tables.reset(token)
+
+    return run
+
+
+def _shared_tables(x, freq, length, policy, build):
+    # Use the actual frequency tensor. Checkpoints can have distinct values even
+    # for equal widths and bases. A final readout only needs the first positions.
+    if torch.compiler.is_compiling() or torch.is_grad_enabled() or (tables := _active_tables.get()) is None:
+        return build()
+    version = None if freq.is_inference() else freq._version
+    key = (freq, version, x.device, x.dtype, policy)
+    pair = tables.get(key)
+    if pair is None or pair[0].size(0) < length:
+        pair = tables[key] = build()
+    if pair[0].size(0) == length:
+        return pair
+    return pair[0][:length], pair[1][:length]
+
+
 def rotary_tables(
     x, inv_freq, *, sequence_dim=-3, position_dtype=None, table_dtype=None
 ):
     """Return [positions, head_dim / 2] tables with explicit arithmetic precision."""
-    positions = torch.arange(
-        x.size(sequence_dim), device=x.device, dtype=position_dtype
-    )
-    phase = positions[:, None] * inv_freq
+    length = x.size(sequence_dim)
     dtype = x.dtype if table_dtype is None else table_dtype
-    return phase.cos().to(dtype), phase.sin().to(dtype)
+
+    def build():
+        positions = torch.arange(length, device=x.device, dtype=position_dtype)
+        phase = positions[:, None] * inv_freq
+        return phase.cos().to(dtype), phase.sin().to(dtype)
+
+    return _shared_tables(x, inv_freq, length, (position_dtype, dtype), build)
 
 
 @cache
@@ -118,6 +156,12 @@ class RotaryEmbedding(nn.Module):
             return rotary_tables(
                 x, self.freqs, sequence_dim=-2, position_dtype=torch.float32
             )
+        amp = None
+        if not self.interleaved and x.device.type in ("cuda", "cpu") and torch.is_autocast_enabled(x.device.type):
+            amp = torch.get_autocast_dtype(x.device.type)
+        return _shared_tables(x, self.freqs, x.size(-2), (self.interleaved, amp), lambda: self._tables(x))
+
+    def _tables(self, x):
         positions = torch.arange(x.size(-2), device=x.device, dtype=x.dtype).to(
             self.freqs.dtype
         )

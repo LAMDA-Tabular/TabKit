@@ -16,7 +16,7 @@ from ..cache import KVPair
 from ..frequency import FrequencyWeights
 from .feedforward import FeedForward
 from .functional import scaled_attention, unit_rms
-from .normalization import create_norm
+from .normalization import attention_input, create_norm
 from .scaling import QueryScale
 
 
@@ -137,23 +137,26 @@ class AttentionLayer(nn.Module):
         self.attention_norm = create_norm(width)
         self.feedforward_norm = create_norm(width)
 
-    def _finish(self, rows: Tensor, update: Tensor) -> Tensor:
+    def _feedforward_input(self, rows: Tensor, update: Tensor) -> tuple[Tensor, Tensor]:
+        """Keep the residual and normalized input, releasing attention before FFN expansion."""
         combined = rows + update
-        return combined + self.feedforward(self.feedforward_norm(combined))
+        return combined, self.feedforward_norm(combined)
 
     def prepare(self, context: Tensor, *, contiguous: bool = False, context_rows=None) -> KVPair:
         """Prepare K/V for replay without advancing any query rows."""
-        normalized = self.attention_norm(context)
+        normalized = attention_input(self.attention_norm, context)
         kv = self.attention.prepare_context(normalized, contiguous=contiguous)
         scale = prediction_scale(self.attention, normalized, context_rows=context_rows)
         return kv if scale is None else KVPair(kv.key, kv.value, scale)
 
     def query(self, rows: Tensor, context: KVPair, weights: FrequencyWeights | None = None) -> Tensor:
         """Apply the residual layer using reusable context K/V."""
-        query = self.attention.prepare_query(self.attention_norm(rows))
+        query = self.attention.prepare_query(attention_input(self.attention_norm, rows))
         update = self.attention.attend(query, context, weights)
         del query
-        return self._finish(rows, update)
+        rows, normalized = self._feedforward_input(rows, update)
+        del update
+        return rows + self.feedforward(normalized)
 
     def forward(
         self,
@@ -167,7 +170,9 @@ class AttentionLayer(nn.Module):
         query, keys = self._project(rows, context, context_rows, separate_kv=separate_kv)
         update = self.attention.attend(query, keys, weights)
         del query, keys
-        return self._finish(rows, update)
+        rows, normalized = self._feedforward_input(rows, update)
+        del update
+        return rows + self.feedforward(normalized)
 
     def prefill(
         self,
@@ -182,7 +187,9 @@ class AttentionLayer(nn.Module):
         keys = keys.packed(self.attention)
         update = self.attention.attend(query, keys, weights)
         del query
-        return self._finish(rows, update), keys
+        rows, normalized = self._feedforward_input(rows, update)
+        del update
+        return rows + self.feedforward(normalized), keys
 
     def _project(
         self,
@@ -192,11 +199,11 @@ class AttentionLayer(nn.Module):
         *,
         separate_kv: bool = False,
     ) -> tuple[Tensor, KVPair]:
-        normalized = self.attention_norm(rows)
+        normalized = attention_input(self.attention_norm, rows)
         if context_rows is not None:
             context = normalized[..., :context_rows, :]
         else:
-            context = self.attention_norm(context)
+            context = attention_input(self.attention_norm, context)
         query, kv = self.attention.project(normalized, context, separate_kv=separate_kv)
         if self.attention.calibrate_heads is not None:
             # In the final layer only test queries are projected, so obtain Q from support instead.

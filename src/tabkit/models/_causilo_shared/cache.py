@@ -122,6 +122,7 @@ def prediction_inputs(layers, rows, weights):
     for index, layer in enumerate(layers):
         normalized = layer.attention_norm(rows)
         state = LayerInput(projection_input(normalized), prediction_scale(layer.attention, normalized))
+        del normalized
         yield state
         if index + 1 < len(layers):
             rows = layer.query(rows, state.projections(layer), weights=weights)

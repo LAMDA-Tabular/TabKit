@@ -8,6 +8,7 @@ import torch
 from torch.nn.modules import module as torch_module
 
 from ..kernels.recurrence import SCAN_PROVIDERS
+from ..kernels.triton import is_feature_grid
 from ._attention_trace import current_phase
 
 FUSION_BACKENDS = ("torch", "auto", "triton")
@@ -40,13 +41,27 @@ def has_forward_hooks(module):
     )
 
 
-def aligned_residual(x, update):
-    """Fused normalization reads both tensors with the same flat offsets."""
+def can_inline_forward(module, cls):
+    """Only bypass an unmodified, unobserved module in eager inference."""
     return (
-        x.is_cuda and x.device == update.device and x.shape == update.shape
-        and x.ndim > 0 and x.numel() > 0 and x.is_contiguous() and update.is_contiguous()
-        and update.dtype in (torch.float32, torch.float16, torch.bfloat16)
+        type(module) is cls and not module.training
+        and not torch.is_grad_enabled() and not torch.compiler.is_compiling()
+        and "forward" not in vars(module) and getattr(module, "_compiled_call_impl", None) is None
+        and not has_forward_hooks(module)
     )
+
+
+def aligned_residual(x, update, *, allow_grid=False):
+    """Allow one transposed or sliced grid only for kernels with stride support."""
+    if (
+        not x.is_cuda or x.device != update.device or x.shape != update.shape
+        or not x.ndim or not x.numel() or x.is_neg() or update.is_neg()
+        or update.dtype not in (torch.float32, torch.float16, torch.bfloat16)
+    ):
+        return False
+    if x.is_contiguous():
+        return update.is_contiguous() or (allow_grid and is_feature_grid(update))
+    return allow_grid and update.is_contiguous() and is_feature_grid(x)
 
 
 @contextmanager

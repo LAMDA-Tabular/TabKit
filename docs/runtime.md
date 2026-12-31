@@ -207,6 +207,8 @@ For supported `repr` layers, TabKit can project support rows to K/V once and reu
 
 EXAONE-Tabular-1.5 and Causilo-1.5 share [`stage_layers`](../src/tabkit/member_cache.py) for large CPU-resident prediction layers. Two CUDA buffers overlap transfers with computation. EXAONE projects each layer's support once per window. Causilo can stream layer inputs or K/V with their scales, and uses one layer at a time for memory-bounded replay. Layers already on the device need no copy. Layer transfers add bytes to the counters without adding member groups.
 
+TabPFN-3 and 3.5 store the class count in the fitted cache. Reusing this count avoids a GPU synchronization on each query batch.
+
 TabPFN-3.5 and TabPFN-3.5-Fast batch adjacent members with matching preprocessed shapes in one forward per group during cache construction and one per group per query batch during prediction. Automatic grouping respects the device budget and the checkpoint limits for a multi-member forward (32,768 rows and 768,000,000 cells by default). Large tables can fall back to one member per group. Set `member_batch_size=1` to run cached members individually.
 
 Lattice-1.1 Small and Tiny refine the shared memory estimate after encoding the training columns. By default, a group can process up to 49,152 rows and 8,388,608 cells across its members. A single support table stays intact if it exceeds these limits. Query batches use the fitted group width, so a smaller group can process more rows at once.
@@ -336,7 +338,10 @@ Inspect `rmsnorm_backends`, `layernorm_backends`, `rotary_backends`, `swiglu_bac
 - Under CUDA autocast, Kumo, Seldon and EXAONE-Tabular-1.5 can fuse query normalization with log-length scaling (`scaled_query`) and the optional two-layer gate (`gated_query`). This follows `rmsnorm_backend` and requires an enabled rotary backend where RoPE is configured separately. The gate can introduce small rounding differences. Use `rmsnorm_backend="torch"` for the reference computation.
 - The normalization backend can fuse a residual addition with RMSNorm in Kumo, Seldon, EXAONE-Tabular-1.5, Inpriora, Lattice-1.1, LightPFN and TabSil-1.5, or with LayerNorm in TabICL, TabICLv2 and Lattice. Both outputs remain available to the block. Look for `add_rmsnorm` or `add_layernorm` in the trace.
 - Both Lattice generations, Causilo-1.5, EXAONE-Tabular-1.5 and LightPFN-2 use `fused_backend="torch"` or `"auto"` for family-specific operations. EXAONE can fuse cell features and their projection (`cell_embedding`).
-- Causilo-1.5 and LightPFN-2 also use the shared residual addition and RMSNorm implementation. Causilo uses it for large, dense column updates and can normalize keys in a packed K/V projection (`packed_k_norm`) under CUDA FP16 autocast. LightPFN-2 uses it in the ICL blocks and may stay entirely on PyTorch for small tables.
+- During eager inference, row encoders can reuse RoPE tables across layers and row tiles that share the same frequencies and precision. A shorter readout uses the corresponding prefix. The shared tables expire when the encoder returns.
+- Triton LayerNorm and RMSNorm can read sliced or transposed 3D and 4D feature grids directly when the last axis is contiguous. Fused residual RMSNorm supports one such view and one dense operand.
+- Causilo-1.5 fuses residual RMSNorm for large column updates. It can normalize FP32 grids of at least 64 MiB directly into the attention input after the latent tokens and normalize keys in a packed K/V projection (`packed_k_norm`) under CUDA FP16 autocast.
+- LightPFN-2 uses fused residual RMSNorm in the ICL blocks and may stay entirely on PyTorch for small tables.
 
 `trace.triton_ops` lists each observed Triton operation once. Use `trace.triton_ops_by_phase` for individual stages and `trace.operator_backends` for backend choices. Warmup, kernel self-checks and kernels generated internally by PyTorch are excluded.
 

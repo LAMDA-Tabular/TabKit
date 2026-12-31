@@ -12,7 +12,7 @@ from torch import nn
 from ...modeling_outputs import FeatureSite
 from ...modeling_utils import OptionalCacheMixin, TabModel
 from ...nn.attention import configure_attention_layer, group_setting
-from ...nn.rotary import RotaryEmbedding
+from ...nn.rotary import RotaryEmbedding, reuse_rotary_tables
 from ...postprocessing import QuantileToDistribution
 from .._quantile_icl import QuantileSupportMixin
 from .._tabicl_shared.network import TabICLNetworkBase
@@ -179,6 +179,7 @@ class LatticeNetwork(TabICLNetworkBase):
                 num_quantiles=config.num_quantiles
             )
 
+    @reuse_rotary_tables
     def encode_rows(
         self,
         X,

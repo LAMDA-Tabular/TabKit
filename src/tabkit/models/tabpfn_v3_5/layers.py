@@ -391,11 +391,10 @@ class CrossAttentionBlock(nn.Module):
         x_BQE: torch.Tensor,
         context_BVE: torch.Tensor,
     ) -> torch.Tensor:
-        attn_out = self.attn(
+        x_BQE = x_BQE + self.attn(
             self.layernorm_q(x_BQE),
             self.layernorm_kv(context_BVE),
         )
-        x_BQE = x_BQE + attn_out
         mlp_out = self.mlp(self.layernorm2(x_BQE))
         return x_BQE + mlp_out
 
@@ -491,6 +490,7 @@ class TransformerBlock(nn.Module):
         v_flat = self.attention.v_projection(c_flat).view(
             B * R, V, -1, self.attention.head_dim
         )
+        del norm_q, q_flat, c_flat
 
         q_proj = rope.rotate_queries_or_keys(q_proj.transpose(1, 2)).transpose(1, 2)
         k_flat = rope.rotate_queries_or_keys(k_flat.transpose(1, 2)).transpose(1, 2)
@@ -498,12 +498,12 @@ class TransformerBlock(nn.Module):
         k_flat = self.attention.k_norm(k_flat)
 
         attn_out = _batched_scaled_dot_product_attention(q_proj, k_flat, v_flat)
+        del q_proj, k_flat, v_flat
         attn_out = attn_out.reshape(
             B * R, Q, self.attention.head_dim * self.attention.num_heads
         )
-        attn_out = self.attention.out_projection(attn_out).view(B, R, Q, E)
-
-        x_out = query_BRQE + attn_out
+        x_out = query_BRQE + self.attention.out_projection(attn_out).view(B, R, Q, E)
+        del attn_out
         mlp_out = self.mlp(self.layernorm_mlp(x_out))
         return x_out + mlp_out
 

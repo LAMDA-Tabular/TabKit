@@ -272,6 +272,7 @@ class LatticeICL(LabelEmbedding):
             mixed = attn.sdpa(q, *kv).flatten(-2)
             update = attn.out_lin(mixed * attn.gate(query))
             partial = update if partial is None else partial + update
+            del query, q, mixed, update, kv
             partial = partial + layer.mlp(mix(self.attn_res_ffn[i], completed, partial))
             record_query_layer(layer, partial)
         return self.norm(mix(self.attn_res_output, completed, partial))

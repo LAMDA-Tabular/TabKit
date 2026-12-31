@@ -93,6 +93,30 @@ def test_kumo_norm_returns_autocast_dtype_during_inference(backend):
     torch.testing.assert_close(result, expected)
 
 
+@torch.inference_mode()
+def test_row_rotations_share_the_table_only_within_one_forward(monkeypatch):
+    from tabkit.models.kumo.attention import Rotary
+
+    head = AutoClassifier.from_config(KumoConfig(**small_kumo_architecture(num_embedding_layers=2))).eval()
+    original = Rotary.tables
+    calls = []
+
+    def record(self, x):
+        cos, sin = original(self, x)
+        calls.append(cos)
+        return cos, sin
+
+    monkeypatch.setattr(Rotary, "tables", record)
+    x, y = torch.randn(1, 13, 5), torch.arange(9).remainder(3)[None]
+    head(x, y)
+    first, *rest = calls
+    assert len(rest) == 3 and len(rest[-1]) < len(first)
+    assert all(t.data_ptr() == first.data_ptr() for t in rest)
+    calls.clear()
+    head(x, y)
+    assert calls[0].data_ptr() != first.data_ptr()
+
+
 def test_predictions_and_contexts():
     model = AutoClassifier.from_config(
         KumoConfig(**small_kumo_architecture(num_icl_layers=2))

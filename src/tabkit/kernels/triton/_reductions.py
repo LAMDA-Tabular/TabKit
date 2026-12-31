@@ -4,12 +4,35 @@ import triton
 import triton.language as tl
 
 
+def grid_layout(x, *, positions=False):
+    """Keep the dense specialization free of division and stride arithmetic."""
+    if x.is_contiguous():
+        if not positions:
+            return 1, 1, None, None, None
+        strides = (None, None, None)
+    else:
+        strides = (0,) * (4 - x.ndim) + x.stride()[:-1]
+    groups = x.size(-3) if x.ndim >= 3 else 1
+    tokens = x.size(-2) if x.ndim >= 2 else 1
+    return groups, tokens, *strides
+
+
 @triton.jit
-def add_residual(value, update, residual, offset, valid):
+def row_offsets(row, width: tl.constexpr, groups, tokens, sb, sg, st):
+    if st is None:
+        offsets = row * width
+    else:
+        group = row // tokens
+        offsets = (group // groups) * sb + (group % groups) * sg + (row % tokens) * st
+    return offsets
+
+
+@triton.jit
+def add_residual(value, update, residual, offset, valid, store_offset=None):
     """Round the sum to its stored dtype before feeding the normalization."""
     branch = tl.load(update + offset, valid, 0.).to(tl.float32)
     summed = (value + branch).to(residual.dtype.element_ty)
-    tl.store(residual + offset, summed, valid)
+    tl.store(residual + (offset if store_offset is None else store_offset), summed, valid)
     return summed.to(tl.float32)
 
 

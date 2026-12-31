@@ -19,3 +19,8 @@ def can_fuse(x: torch.Tensor) -> bool:
         and not torch.compiler.is_compiling()
         and _supported(x.device)
     )
+
+
+def is_feature_grid(x: torch.Tensor) -> bool:
+    """Rows of contiguous channels in a sliced or transposed table."""
+    return x.ndim in (3, 4) and x.layout == torch.strided and x.stride(-1) == 1 and not x.is_neg()

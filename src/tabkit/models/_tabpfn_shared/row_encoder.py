@@ -9,6 +9,7 @@ from torch import Tensor, nn
 from torch.utils.checkpoint import checkpoint
 
 from ...batching import run_with_oom_backoff, transformer_chunk_cells
+from ...nn.rotary import reuse_rotary_tables
 from .layers import RotaryEmbedding, SoftmaxScalingMLP
 from .runtime import chunked_evaluate_maybe_inplace, is_oom_error
 
@@ -221,6 +222,7 @@ class ColumnAggregator(nn.Module):
 class TabPFNRowEncoder(nn.Module):
     """Shared column and row passes. Each generation groups and projects its own inputs."""
 
+    @reuse_rotary_tables
     def _encode_groups(
         self, rows, num_train, y_col_emb, hidden, *, num_columns, column_group,
         row_group, options, return_hidden, row_chunk_size,

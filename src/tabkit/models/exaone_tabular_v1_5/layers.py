@@ -248,12 +248,14 @@ class AttentionBlock(nn.Module):
         out = attend_heads(
             self.backend, q, k, v, site=self.site, chunk_size=self.chunk_size,
         )
+        del q, k, v, projected
         # Only private cell grids may be updated in place. Learned tokens,
         # cached support rows and differentiable inputs remain read-only.
         x, normalized = add_rms_norm(
             x, self.attention_output(out.transpose(1, 2).flatten(2)), self.feedforward_norm,
             EPS, backend=self.rmsnorm_backend, inplace=inplace,
         )
+        del out
         update = self.feedforward_out(F.gelu(self.feedforward_in(normalized)))
         return x.add_(update) if inplace else x + update
 

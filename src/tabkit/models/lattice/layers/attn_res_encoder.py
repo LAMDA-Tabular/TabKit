@@ -163,6 +163,7 @@ class AttnResEncoder(nn.Module):
                 rope=self.rope,
                 need_weights=need_weights,
             )
+            del key_value_states
 
         if need_weights:
             attention_output, scores = attention_result
@@ -175,6 +176,7 @@ class AttnResEncoder(nn.Module):
         prefix_sum = (
             attention_output if prefix_sum is None else prefix_sum + attention_output
         )
+        del attention_result, attention_output, hidden_states
         hidden_states = block.mlp_res(prefix_sum, block_residual)
         mlp_output = block._ff_block(block.norm2(hidden_states))
         prefix_sum = prefix_sum + block.post_ff_norm(mlp_output)

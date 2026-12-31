@@ -64,22 +64,22 @@ class Block(nn.Module):
         self.mlp = MLP(dim, dim * ff_factor if ff_hidden is None else ff_hidden)
 
     def keys_values(self, kv_input):
-        return self._keys_values(kv_input)
-
-    def _keys_values(self, kv_input):
         return self.attn.keys_values(self.norm_kv(kv_input))
 
     def forward(self, x, k, v, mask=None, q_rope=None, kv_heads=None, scale_cache=None):
-        update = self.attn.attend(self.norm_q(x), k, v, mask, q_rope, kv_heads, scale_cache)
-        return self._finish(x, update)
+        return self._finish(x, self.attn.attend(self.norm_q(x), k, v, mask, q_rope, kv_heads, scale_cache))
 
     def _finish(self, x, update):
         x, normalized = add_rms_norm_layer(x, update, self.norm_ff, enabled=fuse_enabled("rms"))
+        del update
         return x + self.mlp(normalized)
 
     def forward_split(self, x, split, k, v, kv_heads):
         """Inference: forward(x[:, :split], k, v) and forward(x[:, split:], k, v, kv_heads=kv_heads) in one
         call. Both parts share the norms, projections and MLP; only the two attention calls differ."""
+        return self._finish(x, self._split_update(x, split, k, v, kv_heads))
+
+    def _split_update(self, x, split, k, v, kv_heads):
         a = self.attn
         q = a.split(a.q(self.norm_q(x)))
         if hasattr(a, "q_norm"):
@@ -91,5 +91,4 @@ class Block(nn.Module):
             a.attend_projected(q[:, :, :split], k, v, scale_cache=scale),
             a.attend_projected(q[:, :, split:], k, v, kv_heads=kv_heads, scale_cache=scale),
         ], 2)
-        B, H, L, D = o.shape
-        return self._finish(x, a.out(o.transpose(1, 2).reshape(B, L, H * D)))
+        return a.out(o.transpose(1, 2).flatten(2))

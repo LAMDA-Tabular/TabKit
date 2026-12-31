@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..kernels.triton import can_fuse
+from ..kernels.triton import can_fuse, is_feature_grid
 from ._backends import aligned_residual, has_forward_hooks, observe
 
 
@@ -40,9 +40,12 @@ def try_layer_norm(x, weight, bias, eps, *, update=None, autocast_output=False):
     kernel = _kernel()
     if kernel is None:
         return None
-    x = x.contiguous()
-    if x.dtype == torch.float32 and x.storage_offset() % 4:
-        return None
+    unaligned = x.dtype == torch.float32 and x.storage_offset() % 4 != 0
+    if x.is_contiguous():
+        if unaligned:
+            return None
+    elif unaligned or not is_feature_grid(x):
+        x = x.contiguous()
     observe("layernorm", "triton")
     dtype = torch.float32
     if autocast_output and torch.is_autocast_enabled("cuda"):

@@ -203,12 +203,15 @@ class Block(nn.Module):
     def forward(self, h, n_queries=None):
         normed = self.attention_norm(h)
         update = self.attention(normed[:, :n_queries], context=normed)
+        del normed
         h, normalized = add_rms_norm_layer(h[:, :n_queries], update, self.mlp_norm)
+        del update
         return h + self.mlp(normalized)
 
     def context_rows(self, h, *args, **kwargs):
         delta, kv = self.attention.context_rows(self.attention_norm(h), *args, **kwargs)
         h, normalized = add_rms_norm_layer(h, delta, self.mlp_norm)
+        del delta
         return h + self.mlp(normalized), kv
 
 
@@ -243,6 +246,7 @@ class InducedBlock(nn.Module):
         nm = self.norms
         update = self.broadcast(nm["h"](h), context=nm["hidden"](ind))
         h, normalized = add_rms_norm_layer(h, update, nm["h_mlp"])
+        del update
         return h + self.broadcast_mlp(normalized)
 
 

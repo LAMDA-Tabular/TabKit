@@ -3,9 +3,10 @@
 import torch
 from torch import Tensor, nn
 
+from ....nn._backends import can_inline_forward
 from .layers.attention import Attention
 from .layers.feedforward import FeedForward
-from .layers.normalization import create_norm
+from .layers.normalization import attention_input, create_norm
 from .model_config import EXPANSION, ROW_HEADS, ROW_LATENTS, ModelConfig
 
 
@@ -25,14 +26,25 @@ class RowLayer(nn.Module):
     @staticmethod
     def _gather(latents: Tensor, features: Tensor, attention: Attention, norm: nn.Module) -> Tensor:
         query = norm(latents)
-        context = torch.cat((query, norm(features)), dim=-2)
+        context = attention_input(norm, features, prefix=query)
         return latents + attention(query, context)
 
     def replay_features(self, features: Tensor, broadcast_latents: Tensor) -> Tensor:
         """Update a feature slice from the latent state of the full row."""
-        query = self.broadcast_norm(features)
+        query = attention_input(self.broadcast_norm, features)
         context = self.broadcast_norm(broadcast_latents)
         return features + self.broadcast(query, context)
+
+    def _broadcast_update(self, combined: Tensor, full_query_count: int | None) -> Tensor:
+        query = self.broadcast_norm(combined)
+        context = query[..., :ROW_LATENTS, :].contiguous()
+        attention = self.broadcast
+        if not query.is_cuda or full_query_count is not None or not can_inline_forward(attention, Attention):
+            return attention(query, context, full_query_count=full_query_count)
+        # Scaling and attention only need the projected tensors.
+        projected, keys = attention.project(query, context)
+        del query, context
+        return attention.attend(projected, keys)
 
     def _mix_tokens(
         self, latents: Tensor, features: Tensor, *, keep_features: bool = True,
@@ -41,12 +53,8 @@ class RowLayer(nn.Module):
         # Replay will reconstruct feature updates from the gathered latents on demand.
         combined = torch.cat((broadcast_latents, features), dim=-2) if keep_features else broadcast_latents
         full_query_count = None if keep_features else ROW_LATENTS + features.shape[-2]
-        query = self.broadcast_norm(combined)
-        # A distinct, packed K/V view keeps the original projection layout even on latent-only replay.
-        context = query[..., :ROW_LATENTS, :].contiguous()
+        combined = combined + self._broadcast_update(combined, full_query_count)
         # Only the four latent tokens enter the feedforward layer.
-        combined = combined + self.broadcast(query, context, full_query_count=full_query_count)
-        del query, context
         latents = combined[..., :ROW_LATENTS, :]
         latents = latents + self.feedforward(self.feedforward_norm(latents))
         return latents, combined, broadcast_latents

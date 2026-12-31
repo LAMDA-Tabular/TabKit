@@ -289,8 +289,11 @@ class MultiheadAttentionBlock(nn.TransformerEncoderLayer):
                     attn, scores = attn_result
                 else:
                     attn = attn_result
+                del attn_result, k_normed, v_normed
 
+            del q_normed
             x, normalized = add_layer_norm(q, self.post_attn_norm(attn), self.norm2)
+            del attn
             ff = self.post_ff_norm(self._ff_block(normalized))
             x = torch.add(x, ff, out=out)
         else:
@@ -311,8 +314,10 @@ class MultiheadAttentionBlock(nn.TransformerEncoderLayer):
                     attn, scores = attn_result
                 else:
                     attn = attn_result
+                del attn_result
 
             x = self.norm1(q + attn)
+            del attn
             x = self.norm2(x + self._ff_block(x))
             if out is not None:
                 x = out.copy_(x)

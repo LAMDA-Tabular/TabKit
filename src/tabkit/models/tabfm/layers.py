@@ -22,7 +22,7 @@ from ...nn.attention import (
 from ...nn.fourier import FourierCellEmbedding
 from ...nn.kv_cache import context_projections, prepare_context_kv
 from ...nn.rmsnorm import AutocastRMSNorm, RMSNorm
-from ...nn.rotary import apply_rotary, rotary_tables
+from ...nn.rotary import apply_rotary, reuse_rotary_tables, rotary_tables
 from ...nn.transformer import PackedAttention
 
 
@@ -160,6 +160,7 @@ class Block(nn.Module):
             query_scale=query_scale,
         )
         x = torch.add(x, self.post_attn_norm(update), out=out)
+        del projected_query, update
         return torch.add(x, self.feed_forward(x), out=out)
 
     @compile_region
@@ -303,6 +304,7 @@ class RowEmbedding(LabelEncoder):
                 target.copy_(norm(cells))
         return result.flatten(-2)
 
+    @reuse_rotary_tables
     def forward(self, x, y, categorical, cache):
         if cache is not None and y.size(-1) and offloading_fit():
             return self._fit_offloaded(x, y, categorical, cache)

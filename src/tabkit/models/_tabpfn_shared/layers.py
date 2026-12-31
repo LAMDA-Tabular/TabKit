@@ -421,6 +421,7 @@ class ICLTransformerBlockBase(nn.Module):
                 store_repr=store_repr,
             )
             x_BRE = x_BRE + update
+            del update
         else:
 
             def attention(x):

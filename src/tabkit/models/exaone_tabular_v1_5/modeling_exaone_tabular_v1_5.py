@@ -20,6 +20,7 @@ from ...member_cache import stage_layers
 from ...modeling_outputs import FeatureSite, record_query_features, replaying_support
 from ...modeling_utils import CachedSupportMixin, TabModel, categorical_mask_for
 from ...nn.rmsnorm import rms_norm
+from ...nn.rotary import reuse_rotary_tables
 from .._table_views import with_table_views
 from .configuration_exaone_tabular_v1_5 import EXAONETabularV15Config
 from .layers import EPS, AttentionBlock, CellEncoder, ColumnLayer, column_statistics, embed_labels
@@ -143,6 +144,7 @@ class EXAONETabularV15Network(nn.Module):
         target = chunk[:, :len(self.row_tokens)] if final else chunk
         return row(target, row.prefix(chunk), frequencies=self.row_stored_rotary_frequencies, inplace=inplace)
 
+    @reuse_rotary_tables
     def encode(self, x, y, flags, support, *, cache=None, store=None):
         """Keep learned column headers only during prefill. Row tokens follow each row."""
         stats = column_statistics(x[:, :support]) if cache is None else cache["stats"]
@@ -229,12 +231,15 @@ class EXAONETabularV15Network(nn.Module):
                 output = grid
             for start in range(0, rows, row_step):
                 span = slice(start, start + row_step)
-                chunk = grid[:, span].to(x.device).contiguous()
+                tile = grid[:, span]
+                chunk = tile.to(x.device).contiguous()
                 if final:
                     chunk[:, :, tokens:].mul_(gain)
                     record_query_features(self, chunk[:, :, tokens:])
                 values = self._encode_rows(row, chunk.flatten(0, 1), final=final, inplace=True)
-                output[:, span].copy_(values.unflatten(0, (batch, -1)))
+                # A single-member tile can be contiguous and already updated in place.
+                if final or chunk is not tile:
+                    output[:, span].copy_(values.unflatten(0, (batch, -1)))
                 del chunk, values
         return rms_norm(output, self.row_final_norm, EPS, backend=self.rmsnorm_backend).flatten(2)
 

@@ -65,8 +65,8 @@ class ProjectedTransformerBlock(nn.Module):
             if projected_query is None
             else projected_query
         )
-        attention = self.attend(q, kv, mask, query_scale)
-        x = torch.add(rows, attention, out=out)
+        x = torch.add(rows, self.attend(q, kv, mask, query_scale), out=out)
+        del q
         return torch.add(x, self.feed_forward(x), out=out)
 
     @compile_region

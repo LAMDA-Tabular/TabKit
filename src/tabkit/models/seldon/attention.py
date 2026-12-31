@@ -292,7 +292,10 @@ class MultiheadAttentionBlock(nn.Module):
             v = q if v is None else v
         kv = self.norm_kv(k)
         attn = self.attn(self._prenorm(q), kv, kv if v is k else self.norm_kv(v))
-        return self._finish(q, attn)
+        del kv
+        x, normalized = self._feedforward_input(q, attn)
+        del attn
+        return self._feed_forward(x, normalized)
 
     @compile_region
     def key_value(
@@ -303,19 +306,20 @@ class MultiheadAttentionBlock(nn.Module):
 
     def attend(self, q: Tensor, key_value, *, scale_cache, calibration_rows=0) -> Tensor:
         """``forward(q, k, k)`` for the rows ``k`` of ``key_value(k)``."""
-        return self._finish(q, self.attn.attend(
+        x, normalized = self._feedforward_input(q, self.attn.attend(
             self._prenorm(q), key_value, scale_cache=scale_cache, calibration_rows=calibration_rows
         ))
+        return self._feed_forward(x, normalized)
+
+    def _feedforward_input(self, q: Tensor, attn: Tensor) -> tuple[Tensor, Tensor]:
+        fused = try_add_autocast_rms_norm(attn, q, self.norm2, inplace=attn.dtype == q.dtype)
+        if fused is not None:
+            return fused
+        x = _add(attn, q)
+        return x, self.norm2(x)
 
     @compile_region
-    def _finish(self, q: Tensor, attn: Tensor) -> Tensor:
-        """The residual around attention, then the feedforward with its residual."""
-        fused = try_add_autocast_rms_norm(attn, q, self.norm2, inplace=attn.dtype == q.dtype)
-        if fused is None:
-            x = _add(attn, q)
-            normalized = self.norm2(x)
-        else:
-            x, normalized = fused
+    def _feed_forward(self, x: Tensor, normalized: Tensor) -> Tensor:
         return _add(self.linear2(F.gelu(self.linear1(normalized))), x)
 
     def _prenorm(self, x: Tensor) -> Tensor:
