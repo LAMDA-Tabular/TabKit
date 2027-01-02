@@ -447,3 +447,45 @@ def test_wide_classification_replay(monkeypatch, cache):
         np.testing.assert_array_equal(context.predict(x[24:]).probabilities, expected)
         with pickle.loads(pickle.dumps(context)) as restored:
             np.testing.assert_array_equal(restored.predict(x[24:]).probabilities, expected)
+
+
+@pytest.mark.parametrize("kept", [0, 1, 499, 500, 501])
+def test_wide_retained_boundary(monkeypatch, kept):
+    from tabkit.models.lattice_v1_1.configuration_lattice_v1_1 import LatticeV11Config
+    from tabkit.models.lattice_v1_1.recipe import Ensemble
+
+    config = LatticeV11Config(task="classification", seed=42, num_estimators=8)
+    device = torch.device("cpu")
+    x = np.random.default_rng(18).standard_normal((89, 1200), dtype=np.float32)
+    x[:80, kept:] = 1
+    x[:80, kept::2] = np.nan
+    x[::7, :kept:3] = np.nan
+    y = np.arange(80) % 3
+    ref = Ensemble(config, [], device)
+    support, target = ref.fit_transform(x[:80], y)
+    query = ref.transform(x[80:])
+
+    monkeypatch.setattr(Ensemble, "_wide_budget", lambda self, rows, width: 1 << 21)
+    plan = Ensemble(config, [], device)
+    values, labels = plan.fit_transform(x[:80], y)
+    assert plan.wide_blocks is not None
+    assert len(plan.positions) == kept
+    assert torch.equal(labels, target)
+    restored = pickle.loads(pickle.dumps(plan))
+    actual = restored.transform(x[80:])
+    torch.testing.assert_close(values, support, rtol=0, atol=1e-14, equal_nan=True)
+    torch.testing.assert_close(actual, query, rtol=0, atol=1e-14, equal_nan=True)
+
+
+def test_wide_budget_respects_fit_scope(monkeypatch):
+    from tabkit.fit_offload import fit_offload
+    from tabkit.models.lattice_v1_1.configuration_lattice_v1_1 import LatticeV11Config
+    from tabkit.models.lattice_v1_1.recipe import Ensemble
+
+    monkeypatch.setattr("tabkit.batching.cuda_available_bytes", lambda device: 32 << 30)
+    config = LatticeV11Config(task="classification", seed=42, num_estimators=8)
+    plan = Ensemble(config, [], torch.device("cuda:0"))
+    with fit_offload(None, None, 256 << 20):
+        assert plan._wide_budget(2500, 1776) == 256 << 20
+        assert plan._wide_budget(2500, 500) is None
+    assert plan._wide_budget(2500, 1776) is None

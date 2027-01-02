@@ -10,6 +10,7 @@ import numpy as np
 import torch
 
 from ...batching import workspace_budget
+from ...fit_offload import fit_memory_budget
 from ...preprocessing.ensemble import class_shift_offsets, column_permutations, draw_signs
 from ..lattice.official_recipe.lattice_preprocessing.ensemble import LatticeEncoder
 from ..lattice.official_recipe.lattice_preprocessing.numerical import LatticeNumericView
@@ -213,7 +214,7 @@ class Ensemble:
             return None
         # Estimate coverage before scanning the full table or consuming any RNG.
         coverage = 1 - (1 - self.max_features / width) ** self.members
-        budget = workspace_budget(self.device, None)
+        budget = workspace_budget(self.device, fit_memory_budget())
         if coverage >= 0.9 and rows * width * 192 <= budget:
             return None
         return budget
@@ -245,14 +246,15 @@ class Ensemble:
         budget = self._wide_budget(*encoded.shape) if len(encoded) > 1 else None
         if budget is not None:
             kept = _retained(encoded, self.encoder.category_route_)
-            if len(kept) > self.max_features:
-                targets = self._plan_retained(encoded, y, kept)
-                # Always draw eight members first to preserve the prefix RNG.
-                for name in ("indices", "mask", "signs", "labels"):
-                    setattr(self, name, getattr(self, name)[:self.members])
-                self.wide_blocks = []
-                self._wide_plan(kept, len(encoded), budget)
-                return self._wide_transform(encoded, fit=True), targets[:self.members]
+            # Even when every retained column fits in a member, the original
+            # table may contain thousands of constant or all-missing columns.
+            targets = self._plan_retained(encoded, y, kept)
+            # Always draw eight members first to preserve the prefix RNG.
+            for name in ("indices", "mask", "signs", "labels"):
+                setattr(self, name, getattr(self, name)[:self.members])
+            self.wide_blocks = []
+            self._wide_plan(kept, len(encoded), budget)
+            return self._wide_transform(encoded, fit=True), targets[:self.members]
 
         x = torch.as_tensor(encoded, device=self.device, dtype=torch.float64)
         route = self.encoder.category_route_
@@ -271,6 +273,9 @@ class Ensemble:
     def _wide_plan(self, kept, rows, budget):
         """Map selected numeric columns to member slots, separately for each view."""
         self.views, self.fill = [], []
+        if not len(kept):
+            # _plan uses one synthetic feature when no training column survives.
+            return
         cols = self.indices.cpu().numpy()
         categorical = self.mask.cpu().numpy()
         # Reserve space for the member outputs and ~16 temporary float64 tensors.
@@ -307,6 +312,8 @@ class Ensemble:
             dtype=torch.float32,
             device=self.device,
         )
+        if not self.positions:
+            return out.zero_()
         for i, (cube, columns, slots) in enumerate(self.wide_blocks):
             x = torch.as_tensor(
                 _gather_columns(encoded, columns),
